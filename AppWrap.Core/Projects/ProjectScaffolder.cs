@@ -61,6 +61,31 @@ public static class ProjectScaffolder
         return letters + "Portable";
     }
 
+    /// <summary>A validated blank project preview. No files are written.</summary>
+    public static (string Root, string Name, string AppId, string SpecVersion) PlanBlank(
+        string destination, string appName, string? pafSpecVersion = null)
+    {
+        InputRules.Text(appName, "app name");
+        var name = appName.Trim();
+        var spec = string.IsNullOrWhiteSpace(pafSpecVersion) ? PafLayout.DefaultPafSpecVersion : pafSpecVersion.Trim();
+        var fullDestination = Path.GetFullPath(destination);
+        InputRules.SafePath(fullDestination);
+        if (File.Exists(fullDestination))
+            throw new UserInputException("Choose a new folder for the project; that path is an existing file.");
+        if (Directory.Exists(fullDestination) && Directory.EnumerateFileSystemEntries(fullDestination).Any())
+            throw new UserInputException("The destination folder is not empty. Choose a new, empty folder for the scaffolded project.");
+        var parent = Path.GetDirectoryName(fullDestination)
+            ?? throw new UserInputException("Choose a destination folder with a parent folder.");
+        while (!Directory.Exists(parent))
+        {
+            if (File.Exists(parent))
+                throw new UserInputException("A file blocks the destination's parent folder.");
+            parent = Path.GetDirectoryName(parent)
+                ?? throw new UserInputException("Choose a destination folder on an available drive.");
+        }
+        return (fullDestination, name, DeriveAppId(name), spec);
+    }
+
     /// <summary>
     /// Scaffolds a blank PAF project into <paramref name="destination"/>, which
     /// must not exist yet or must be an empty folder. Placeholder values that
@@ -73,18 +98,8 @@ public static class ProjectScaffolder
     public static ScaffoldResult CreateBlank(string destination, string appName, string? pafSpecVersion = null,
         bool advancedMode = false, CancellationToken token = default)
     {
-        InputRules.Text(appName, "app name");
-        var name = appName.Trim();
-        var spec = string.IsNullOrWhiteSpace(pafSpecVersion) ? PafLayout.DefaultPafSpecVersion : pafSpecVersion.Trim();
-        var appId = DeriveAppId(name);
-        var fullDestination = Path.GetFullPath(destination);
-        InputRules.SafePath(fullDestination);
-        if (File.Exists(fullDestination))
-            throw new UserInputException("Choose a new folder for the project; that path is an existing file.");
-        if (Directory.Exists(fullDestination) && Directory.EnumerateFileSystemEntries(fullDestination).Any())
-            throw new UserInputException("The destination folder is not empty. Choose a new, empty folder for the scaffolded project.");
-        var parent = Path.GetDirectoryName(fullDestination)
-            ?? throw new UserInputException("Choose a destination folder with a parent folder.");
+        var (fullDestination, name, appId, spec) = PlanBlank(destination, appName, pafSpecVersion);
+        var parent = Path.GetDirectoryName(fullDestination)!;
         Directory.CreateDirectory(parent);
         var staging = Path.Combine(parent, ".appwrap-scaffold-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
