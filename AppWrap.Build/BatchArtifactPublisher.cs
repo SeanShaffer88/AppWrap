@@ -48,6 +48,7 @@ internal static class BatchArtifactPublisher
                     await using var target = new FileStream(pending[i]!, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     pendingCreated[i] = true;
                     await source.CopyToAsync(target, token).ConfigureAwait(false); await target.FlushAsync(token).ConfigureAwait(false);
+                    target.Flush(flushToDisk: true);
                 }
                 if (OutputIdentity.HashFile(pending[i]!) != artifacts[i].Hash) throw new IOException("Prepared package copy did not match its hash.");
             }
@@ -55,7 +56,7 @@ internal static class BatchArtifactPublisher
             foreach (var identity in original) identity.Verify();
             for (int i = 0; i < 2; i++)
                 if (original[i].Exists) backups[i] = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(artifacts[i].Destination)!, ".appwrap-" + Guid.NewGuid().ToString("N") + ".backup");
-            PublicationRecovery.Write(journal, "Prepared", artifacts.Select((a, i) => new PublicationRecoveryEntry(a.Destination, pending[i]!, backups[i], original[i].Exists, original[i].Hash, a.Hash, a.Bytes)).ToArray());
+            PublicationRecovery.Write(journal, "Prepared", artifacts.Select((a, i) => new PublicationRecoveryEntry(a.Destination, pending[i]!, backups[i], original[i].Exists, original[i].Hash, a.Hash, a.Bytes) { OriginalBytes = original[i].Exists ? original[i].Bytes : null }).ToArray());
             journalCreated = true;
             // Cancellation is deferred from here until commit or rollback completes.
             try

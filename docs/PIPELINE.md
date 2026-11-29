@@ -20,9 +20,9 @@ AppWrap authoring/building and default AppWrap installation remain offline and r
 
 ## Stage 0 — explicit optional dependency setup
 
-Sandboxie-Plus is optional. Default AppWrap Setup does not download or install it. The unchecked component label explains that selecting it downloads an installer and installs a driver with administrator approval. Unattended administrators may explicitly select `/INSTALLSANDBOXIE`; unattended default installation leaves it unselected. Existing installations are detected before a selected bootstrap attempts an upgrade.
+Sandboxie-Plus is optional. Default AppWrap Setup does not download or install it. The unchecked component label explains that selecting it downloads an installer and installs a driver with administrator approval. Unattended administrators may explicitly select `/INSTALLSANDBOXIE`; unattended default installation leaves it unselected. Existing installations are detected before any download. Exact supported-version detection leaves them unchanged and is not runtime readiness proof. Unsupported, newer, unreadable or partial existing installations are retained with manual compatible-setup guidance; the bootstrap never upgrades, downgrades or repairs them automatically.
 
-A selected bootstrap uses the pinned architecture-specific official release URL and verifies the recorded SHA-256. The x64 pin's upstream provenance limitation remains stated below; hashes identify bytes and do not prove trust. No ARM64 hash is pinned, so that bootstrap remains refused. Failure leaves AppWrap installed, records the dependency failure locally, and makes requested isolated execution unavailable. There is no implicit host fallback or hidden elevation inside authoring/building.
+A selected bootstrap uses the pinned architecture-specific official release URL and verifies the recorded SHA-256. The x64 installer hash matches the official release asset; hashes identify bytes and do not prove runtime readiness. No ARM64 hash is pinned, so that bootstrap remains refused. Failure leaves AppWrap installed, records the dependency failure locally, and makes requested isolated execution unavailable. There is no implicit host fallback or hidden elevation inside authoring/building.
 
 ### The Sandboxie lock
 
@@ -33,11 +33,11 @@ three places (lock, script, this table) together.
 
 | Fact | Value |
 | --- | --- |
-| Pinned release | Sandboxie-Plus **1.18.8** (Classic core 5.73.8), 2026-10-17 |
-| Release page | https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.18.8 |
-| x64 asset | `Sandboxie-Plus-x64-v1.18.8.exe` |
-| ARM64 asset | `Sandboxie-Plus-ARM64-v1.18.8.exe` (name per the official installer script's OutputBaseFilename pattern) |
-| x64 SHA-256 | `f27078ff74a07906fd51476079e1a7a8f5e20c8bb75a9d2ae86169d47179ae76` — **Unverified**: independent mirrors compute this value for the file the official release serves, but the Sandboxie project publishes no hash on a source this lock can cite, so the pin records the value with its verified flag false. The bootstrap still refuses a mismatch. |
+| Pinned release | Sandboxie-Plus **1.19.1** (Classic core 5.74.1), exact supported x64 adapter |
+| Release page | https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.19.1 |
+| x64 asset | `Sandboxie-Plus-x64-v1.19.1.exe` |
+| ARM64 asset | `Sandboxie-Plus-ARM64-v1.19.1.exe` (name per the official installer script's OutputBaseFilename pattern) |
+| x64 SHA-256 | `443B528766F4E6448632FD94AFA7DF5D9E1C52E13940DB79139D4070DA3AA384` — matched to the official v1.19.1 x64 Plus release asset; the optional bootstrap refuses a mismatch. This does not qualify installed file signatures, services, policy or runtime behavior. |
 | ARM64 SHA-256 | Not pinned (bootstrap refuses automatic install on ARM64) |
 | Silent form | Inno Setup: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` |
 

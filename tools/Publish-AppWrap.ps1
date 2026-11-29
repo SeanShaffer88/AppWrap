@@ -380,7 +380,7 @@ try{
  if(-not [IO.File]::Exists((Join-Path $stage 'AppWrap.exe'))){throw 'Publish did not produce AppWrap.exe.'}
  Copy-ArtifactFile (Join-Path $buildRepository 'native/AppWrap.Cli.exe') (Join-Path $stage 'AppWrap.Cli.exe')
  foreach($backend in @('innosetup','portableapps','pal','engines')){Copy-ArtifactTree (Join-Path $buildRepository "third_party/$backend") (Join-Path $stage "third_party/$backend")}
- foreach($file in @('README.md','LICENSE','THIRD-PARTY-NOTICES.md')){Copy-ArtifactFile (Join-Path $buildRepository $file) (Join-Path $stage $file)}
+ foreach($file in @('README.md','LICENSE','THIRD-PARTY-NOTICES.md','SOURCE-AVAILABILITY.md')){Copy-ArtifactFile (Join-Path $buildRepository $file) (Join-Path $stage $file)}
  foreach($folder in @('docs','tools','native')){Copy-ArtifactTree (Join-Path $buildRepository $folder) (Join-Path $stage $folder) 0 $true}
  $sdkPackages=Join-Path $stage 'sdk/packages';$null=[IO.Directory]::CreateDirectory($sdkPackages)
  foreach($module in @('Core','Generators','Imaging','Build')){

@@ -50,6 +50,7 @@ public partial class MainWindow
 
         auditPanelOpen = false; auditBusy = false;
         auditFile = ""; auditReport = null; auditNote = null;
+        ResetPortabilizationView(); taskDeskUtility = null; taskDeskInspectorPage = 0;
 
         testPanelOpen = false; testBusy = false;
         testMode = TestRunMode.Portable;

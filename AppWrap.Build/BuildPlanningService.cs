@@ -116,6 +116,15 @@ public sealed class BuildPlanningService(string baseDirectory, string stateDirec
             }
             if (profile != null && authoring.Targets.Any(t => t != OutputMode.Standard))
             {
+                if (profile.Launcher.GetValue("Launch", "WaitForProgram")?.Equals("false", StringComparison.OrdinalIgnoreCase) == true)
+                    foreach (var custom in snapshot.Documents.Where(document => document.RelativePath.Equals(PafLayout.LauncherCustomPath, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        if (RuntimeSourcePolicy.Validate(custom, snapshot.Approvals, snapshot.Documents).Any(diagnostic => diagnostic.Severity == BuildDiagnosticSeverity.Error)) continue;
+                        var resolved = RuntimeSourcePolicy.Resolve(custom, snapshot.Approvals, snapshot.Documents);
+                        if (resolved.Contains("${SegmentPost", StringComparison.Ordinal) || resolved.Contains("${SegmentUnload}", StringComparison.Ordinal))
+                            diagnostics.Add(new("WaitForProgramCustomUnsafe", BuildDiagnosticSeverity.Error,
+                                "Captured post-launch hooks or recovery finalization require WaitForProgram=true.", custom.RelativePath));
+                    }
                 diagnostics.AddRange(PortableCompilerInputPolicy.Validate(profile.Metadata?.Serialize() ?? "", profile.Installer.Serialize(), authoring.PackageKind));
                 foreach (var asset in profile.Assets)
                 {
@@ -201,7 +210,10 @@ public sealed class BuildPlanningService(string baseDirectory, string stateDirec
                     AddFile(Path.Combine(baseDirectory, "third_party", "portableapps", "AppWrapPackagingBuilder.exe"), "Tool", "4ABA8A238B159AD4E29DF0DF513F8EDC8ABA77C8BEC5F4B170601CA77B42DE36");
                     AddFile(Path.Combine(baseDirectory, "third_party", "portableapps", "App", "installer", "PortableApps.comInstaller.nsi"), "Tool", PinnedInstallerTemplate.OriginalSha256);
                     if (profile?.ExecutionKind == PortableExecutionKind.Pal)
+                    {
                         AddFile(Path.Combine(baseDirectory, "third_party", "pal", "App", "NSIS", "makensis.exe"), "Tool", EngineLock.Pinned.NsisSha256);
+                        AddFile(Path.Combine(baseDirectory, "third_party", "pal", "App", "NSIS", "Plugins", "System.dll"), "Tool");
+                    }
                     _ = PortableAppsGenerator.Generate(input, metadata?.Text);
                     _ = UpgradeGuardGenerator.Generate(input, PortableBuild.PafGuardHelperPath);
                     if (input.SourceKind == ProjectSourceKind.RawApplicationFolder && input.Profile?.ExecutionKind != PortableExecutionKind.Pal && input.LaunchKind == ProjectLaunchKind.Application)

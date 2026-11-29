@@ -80,16 +80,32 @@ public sealed class CliInvocation
 /// </summary>
 public static class CliArguments
 {
-    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery"];
+    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery", "portabilize"];
     private static readonly string[] GlobalSwitches = ["json", "dry-run", "verbose", "help", "version"];
 
-    public static bool SupportsDryRun(string command) => command is "build" or "batch" or "project create";
+    public static bool SupportsDryRun(string command) => command is "build" or "batch" or "project create" or "portabilize";
 
     private static CliOptionSpec Value(string name, string description) => new(name, true, description);
     private static CliOptionSpec Flag(string name, string description) => new(name, false, description);
 
     public static IReadOnlyDictionary<string, CliCommandSpec> Commands { get; } = new Dictionary<string, CliCommandSpec>
     {
+        ["portabilize"] = new("portabilize", "appwrap portabilize <source> --output <new-folder> [--execute-isolated | --dry-run] [options]",
+            "Inspect, isolate, capture settings, build and validate a portable app through one offline workflow.",
+            [Value("output", "Required new destination folder; existing outputs are never replaced."),
+                Flag("execute-isolated", "Authorize the displayed input and bounded stages in owned isolated boxes; never permits host fallback."),
+                Value("target", "paf (default: portable app folder) or portable (compiled PortableApps.com installer)."),
+                Value("launch", "Optional exact relative launch executable; unresolved choices are reported once."),
+                Value("recipe", "Optional bounded local recipe JSON. No shell script, URL or imported execution trust."),
+                Value("installer-arguments", "Optional documented installer argument vector as a JSON string array; executed only inside the owned box."),
+                Value("install-timeout", "Installer stage limit in seconds (default 300)."), Value("exercise-timeout", "Exercise stage limit in seconds (default 30)."),
+                Value("total-timeout", "Total workflow limit in seconds (default 1200)."), Value("max-capture-mb", "Maximum owned capture bytes in MiB (default 8192)."),
+                Value("max-source-mb", "Maximum local source bytes in MiB (default 4096)."), Value("max-files", "Maximum captured files (default 50000)."),
+                Value("max-registry-keys", "Maximum captured registry keys (default 10000)."), Value("max-registry-values", "Maximum captured registry values (default 100000)."),
+                Value("max-depth", "Maximum captured path depth (default 32)."), Value("source-sha256", "Optional expected source SHA-256; a mismatch blocks execution."),
+                Flag("keep-scratch", "Keep private recovery evidence even after a successful workflow."),
+                Value("name", "Optional explicit app-name override; unknown optional metadata is not invented."),
+                Value("app-version", "Optional explicit application version override."), Value("publisher", "Optional explicit publisher override.")], 1, 1, "<setup-or-archive>"),
         ["batch"] = new("batch", "appwrap batch <manifest.json> [--continue-on-error] [--overwrite] [--dry-run]", "Preflight every project, then build the ordered local manifest.",
             [Flag("continue-on-error", "Continue independent projects after per-project failures; aggregate partial results remain explicit."), Flag("overwrite", "Review replacement of the exact current preflight output identities."), Value("approve-sources", "Current invocation source approvals as JSON object mapping item IDs to exact review arrays.")], 1, 1, "<manifest.json>"),
         ["build"] = new("build",

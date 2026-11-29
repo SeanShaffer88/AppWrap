@@ -300,7 +300,7 @@ internal static class CliChecks
             ["profile validate"] = ["profile", "validate", Path.Combine(root, "missing-profile.ini")],
             ["test"] = ["test", source], ["audit"] = ["audit", Path.Combine(root, "missing-installer.exe"), "--draft", Path.Combine(root, "audit-draft.json")], ["gui"] = ["gui"]
         };
-        check("dry-run policy is the exact three-key public allowlist", CliArguments.Commands.Keys.Where(CliArguments.SupportsDryRun).ToHashSet().SetEquals(new[] { "build", "batch", "project create" }));
+        check("dry-run policy is the exact implemented public allowlist", CliArguments.Commands.Keys.Where(CliArguments.SupportsDryRun).ToHashSet().SetEquals(new[] { "build", "batch", "project create", "portabilize" }));
         check("closed preview regression matrix covers every unsupported command", requestByCommand.Keys.ToHashSet().SetEquals(CliArguments.Commands.Keys.Where(k => !CliArguments.SupportsDryRun(k))));
         before = TreeState(root);
         var wholeCatalog = await CommandRouter.ExecuteAsync(CliArguments.Parse(["--help", "--json", "--dry-run"]), tripwire, CancellationToken.None);

@@ -2,7 +2,11 @@
 
 AppWrap is a native Windows setup creator and PortableApps.com development suite. Standard mode guides package creation; Advanced mode exposes project documents, launcher configuration and reviewed installer code. Both modes use the same project state.
 
-**Development status:** the November 28 audit remediation is being implemented on `feat/audit-remediation-20261128`. Its changed source has not yet been built, tested or qualified. Earlier checks describe earlier snapshots. The implementation-complete gate precedes all execution; see [the remediation plan](docs/audit-remediation-plan.md) and [delivery checklist](tasks/todo.md).
+**Beta status (0.4.0-beta.1):** AppWrap can create a package candidate while automatic portability qualification remains incomplete. Review the result's coverage and recovery details, then test the package with your application before relying on it. A created package is not a claim of complete portability.
+
+The current synthetic fixture verified declared portable data, registry restoration and relocation. Qualification still reported shared Windows registry changes involving TIP `AggregateResults` data outside the declared app state. The cause and responsible process are unknown. AppWrap retains the incomplete result and does not ignore these changes or mark the package fully validated. Other programs and unexercised behavior remain unverified.
+
+Authoring and builds use local tools. Optional Sandboxie setup is opt-in; no runtime dependency is downloaded merely to author or build a project. Detailed captures and diagnostic evidence remain private local files.
 
 ## Workflows
 

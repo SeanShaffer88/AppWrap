@@ -182,7 +182,7 @@ public static class ProfilePlanner
             || rules.RegistryValueBackupDelete.Count > 0 || rules.RegistryCleanupIfEmpty.Count > 0
             || rules.RegistryCleanupForce.Count > 0 || rules.QtKeysCleanup.Count > 0
             || rules.DirectoriesCleanupIfEmpty.Count > 0 || rules.DirectoriesCleanupForce.Count > 0
-            || rules.FileWrites.Count > 0;
+            || rules.FileWrites.Count > 0 || ProfileRules.HasNonDataLifetimeResponsibilities(profile);
 
         var requiresXml = rules.Activate.Xml == true
             || rules.FileWrites.Any(w => IsXmlType(w.Get("Type")))

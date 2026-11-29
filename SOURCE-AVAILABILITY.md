@@ -1,10 +1,10 @@
-# Source availability for AppWrap 0.3.0 Beta 1
+# Source availability for AppWrap 0.4.0 Beta 1
 
 The AppWrap distributor provides the complete accompanying source bundle in this release:
 
-[Download AppWrap-0.3.0-beta.1-source.zip](https://github.com/SeanShaffer88/AppWrap/releases/download/v0.3.0-beta.1/AppWrap-0.3.0-beta.1-source.zip)
+[Download AppWrap-0.4.0-beta.1-source.zip](https://github.com/SeanShaffer88/AppWrap/releases/download/v0.4.0-beta.1/AppWrap-0.4.0-beta.1-source.zip)
 
-The same full source ZIP is included under `Source/` in the portable distribution and setup payload. GitHub's automatic tag source download is not a substitute: it does not include the prepared dependency archives. Check the release's `SHA256SUMS.txt` before using downloaded assets. AppWrap authoring and builds remain offline; obtaining this source download is a separate recipient action.
+The same full source ZIP is included under `source/` in the portable distribution and setup payload. GitHub's automatic tag source download is not a substitute: it does not include the prepared dependency archives. Check the release's `SHA256SUMS.txt` before using downloaded assets. AppWrap authoring and builds remain offline; obtaining this source download is a separate recipient action.
 
 ## Included engine source
 

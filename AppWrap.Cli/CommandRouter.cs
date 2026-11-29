@@ -23,6 +23,8 @@ public sealed record CliEnvironment(string BaseDirectory, string StateDirectory,
 {
     /// <summary>Optional local host observation before an allowed command is routed. Metadata and rejected previews never invoke it.</summary>
     public Action<string>? OnCommandDispatch { get; init; }
+    /// <summary>Optional explicit host factory; no service is created until a portabilize request is accepted.</summary>
+    public Func<IPortabilizationService>? PortabilizationServiceFactory { get; init; }
     public static CliEnvironment Default(string version) =>
         new(AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "Data"), version);
 }
@@ -133,10 +135,11 @@ public static partial class CommandRouter
                 return result;
             }
             if (invocation.DryRun && !CliArguments.SupportsDryRun(invocation.CommandKey))
-                throw new CliUsageException("--dry-run is only supported by 'build', 'batch' and 'project create'.", invocation.CommandKey);
+                throw new CliUsageException("--dry-run is only supported by 'build', 'batch', 'project create' and 'portabilize'.", invocation.CommandKey);
             environment.OnCommandDispatch?.Invoke(invocation.CommandKey);
             return invocation.CommandKey switch
             {
+                "portabilize" => await PortabilizeAsync(invocation, environment, token).ConfigureAwait(false),
                 "batch" => await BuildBatchAsync(invocation, environment, token).ConfigureAwait(false),
                 "build" => await BuildAsync(invocation, environment, token).ConfigureAwait(false),
                 "recipe build" => await BuildRecipeAsync(invocation, environment, token).ConfigureAwait(false),

@@ -1,5 +1,8 @@
 # AppWrap.Build
 
+Native child creation, handle ownership, cancellation and source-only qualification
+contracts are documented in [PROCESS-LAUNCH.md](PROCESS-LAUNCH.md).
+
 Windows .NET 10 execution module, MIT original code. Depends on Core, Generators and Imaging; no hidden downloads, telemetry or certificate requirement. Explicit installed tool backends are separate from runtime dependencies of packaged applications.
 
 BuildPlanningService.CreatePlanAsync is the read-only preflight shared by GUI, CLI --dry-run and actual builds. BuildService.ExecutePlanAsync consumes its frozen snapshot, rechecks plan/input/output identities, captures source/branding/tools into owned local scratch and publishes transactionally. Legacy BuildAsync/BuildBothAsync are adapters to this same plan, without a second validation path.

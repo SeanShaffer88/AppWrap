@@ -24,6 +24,43 @@ internal static class PafPackageChecks
         var pafInput = input with { Mode = OutputMode.PafPackage, OutputPath = folderOut };
         InputRules.Validate(pafInput);
         check("paf package folder destination validates", true);
+        // Saved autonomous projects retain the canonical current-AppWrap scratch default,
+        // rather than persisting the common Temp ancestor of their linked source.
+        var scratchSource = Path.Combine(work, "captured-application-source");
+        Directory.CreateDirectory(scratchSource);
+        File.WriteAllText(Path.Combine(scratchSource, "Fixture.exe"), "Original inert scratch planning fixture; never executed.");
+        var scratchSession = ProjectSession.Open(scratchSource);
+        check("new linked application project leaves scratch selection unset", scratchSession.Authoring.ScratchRoot == null);
+        scratchSession.Authoring.MainExecutable = "Fixture.exe";
+        scratchSession.Authoring.AppVersion = "1.0";
+        scratchSession.Authoring.Targets = [OutputMode.PafPackage];
+        scratchSession.Authoring.SelectedOutput = OutputMode.PafPackage;
+        scratchSession.Authoring.OutputPaths[OutputMode.PafPackage] = Path.Combine(outRoot, "ScratchFixturePortable");
+        var scratchProject = Path.Combine(work, "scratch-project", ProjectStore.FileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(scratchProject)!);
+        scratchSession.SaveAs(scratchProject);
+        var scratchReopened = ProjectSession.OpenFile(scratchProject);
+        check("saved and reopened project preserves nullable scratch default", scratchReopened.Authoring.ScratchRoot == null);
+        var firstState = Path.Combine(work, "first-appwrap-state");
+        var defaultScratchPlan = await new BuildPlanningService(root, firstState).CreatePlanAsync(scratchReopened.CreateSnapshot());
+        check("real planner resolves unset scratch to current AppWrap state Builds without creating it", defaultScratchPlan.CanBuild
+            && defaultScratchPlan.Plan!.ScratchRoot == Path.Combine(firstState, "Builds") && !Directory.Exists(firstState));
+        var futureState = Path.Combine(work, "future-appwrap-state");
+        var futureScratchPlan = await new BuildPlanningService(root, futureState).CreatePlanAsync(ProjectSession.OpenFile(scratchProject).CreateSnapshot());
+        check("future reopening uses that AppWrap instance state rather than capture Temp or a former lease", futureScratchPlan.CanBuild
+            && futureScratchPlan.Plan!.ScratchRoot == Path.Combine(futureState, "Builds") && !Directory.Exists(futureState));
+        var explicitScratch = Path.Combine(work, "explicit-user-scratch");
+        scratchReopened.Authoring.ScratchRoot = explicitScratch;
+        scratchReopened.Save();
+        var explicitSession = ProjectSession.OpenFile(scratchProject);
+        var explicitScratchPlan = await new BuildPlanningService(root, futureState).CreatePlanAsync(explicitSession.CreateSnapshot());
+        check("explicit saved user scratch remains authoritative and passes ordinary validation", explicitSession.Authoring.ScratchRoot == explicitScratch
+            && explicitScratchPlan.CanBuild && explicitScratchPlan.Plan!.ScratchRoot == explicitScratch && !Directory.Exists(explicitScratch));
+        explicitSession.Authoring.ScratchRoot = work;
+        var ancestorScratchPlan = await new BuildPlanningService(root, futureState).CreatePlanAsync(explicitSession.CreateSnapshot());
+        check("common scratch ancestor is still rejected without deleting or changing source", !ancestorScratchPlan.CanBuild
+            && ancestorScratchPlan.Diagnostics.Any(d => d.Message.Contains("outside the application folder and its ancestors", StringComparison.Ordinal))
+            && File.ReadAllText(Path.Combine(scratchSource, "Fixture.exe")) == "Original inert scratch planning fixture; never executed.");
         check("paf folder name matches generator package id", PackageNaming.GetFolderName(input.AppName) == PortableAppsGenerator.PackageId(input));
         reject("paf package exe destination rejected", () => InputRules.Validate(pafInput with { OutputPath = folderOut + ".exe" }));
         reject("paf package destination inside source rejected", () => InputRules.Validate(pafInput with { OutputPath = Path.Combine(input.SourceFolder, "pkg") }));
@@ -149,7 +186,8 @@ internal static class PafPackageChecks
         var staged2Snapshot = SourceSnapshot.Compute(staged2);
         var republished = await FolderArtifactPublisher.PublishAsync(staged2, staged2Snapshot.Sha256!, staged2Snapshot.TotalBytes, destination, existing, CancellationToken.None);
         check("folder publish replaces existing folder", File.ReadAllText(Path.Combine(destination, "App", "AppInfo", "appinfo.ini")) == "version two" && !File.Exists(Path.Combine(destination, "marker.txt")) && republished.Result.Sha256 == staged2Snapshot.Sha256);
-        check("folder publish removes backup after success", !Directory.EnumerateDirectories(commitRoot, ".appwrap-*.backup").Any());
+        check("folder publish removes backup and durable map after success", !Directory.EnumerateDirectories(commitRoot, ".appwrap-*.backup").Any()
+            && !Directory.EnumerateFiles(commitRoot, ".appwrap-publication-*.json").Any());
 
         var destination2 = Path.Combine(commitRoot, "DestRollback");
         Directory.CreateDirectory(Path.Combine(destination2, "App"));
@@ -161,13 +199,159 @@ internal static class PafPackageChecks
         try
         {
             await FolderArtifactPublisher.PublishAsync(staged3, staged3Snapshot.Sha256!, staged3Snapshot.TotalBytes, destination2, original2, CancellationToken.None,
-                beforeReplace: () => throw new InvalidOperationException("Simulated commit failure."));
+                beforeReplace: () =>
+                {
+                    var mapPath = Directory.EnumerateFiles(commitRoot, ".appwrap-publication-*.json").Single();
+                    var mapped = PublicationRecovery.Read(mapPath).Entries.Single();
+                    check("durable typed folder map names verified pending and prior backup before replacement", mapped.ArtifactKind == PublicationArtifactKind.Folder
+                        && mapped.Destination == destination2 && mapped.OriginalSha256 == original2.Hash
+                        && mapped.PreparedSha256 == staged3Snapshot.Sha256 && mapped.PreparedBytes == staged3Snapshot.TotalBytes
+                        && mapped.Backup != null && SourceSnapshot.Compute(mapped.Backup).Sha256 == original2.Hash
+                        && SourceSnapshot.Compute(mapped.Backup).TotalBytes == mapped.OriginalBytes && SourceSnapshot.Compute(mapped.Pending).Sha256 == staged3Snapshot.Sha256);
+                    throw new InvalidOperationException("Simulated commit failure.");
+                });
         }
         catch (BuildFailureException) { rolledBack = true; }
-        check("folder publish failure rolls back", rolledBack && File.ReadAllText(Path.Combine(destination2, "App", "keep.txt")) == "original" && !Directory.EnumerateDirectories(commitRoot, ".appwrap-*").Any());
+        check("folder publish failure rolls back", rolledBack && File.ReadAllText(Path.Combine(destination2, "App", "keep.txt")) == "original" && !Directory.EnumerateDirectories(commitRoot, ".appwrap-*").Any()
+            && !Directory.EnumerateFiles(commitRoot, ".appwrap-publication-*.json").Any());
 
+        await RecoveryFailureCases(commitRoot, staged3, staged3Snapshot, check);
         var identity = FolderOutputIdentity.Capture(destination2);
         File.WriteAllText(Path.Combine(destination2, "App", "changed.txt"), "changed after capture");
         reject("folder identity detects destination change", () => identity.Verify());
     }
+    private static async Task RecoveryFailureCases(string root, string staged, SourceSnapshot prepared, Action<string, bool> check)
+    {
+        (string Parent, string Destination, FolderOutputIdentity Identity) Original(string name)
+        {
+            var parent = Path.Combine(root, name); var destination = Path.Combine(parent, "package");
+            Directory.CreateDirectory(destination); File.WriteAllText(Path.Combine(destination, "keep.txt"), "original");
+            return (parent, destination, FolderOutputIdentity.Capture(destination));
+        }
+        static (string Path, PublicationRecoveryEntry Entry) ReadMap(string parent)
+        {
+            var path = Directory.EnumerateFiles(parent, ".appwrap-publication-*.json").Single();
+            return (path, PublicationRecovery.Read(path).Entries.Single());
+        }
+        var emptyCopy = Original("empty-unverified-copy"); var emptySource = Path.Combine(emptyCopy.Parent, "source"); Directory.CreateDirectory(emptySource);
+        var emptyIdentity = SourceSnapshot.Compute(emptySource); string? emptyPending = null;
+        var emptyError = new IOException("Empty preverification failure"); Exception? emptyObserved = null;
+        try
+        {
+            await FolderArtifactPublisher.PublishAsync(emptySource, emptyIdentity.Sha256!, emptyIdentity.TotalBytes, emptyCopy.Destination, emptyCopy.Identity, default,
+                beforePendingVerification: path => { emptyPending = path; throw emptyError; });
+        }
+        catch (Exception error) { emptyObserved = error; }
+        check("empty unverified pending cleanup removes only its positively identified empty directory", ReferenceEquals(emptyObserved, emptyError)
+            && emptyPending != null && !Directory.Exists(emptyPending) && OperationCleanup.GetOutcome(emptyError) == null
+            && SourceSnapshot.Compute(emptyCopy.Destination).Sha256 == emptyCopy.Identity.Hash);
+        var unverified = Original("unverified-copy-error"); string? unverifiedPath = null;
+        var copyError = new IOException("Injected preverification copy failure"); Exception? copyFailure = null;
+        try
+        {
+            await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, unverified.Destination, unverified.Identity, default,
+                beforePendingVerification: path => { unverifiedPath = path; File.WriteAllText(Path.Combine(path, "foreign.keep"), "introduced bytes"); throw copyError; });
+        }
+        catch (Exception error) { copyFailure = error; }
+        var unverifiedCleanup = copyFailure == null ? null : OperationCleanup.GetOutcome(copyFailure);
+        check("unverified copy failure preserves introduced bytes and primary error without touching original", ReferenceEquals(copyFailure, copyError)
+            && unverifiedPath != null && unverifiedCleanup?.RetainedPaths.SequenceEqual([unverifiedPath]) == true
+            && unverifiedCleanup.Warnings.Any(warning => warning.Contains("never hash-verified"))
+            && File.ReadAllText(Path.Combine(unverifiedPath, "foreign.keep")) == "introduced bytes"
+            && SourceSnapshot.Compute(unverified.Destination).Sha256 == unverified.Identity.Hash
+            && !Directory.EnumerateFiles(unverified.Parent, ".appwrap-publication-*.json").Any());
+        var cancelledCopy = Original("unverified-copy-cancel"); string? cancelledPath = null; Exception? cancellationFailure = null;
+        using (var cancelCopy = new CancellationTokenSource())
+        {
+            try
+            {
+                await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, cancelledCopy.Destination, cancelledCopy.Identity, cancelCopy.Token,
+                    beforePendingVerification: path => { cancelledPath = path; File.WriteAllText(Path.Combine(path, "foreign.keep"), "cancelled unknown bytes"); cancelCopy.Cancel(); });
+            }
+            catch (Exception error) { cancellationFailure = error; }
+            var cancelledCleanup = cancellationFailure == null ? null : OperationCleanup.GetOutcome(cancellationFailure);
+            check("preverification cancellation retains caller token and every unknown copied file", cancellationFailure is OperationCanceledException cancelled
+                && cancelled.CancellationToken == cancelCopy.Token && cancelledPath != null
+                && cancelledCleanup?.RetainedPaths.SequenceEqual([cancelledPath]) == true
+                && File.ReadAllText(Path.Combine(cancelledPath, "foreign.keep")) == "cancelled unknown bytes"
+                && SourceSnapshot.Compute(cancelledCopy.Destination).Sha256 == cancelledCopy.Identity.Hash
+                && !Directory.EnumerateFiles(cancelledCopy.Parent, ".appwrap-publication-*.json").Any());
+        }
+        var partial = Original("locked-source-partial-copy"); var partialSource = Path.Combine(partial.Parent, "source"); Directory.CreateDirectory(partialSource);
+        File.WriteAllText(Path.Combine(partialSource, "first.txt"), "first inert input"); File.WriteAllText(Path.Combine(partialSource, "second.txt"), "second inert input");
+        var partialIdentity = SourceSnapshot.Compute(partialSource);
+        // Observe this unchanged owned directory's enumeration, then deny the last source read. Earlier copies remain unverified.
+        var ordered = Directory.EnumerateFiles(partialSource).ToArray(); Exception? sharingFailure = null; bool reachedVerification = false;
+        using (var lockedSource = new FileStream(ordered[^1], FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            try
+            {
+                await FolderArtifactPublisher.PublishAsync(partialSource, partialIdentity.Sha256!, partialIdentity.TotalBytes, partial.Destination, partial.Identity, default,
+                    beforePendingVerification: _ => reachedVerification = true);
+            }
+            catch (Exception error) { sharingFailure = error; }
+        }
+        var partialCleanup = sharingFailure == null ? null : OperationCleanup.GetOutcome(sharingFailure);
+        var partialPath = partialCleanup?.RetainedPaths.SingleOrDefault();
+        check("actual partial copy sharing failure retains earlier copied bytes without recursive cleanup", sharingFailure is IOException
+            && (sharingFailure.HResult & 0xFFFF) == 32 && !reachedVerification && partialPath != null
+            && File.ReadAllText(Path.Combine(partialPath, Path.GetFileName(ordered[0]))) == File.ReadAllText(ordered[0])
+            && !File.Exists(Path.Combine(partialPath, Path.GetFileName(ordered[^1])))
+            && SourceSnapshot.Compute(partial.Destination).Sha256 == partial.Identity.Hash);
+        var failed = Original("rollback-incomplete"); string? failedMap = null; PublicationRecoveryEntry? failedEntry = null; BuildFailureException? primary = null;
+        try
+        {
+            await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, failed.Destination, failed.Identity, default,
+                beforeReplace: () => { (failedMap, failedEntry) = ReadMap(failed.Parent); throw new IOException("Primary replace failure"); },
+                beforeRollback: () => throw new IOException("Secondary rollback failure"));
+        }
+        catch (BuildFailureException error) { primary = error; }
+        var cleanup = primary == null ? null : OperationCleanup.GetOutcome(primary);
+        check("failed folder rollback retains original backup and map in typed cleanup", primary != null && primary.Details.Contains("Primary replace failure")
+            && failedMap != null && failedEntry?.Backup != null && cleanup?.RetainedPaths.Contains(failedMap) == true
+            && cleanup.RetainedPaths.Contains(failedEntry.Backup) && File.ReadAllText(Path.Combine(failedEntry.Backup, "keep.txt")) == "original"
+            && SourceSnapshot.Compute(failedEntry.Backup).Sha256 == failed.Identity.Hash && !Directory.Exists(failed.Destination)
+            && PublicationRecovery.Read(failedMap).Entries.Single().OriginalSha256 == failed.Identity.Hash);
+        var changed = Original("changed-backup"); string? changedMap = null; PublicationRecoveryEntry? changedEntry = null;
+        try
+        {
+            await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, changed.Destination, changed.Identity, default,
+                beforeReplace: () => { (changedMap, changedEntry) = ReadMap(changed.Parent); File.WriteAllText(Path.Combine(changedEntry.Backup!, "unknown.keep"), "unexpected neighbor"); throw new IOException("Replace failed after backup changed"); });
+        }
+        catch (BuildFailureException) { }
+        check("changed original backup is never removed to make rollback succeed", changedMap != null && changedEntry?.Backup != null && File.Exists(changedMap)
+            && File.ReadAllText(Path.Combine(changedEntry.Backup, "unknown.keep")) == "unexpected neighbor"
+            && File.ReadAllText(Path.Combine(changedEntry.Backup, "keep.txt")) == "original" && !Directory.Exists(changed.Destination));
+        var appeared = Original("appeared-destination"); string? appearedMap = null; PublicationRecoveryEntry? appearedEntry = null;
+        try
+        {
+            await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, appeared.Destination, appeared.Identity, default,
+                beforeReplace: () => { (appearedMap, appearedEntry) = ReadMap(appeared.Parent); Directory.CreateDirectory(appeared.Destination); File.WriteAllText(Path.Combine(appeared.Destination, "foreign.keep"), "foreign output"); });
+        }
+        catch (BuildFailureException) { }
+        check("new unknown destination and prior backup both survive failed folder replacement", appearedMap != null && appearedEntry?.Backup != null
+            && File.Exists(appearedMap) && File.ReadAllText(Path.Combine(appeared.Destination, "foreign.keep")) == "foreign output"
+            && File.ReadAllText(Path.Combine(appearedEntry.Backup, "keep.txt")) == "original");
+        var pendingChanged = Original("changed-pending"); string? pendingMap = null; PublicationRecoveryEntry? pendingEntry = null;
+        try
+        {
+            await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, pendingChanged.Destination, pendingChanged.Identity, default,
+                beforeReplace: () => { (pendingMap, pendingEntry) = ReadMap(pendingChanged.Parent); File.WriteAllText(Path.Combine(pendingEntry.Pending, "unknown.keep"), "changed pending"); });
+        }
+        catch (BuildFailureException) { }
+        check("changed prepared tree survives cleanup with its durable map and restored original", pendingMap != null && pendingEntry != null
+            && File.Exists(pendingMap) && File.ReadAllText(Path.Combine(pendingEntry.Pending, "unknown.keep")) == "changed pending"
+            && File.ReadAllText(Path.Combine(pendingChanged.Destination, "keep.txt")) == "original");
+        var locked = Original("successful-retention"); string? lockedMap = null; PublicationRecoveryEntry? lockedEntry = null; FileStream? held = null;
+        try
+        {
+            var result = await FolderArtifactPublisher.PublishAsync(staged, prepared.Sha256!, prepared.TotalBytes, locked.Destination, locked.Identity, default,
+                beforeReplace: () => { (lockedMap, lockedEntry) = ReadMap(locked.Parent); held = new FileStream(Path.Combine(lockedEntry.Backup!, "keep.txt"), FileMode.Open, FileAccess.Read, FileShare.Read); });
+            check("successful folder publication warns with both retained backup and durable map", lockedMap != null && lockedEntry?.Backup != null
+                && result.Warning?.Contains(lockedMap) == true && result.Warning.Contains(lockedEntry.Backup)
+                && File.Exists(lockedMap) && SourceSnapshot.Compute(locked.Destination).Sha256 == prepared.Sha256);
+        }
+        finally { held?.Dispose(); }
+    }
+
 }

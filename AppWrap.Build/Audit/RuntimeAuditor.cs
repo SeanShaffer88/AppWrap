@@ -121,7 +121,8 @@ public static class RuntimeAuditor
             var coverage = registryBefore.CoverageIssues.Concat(registryAfter.CoverageIssues).ToArray();
             findings.AddRange(CoverageFindings(coverage));
             findings.AddRange(RuntimeFindings.FromRegistryChanges(registryChanges));
-            var merged = staticReport with { Findings = findings, PayloadFolder = installDir, MainExecutable = launch ?? staticReport.MainExecutable };
+            findings.Add(TemporaryPayloadFinding());
+            var merged = staticReport with { Findings = findings, PayloadFolder = null, MainExecutable = launch ?? staticReport.MainExecutable };
             result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null, LifetimeComplete: true, CoverageIssues: coverage);
         }
         catch (Exception error) { primaryFailure = error; throw; }
@@ -155,7 +156,7 @@ public static class RuntimeAuditor
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(sandbox);
         if (!sandbox.IsAvailable)
-            throw new BuildFailureException("Sandboxie-Plus is not installed, so the sandboxed profiling route cannot run. The host runtime audit remains available.", "Sandboxed runtime audit requested without Sandboxie.");
+            throw new BuildFailureException("Sandboxie-Plus is not installed, so the sandboxed profiling route cannot run. No host fallback was attempted.", "Sandboxed runtime audit requested without Sandboxie.");
         InputRules.SafePath(request.SourcePath);
         if (!File.Exists(request.SourcePath)) throw new UserInputException("Choose an installer file that still exists.");
         var extension = Path.GetExtension(request.SourcePath).ToLowerInvariant();
@@ -193,12 +194,18 @@ public static class RuntimeAuditor
                 // The installed app's host path, mirrored back from the box:
                 // the executable the harvest saw under the install folder.
                 var installPrefix = installDir.Replace('/', '\\').TrimEnd('\\') + "\\";
-                launch = boxFiles
+                var candidates = boxFiles
                     .Select(f => PalPathMapper.BoxPathToHostPath(f, context))
                     .Where(p => p is not null && p.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase)
                         && p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(p => p!.Length)
-                    .FirstOrDefault();
+                    .Where(p => !Path.GetFileName(p!).StartsWith("unins", StringComparison.OrdinalIgnoreCase)
+                        && !Path.GetFileName(p!).Contains("updat", StringComparison.OrdinalIgnoreCase)
+                        && !Path.GetFileName(p!).Contains("helper", StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+                launch = candidates.Length == 1 ? candidates[0] : null;
+                if (candidates.Length > 1) findings.Add(new AuditFinding(AuditFindingKind.StaticAuditLimited, "Main executable",
+                    "Several installed applications remain plausible; choose the launch executable explicitly. No shortest-path guess was run.",
+                    "isolated audit launch selection", AuditConfidence.High, HardWarning: true));
             }
             else
             {
@@ -218,10 +225,11 @@ public static class RuntimeAuditor
             var registryChanges = SandboxieHarvest.FromLoadedHive(registrySnapshot, SandboxieHarvest.LoadRootFor(spec));
             findings.AddRange(RuntimeFindings.FromRegistryChanges(registryChanges));
             findings.AddRange(CoverageFindings(registrySnapshot.CoverageIssues.Concat(lifetimeIssues)));
+            findings.Add(TemporaryPayloadFinding());
             var merged = staticReport with
             {
                 Findings = findings.GroupBy(f => (f.Kind, f.Subject)).Select(g => g.First()).ToList(),
-                PayloadFolder = spec.FileRootPath,
+                PayloadFolder = null,
                 MainExecutable = launch is not null ? Path.GetFileName(launch) : staticReport.MainExecutable,
             };
             result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null, LifetimeComplete: lifetimeComplete, CoverageIssues: registrySnapshot.CoverageIssues.Concat(lifetimeIssues).ToArray());
@@ -240,6 +248,10 @@ public static class RuntimeAuditor
         }
         return result!;
     }
+
+    private static AuditFinding TemporaryPayloadFinding() => new(AuditFindingKind.StaticAuditLimited, "Temporary payload",
+        "This observation-only audit does not export its temporary installation. Use automatic portable conversion to retain a project and recovered payload before cleanup.",
+        "runtime audit payload lifetime", AuditConfidence.High, HardWarning: true);
 
     private static string ResolveOwnedLaunch(string installDirectory, string relative)
     {

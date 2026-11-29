@@ -7,8 +7,8 @@ using System.Text.RegularExpressions;
 /// system v1.3.0 tokens — github.com/SeanShaffer88/FluentGruv, tokens.json
 /// (themes.dark / themes.light) and TOKENS.md. They pin three things: the
 /// FluentGruv palettes in ThemeCatalog.cs match the spec token for token,
-/// FluentGruv is the default theme with App.xaml's startup brushes equal to
-/// the dark palette, and no hardcoded colors or off-scale corner radii
+/// The user-selected Task Desk is the default with App.xaml startup brushes equal to
+/// its graphite/mint palette, and no hardcoded colors or off-scale corner radii
 /// survive anywhere else in the Gui project.
 /// </summary>
 public static class ThemeChecks
@@ -54,25 +54,26 @@ public static class ThemeChecks
         PaletteMatches(catalog, "FluentGruvDark", "themes.dark", DarkValues, check);
         PaletteMatches(catalog, "FluentGruvLight", "themes.light", LightValues, check);
 
-        check("FluentGruv is the catalog default theme (tokens.json: dark is the default)",
-            catalog.Contains("public const string DefaultName = \"FluentGruv\";")
+        check("the selected Task Desk graphite/mint theme is the catalog default",
+            catalog.Contains("public const string DefaultName = \"Task Desk\";")
             && catalog.Contains("Palettes[DefaultName]"));
-        check("fresh installs start on FluentGruv (saved-state default and restore fallback)",
+        check("fresh installs use the selected theme while saved valid palettes retain their fallback contract",
             windowCode.Contains("private string theme = ThemeCatalog.DefaultName;")
             && windowCode.Contains("string Theme = ThemeCatalog.DefaultName")
             && windowCode.Contains("? saved.Theme : ThemeCatalog.DefaultName"));
         check("alternate themes remain available beside FluentGruv",
-            new[] { "AppWrap", "Catppuccin Mocha", "Nord", "Gruvbox Light", "OLED Black" }
+            new[] { "FluentGruv", "FluentGruv Light", "AppWrap", "Catppuccin Mocha", "Nord", "Gruvbox Light", "OLED Black" }
                 .All(name => catalog.Contains("[\"" + name + "\"]")));
 
         // App.xaml carries the startup brushes, shown before Apply runs:
-        // they must be the FluentGruv dark palette itself.
+        // they must be the selected graphite/mint palette before theme application.
+        string[] taskDeskValues = ["#202426", "#F2F5F3", "#ADBAB6", "#7EF0CF", "#10221C", "#24292A", "#465151", "#FFB5AF", "#7EF0CF", "#181B1C", "#2B3231", "#CAD6D1", "#6D8178", "#203C33", "#48CBA5", "#7EF0CF", "#EFCF87"];
         for (var i = 0; i < ResourceKeys.Length; i++)
         {
             var match = Regex.Match(appXaml,
                 "<SolidColorBrush x:Key=\"" + ResourceKeys[i] + "\" Color=\"(#[0-9A-Fa-f]{6})\"/>");
-            check($"App.xaml startup brush {ResourceKeys[i]} equals FluentGruv dark ({DarkValues[i]})",
-                match.Success && string.Equals(match.Groups[1].Value, DarkValues[i], StringComparison.OrdinalIgnoreCase));
+            check($"App.xaml startup brush {ResourceKeys[i]} equals selected Task Desk ({taskDeskValues[i]})",
+                match.Success && string.Equals(match.Groups[1].Value, taskDeskValues[i], StringComparison.OrdinalIgnoreCase));
         }
 
         check("focus ring is the 2px accent ring (TOKENS.md section 2: 2px solid accent.primary)",

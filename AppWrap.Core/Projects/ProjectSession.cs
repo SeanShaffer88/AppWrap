@@ -1,4 +1,4 @@
-using AppWrap.Core.PortableProfiles;
+﻿using AppWrap.Core.PortableProfiles;
 using System.Text.Json;
 
 namespace AppWrap.Core.Projects;
@@ -15,11 +15,11 @@ public sealed class ProjectSession
     private readonly List<ProjectDocumentState> documents = [];
     private readonly List<TrustApproval> approvals = [];
     private string savedJson;
-    private string? savedFileHash;
+    private ProjectFileSnapshot savedFile;
     public bool HasUnsavedChanges => documents.Any(d => d.IsDirty) || Project.ToJson() != savedJson;
-    private ProjectSession(string root, PafProject project)
+    private ProjectSession(string root, PafProject project, ProjectFileSnapshot observed)
     {
-        Root = Path.GetFullPath(root); Project = project; ProjectFilePath = ProjectStore.PathFor(Root);
+        Root = Path.GetFullPath(root); Project = project; ProjectFilePath = observed.SourcePath; savedFile = observed;
         Project.Authoring ??= InferAuthoring(Root);
         foreach (var draft in Authoring.Documents)
         {
@@ -38,15 +38,17 @@ public sealed class ProjectSession
         }
         Authoring.Documents = documents.Select(d => d.Freeze()).ToList();
         savedJson = Project.ToJson();
-        savedFileHash = File.Exists(ProjectFilePath) ? FileHash(ProjectFilePath) : null;
     }
-    public static ProjectSession Open(string root, CancellationToken token = default) => new(root, ProjectStore.Load(root) ?? ProjectStore.Infer(root, token: token, captureSnapshot: false));
-    public static ProjectSession OpenFile(string projectFilePath)
+    public static ProjectSession Open(string root, CancellationToken token = default) =>
+        FromReadSnapshot(ProjectFileSnapshot.Read(ProjectStore.PathFor(root), optional: true, token: token), token);
+    public static ProjectSession OpenFile(string projectFilePath) =>
+        FromReadSnapshot(ProjectFileSnapshot.Read(projectFilePath, optional: false), default);
+    // Narrow deterministic seam: construction never reopens/adopts the observed project's pathname.
+    internal static ProjectSession FromReadSnapshot(ProjectFileSnapshot observed, CancellationToken token)
     {
-        InputRules.SafePath(projectFilePath);
-        if (new FileInfo(projectFilePath).Length > ProjectStore.MaxBytes) throw new UserInputException("The project exceeds the supported authoring size.");
-        var session = new ProjectSession(Path.GetDirectoryName(Path.GetFullPath(projectFilePath))!, PafProject.FromJson(File.ReadAllText(projectFilePath))) { ProjectFilePath = Path.GetFullPath(projectFilePath) };
-        session.savedFileHash = FileHash(projectFilePath); return session;
+        var root = Path.GetDirectoryName(observed.SourcePath)!;
+        var project = observed.DecodeProject() ?? ProjectStore.Infer(root, token: token, captureSnapshot: false);
+        return new(root, project, observed);
     }
     public ProjectDocumentState AddDocument(string id, string path, string language, string text = "")
     {
@@ -111,19 +113,22 @@ public sealed class ProjectSession
         if (System.Text.Encoding.UTF8.GetByteCount(json) > ProjectStore.MaxBytes) throw new UserInputException("The project exceeds the supported authoring size; reduce large drafts before saving.");
         var parent = Path.GetDirectoryName(ProjectFilePath)!; InputRules.SafePath(ProjectFilePath);
         Directory.CreateDirectory(parent);
-        if ((File.Exists(ProjectFilePath) ? FileHash(ProjectFilePath) : null) != savedFileHash) throw new UserInputException("The project changed in another editor. Reload it or save your drafts to a new project file.");
+        if (!savedFile.SameIdentity(ProjectFileSnapshot.Read(ProjectFilePath, optional: true))) throw new UserInputException("The project changed in another editor. Reload it or save your drafts to a new project file.");
         var pending = Path.Combine(parent, ".appwrap-project-" + Guid.NewGuid().ToString("N") + ".tmp");
         string? backup = null;
+        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+        var written = ProjectFileSnapshot.FromWritten(ProjectFilePath, bytes);
         try
         {
             using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { var bytes = System.Text.Encoding.UTF8.GetBytes(json); stream.Write(bytes); stream.Flush(flushToDisk: true); }
-            if (savedFileHash != null)
+            { stream.Write(bytes); stream.Flush(flushToDisk: true); }
+            if (savedFile.Exists)
             {
                 backup = Path.Combine(parent, ".appwrap-project-" + Guid.NewGuid().ToString("N") + ".backup"); File.Move(ProjectFilePath, backup);
-                if (FileHash(backup) != savedFileHash) throw new UserInputException("The project changed while saving. The original is preserved; save your drafts to another file.");
+                var moved = ProjectFileSnapshot.Read(backup, optional: false);
+                if (moved.Sha256 != savedFile.Sha256 || moved.Length != savedFile.Length) throw new UserInputException("The project changed while saving. The original is preserved; save your drafts to another file.");
             }
-            File.Move(pending, ProjectFilePath); savedFileHash = FileHash(ProjectFilePath); savedJson = json;
+            File.Move(pending, ProjectFilePath); savedFile = written; savedJson = json;
             if (backup != null) { File.Delete(backup); backup = null; }
         }
         catch (Exception error)
@@ -139,18 +144,19 @@ public sealed class ProjectSession
         if (!projectFilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) throw new UserInputException("Save an AppWrap project as a .json file.");
         var source = SourceRoot;
         if (InputRules.IsWithin(projectFilePath, source) && !Path.GetFullPath(projectFilePath).Equals(ProjectStore.PathFor(source), StringComparison.OrdinalIgnoreCase)) throw new UserInputException("Save custom-named projects outside the application folder so authoring state cannot become payload. The conventional appwrap.project.json is also supported at the source root.");
-        if (File.Exists(projectFilePath) && !overwriteExisting) throw new UserInputException("A project already exists there. Choose a new file or explicitly review replacement.");
-        var previousPath = ProjectFilePath; var previousRoot = Root; var previousHash = savedFileHash; var previousJson = savedJson;
+        var observed = ProjectFileSnapshot.Read(projectFilePath, optional: true);
+        if (observed.Exists && !overwriteExisting) throw new UserInputException("A project already exists there. Choose a new file or explicitly review replacement.");
+        var previousPath = ProjectFilePath; var previousRoot = Root; var previousFile = savedFile; var previousJson = savedJson;
         var previousPolicy = Authoring.PolicyPath; var previousSource = Authoring.SourceFolder;
         try
         {
             if (Authoring.PolicyPath is { Length: > 0 } policy && !Path.IsPathRooted(policy)) Authoring.PolicyPath = Path.GetFullPath(Path.Combine(Root, policy));
             Authoring.SourceFolder = source;
-            ProjectFilePath = Path.GetFullPath(projectFilePath); Root = Path.GetDirectoryName(ProjectFilePath)!; savedFileHash = File.Exists(ProjectFilePath) ? FileHash(ProjectFilePath) : null; Save();
+            ProjectFilePath = Path.GetFullPath(projectFilePath); Root = Path.GetDirectoryName(ProjectFilePath)!; savedFile = observed; Save();
         }
         catch
         {
-            ProjectFilePath = previousPath; Root = previousRoot; savedFileHash = previousHash; savedJson = previousJson;
+            ProjectFilePath = previousPath; Root = previousRoot; savedFile = previousFile; savedJson = previousJson;
             Authoring.PolicyPath = previousPolicy; Authoring.SourceFolder = previousSource;
             throw;
         }
@@ -206,7 +212,6 @@ public sealed class ProjectSession
     }
     private static string ReadBounded(string path) { InputRules.SafePath(path); if (new FileInfo(path).Length > 1_000_000) throw new UserInputException("Authoring document exceeds 1 MB."); return File.ReadAllText(path); }
     private static string Hash(string text) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
-    private static string FileHash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)); }
     private static ProjectAuthoring InferAuthoring(string root)
     {
         var info = Path.Combine(root, PafLayout.AppInfoPath);

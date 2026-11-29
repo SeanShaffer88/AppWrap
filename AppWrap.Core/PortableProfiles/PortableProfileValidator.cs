@@ -74,7 +74,7 @@ public static class PortableProfileValidator
 
         ValidateSequential(result, doc, entries);
         ValidateRegistryValueWriteCoverage(result, entries);
-        ValidateWaitForProgram(result, doc, entries);
+        ValidateWaitForProgram(result, profile, doc, entries);
         if (!profile.ForceCleanupAcknowledged)
         {
             foreach (var name in new[] { "RegistryCleanupForce", "DirectoriesCleanupForce" })
@@ -136,18 +136,18 @@ public static class PortableProfileValidator
         }
     }
 
-    private static void ValidateWaitForProgram(List<ProfileDiagnostic> result, IniDocument doc, List<IniEntryNode> entries)
+    private static void ValidateWaitForProgram(List<ProfileDiagnostic> result, PortableProfile profile, IniDocument doc, List<IniEntryNode> entries)
     {
         var wait = doc.GetValue("Launch", "WaitForProgram");
         if (wait is null || !string.Equals(wait, "false", StringComparison.OrdinalIgnoreCase)) return;
         var hasDependent = entries.Any(e => e.Section is not null &&
             (CleanupDependentSections.Any(s => string.Equals(s, e.Section, StringComparison.OrdinalIgnoreCase))
              || CapabilityCatalog.IsPatternSection(e.Section, out var p, out _) && p == "FileWrite"));
-        if (hasDependent)
+        if (hasDependent || ProfileRules.HasNonDataLifetimeResponsibilities(profile))
         {
             var entry = entries.First(e => string.Equals(e.Section, "Launch", StringComparison.OrdinalIgnoreCase) && string.Equals(e.Key, "WaitForProgram", StringComparison.OrdinalIgnoreCase));
             result.Add(new ProfileDiagnostic("WaitForProgramUnsafe", PathFor(entry), ProfileSeverity.Error, CapabilityStatus.Supported,
-                "WaitForProgram=false while move/registry/cleanup rules exist; the launcher must stay alive until cleanup completes."));
+                "WaitForProgram=false while data, contained temp, custom, recovery or declared child responsibilities remain; keep the launcher alive until completion."));
         }
     }
 

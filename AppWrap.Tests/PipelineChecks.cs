@@ -27,13 +27,13 @@ public static class PipelineChecks
 
         // --- locks ------------------------------------------------------------
         var sbie = SandboxieLock.Pinned;
-        check("sandboxie lock pins 1.18.8 from the official release", sbie.Version == "1.18.8"
-            && sbie.ReleasePageUrl == "https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.18.8"
+        check("sandboxie lock pins supported 1.19.1 from the official release", sbie.Version == "1.19.1"
+            && sbie.ReleasePageUrl == "https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.19.1"
             && sbie.SilentArguments.Contains("/VERYSILENT"));
         var x64 = sbie.AssetFor("x64")!;
-        check("sandboxie x64 asset is pinned with an honestly-unverified hash", x64.FileName == "Sandboxie-Plus-x64-v1.18.8.exe"
-            && x64.DownloadUrl.EndsWith("/v1.18.8/Sandboxie-Plus-x64-v1.18.8.exe", StringComparison.Ordinal)
-            && x64.Sha256 is { Length: 64 } && !x64.Sha256Verified);
+        check("sandboxie x64 asset matches the official supported release hash", x64.FileName == "Sandboxie-Plus-x64-v1.19.1.exe"
+            && x64.DownloadUrl.EndsWith("/v1.19.1/Sandboxie-Plus-x64-v1.19.1.exe", StringComparison.Ordinal)
+            && string.Equals(x64.Sha256, "443B528766F4E6448632FD94AFA7DF5D9E1C52E13940DB79139D4070DA3AA384", StringComparison.OrdinalIgnoreCase) && x64.Sha256Verified);
         check("sandboxie arm64 asset has no pinned hash yet", sbie.AssetFor("ARM64") is { Sha256: null });
         check("sandboxie detection facts match the official installer", sbie.UninstallKeyPath.EndsWith(@"Uninstall\Sandboxie-Plus_is1", StringComparison.Ordinal)
             && sbie.ServiceKeyPath.EndsWith(@"Services\SbieSvc", StringComparison.Ordinal));
@@ -46,11 +46,23 @@ public static class PipelineChecks
 
         // --- bootstrap decisions ------------------------------------------------
         check("bootstrap installs when sandboxie is absent", SandboxieBootstrapPlanner.Decide(SandboxieDetection.Absent).Action == SandboxieBootstrapAction.Install);
-        check("bootstrap repairs a partial install", SandboxieBootstrapPlanner.Decide(new SandboxieDetection(true, true, false, "1.18.8", @"C:\Program Files\Sandboxie-Plus")).Action == SandboxieBootstrapAction.Install);
-        check("bootstrap upgrades an outdated install", SandboxieBootstrapPlanner.Decide(new SandboxieDetection(true, true, true, "1.15.7", @"C:\Program Files\Sandboxie-Plus")).Action == SandboxieBootstrapAction.Upgrade);
-        check("bootstrap leaves a current install alone", SandboxieBootstrapPlanner.Decide(new SandboxieDetection(true, true, true, "1.18.8", @"C:\Program Files\Sandboxie-Plus")).Action == SandboxieBootstrapAction.Ready
-            && SandboxieBootstrapPlanner.Decide(new SandboxieDetection(true, true, true, "1.19.1", @"C:\Program Files\Sandboxie-Plus")).Action == SandboxieBootstrapAction.Ready);
-        check("bootstrap leaves an unreadable version alone", SandboxieBootstrapPlanner.Decide(new SandboxieDetection(true, true, true, null, @"C:\Program Files\Sandboxie-Plus")).Action == SandboxieBootstrapAction.Ready);
+        foreach (var existing in new[]
+        {
+            new SandboxieDetection(true, true, false, "1.19.1", @"C:\Program Files\Sandboxie-Plus"),
+            new SandboxieDetection(true, true, true, "1.18.8", @"C:\Program Files\Sandboxie-Plus"),
+            new SandboxieDetection(true, true, true, "1.20.0", @"C:\Program Files\Sandboxie-Plus"),
+            new SandboxieDetection(true, true, true, null, @"C:\Program Files\Sandboxie-Plus"),
+            new SandboxieDetection(false, false, false, null, @"C:\existing-partial"),
+            new SandboxieDetection(true, false, false, null, null),
+        })
+            check("bootstrap preserves existing unsupported or uncertain state for manual setup",
+                SandboxieBootstrapPlanner.Decide(existing).Action == SandboxieBootstrapAction.RequiresManualUpdate);
+        var current = SandboxieBootstrapPlanner.Decide(new SandboxieDetection(true, true, true, "1.19.1", @"C:\Program Files\Sandboxie-Plus"));
+        check("bootstrap exact version is only candidate ready with runtime validation required",
+            current.Action == SandboxieBootstrapAction.Ready && current.Reason.Contains("runtime validation", StringComparison.Ordinal));
+        check("bootstrap additive action preserves previous numeric ABI", (int)SandboxieBootstrapAction.Ready == 0
+            && (int)SandboxieBootstrapAction.Install == 1 && (int)SandboxieBootstrapAction.Upgrade == 2
+            && (int)SandboxieBootstrapAction.RequiresManualUpdate == 3);
         check("version comparison is numeric", SandboxieBootstrapPlanner.CompareVersions("1.18.8", "1.19") < 0
             && SandboxieBootstrapPlanner.CompareVersions("1.18.8", "1.18.8") == 0
             && SandboxieBootstrapPlanner.CompareVersions("2.0", "1.99.9") > 0);
@@ -122,8 +134,8 @@ public static class PipelineChecks
         // --- box config + harvest ---------------------------------------------------------
         var spec = SandboxieBoxSpec.Profiling(@"C:\Scratch\box");
         var config = SandboxieBoxConfig.Generate(spec);
-        check("box config pins a unique owned GUID box and its exact scratch root", spec.BoxName.StartsWith("AW_", StringComparison.Ordinal)
-            && spec.BoxName.Length == 35 && Guid.TryParseExact(spec.BoxName[3..], "N", out _)
+        check("box config pins a unique bounded owned box and its exact scratch root", spec.BoxName.StartsWith("AW_", StringComparison.Ordinal)
+            && spec.BoxName.Length == 32 && spec.BoxName[3..].All(char.IsAsciiHexDigit)
             && SandboxieBoxSpec.Profiling(spec.FileRootPath).BoxName != spec.BoxName
             && SandboxieBoxSpec.LeakTest(spec.FileRootPath).BoxName != spec.BoxName
             && config.Contains("[" + spec.BoxName + "]", StringComparison.Ordinal)

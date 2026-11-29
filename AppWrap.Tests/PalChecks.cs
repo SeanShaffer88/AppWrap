@@ -78,12 +78,21 @@ internal static partial class PalChecks
             "/DPACKAGE=C:\\stage\\portable",
             "/DNamePortable=My App Portable",
             "/DAppID=MyAppPortable",
-            "/DVersion=2.2.9",
+            "/DVersion=2.2.9.0",
             "/DXML_ENABLED",
             Path.Combine(backend, "Other", "Source", "PortableApps.comLauncher.nsi"),
         }));
         var plain = PalLaunchArguments.Build(backend, "pkg", "log", "Name Portable", "AppPortable", "2.2.9", []);
         check("pal compiler arguments without conditional defines",
             plain.Length == 7 && plain[0] == "/NOCONFIG" && plain[^1].EndsWith("PortableApps.comLauncher.nsi", StringComparison.Ordinal));
+        foreach (var (version, expected) in new[] { ("2", "2.0.0.0"), ("2.2", "2.2.0.0"), ("2.2.9", "2.2.9.0"),
+            ("2.2.9.17", "2.2.9.17"), ("0.65535.0.65535", "0.65535.0.65535"), ("0002.02.009", "2.2.9.0") })
+            check("PAL resource version uses canonical four-part uint16 components: " + version,
+                PalLaunchArguments.Build(backend, "pkg", "log", "Name Portable", "AppPortable", version, []).Contains("/DVersion=" + expected));
+        foreach (var invalid in new[] { "", "1.", ".1", "1.2.3.4.5", "-1", "65536", "2.2.x", "\u0662.2.9", "1\n", "1;Abort", "1 2" })
+            reject("invalid PAL resource version is refused before arguments can be used: " + invalid,
+                () => PalLaunchArguments.Build(backend, "pkg", "log", "Name Portable", "AppPortable", invalid, []));
+        check("four-part resource serialization never changes the pinned PAL engine identity", EngineLock.Pinned.PalVersion == "2.2.9"
+            && PalLaunchArguments.Build(backend, "pkg", "log", "Name Portable", "AppPortable", EngineLock.Pinned.PalVersion, []).Contains("/DVersion=2.2.9.0"));
     }
 }

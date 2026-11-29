@@ -42,39 +42,58 @@ internal static class FolderArtifactPublisher
     internal static async Task<(BuildResult Result, string? Warning)> PublishAsync(
         string stagedFolder, string stagedHash, long stagedBytes, string destination,
         FolderOutputIdentity original, CancellationToken token,
-        Action? beforeReplace = null, Action? beforeRollback = null)
+        Action? beforeReplace = null, Action? beforeRollback = null, Action<string>? beforePendingVerification = null)
     {
         InputRules.SafePath(destination);
+        if (!BuildPlanningService.Same(destination, original.Path)) throw new UserInputException("The reviewed folder identity names another destination.");
         var parent = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(destination))!;
         string? pending = System.IO.Path.Combine(parent, ".appwrap-" + Guid.NewGuid().ToString("N") + ".tmp");
-        string? backup = null; bool committed = false; bool pendingCreated = false;
-        var retained = new List<string>(); bool succeeded = false;
+        var pendingWorkspace = new OwnedBuildWorkspace(parent, pending);
+        var backup = original.Exists ? System.IO.Path.Combine(parent, ".appwrap-" + Guid.NewGuid().ToString("N") + ".backup") : null;
+        var journal = System.IO.Path.Combine(parent, ".appwrap-publication-" + Guid.NewGuid().ToString("N") + ".json");
+        bool committed = false, pendingVerified = false, journalCreated = false, succeeded = false, recoveryRequired = false;
+        long? originalBytes = null;
+        var retained = new List<string>();
         Exception? failure = null;
         try
         {
-            var pendingPath = pending;
             Directory.CreateDirectory(parent);
-            Directory.CreateDirectory(pendingPath);
-            pendingCreated = true; // Own the partial tree before the first copy can fail.
-            await Task.Run(() => BuildService.Snapshot(stagedFolder, pendingPath, token), token).ConfigureAwait(false);
+            pendingWorkspace.CreateUnmarked(token);
+            await Task.Run(() => BuildService.Snapshot(stagedFolder, pending, token), token).ConfigureAwait(false);
+            beforePendingVerification?.Invoke(pending); // Per-call internal fixture seam; production callers leave it null.
             var copy = SourceSnapshot.Compute(pending, token);
-            if (copy.Sha256 != stagedHash || copy.TotalBytes != stagedBytes) throw new IOException("Prepared package folder copy did not match its hash.");
+            if (copy.Truncated || copy.Sha256 != stagedHash || copy.TotalBytes != stagedBytes) throw new IOException("Prepared package folder copy did not match its hash.");
+            pendingVerified = true;
+            pendingWorkspace.ReleaseFence(); // A complete hash identity now governs publication/cleanup.
             token.ThrowIfCancellationRequested();
             original.Verify();
-            // Cancellation is deferred from here until commit or rollback completes.
+            if (original.Exists)
+            {
+                var previous = SourceSnapshot.Compute(destination, token);
+                if (previous.Truncated || previous.Sha256 != original.Hash) throw new IOException("The prior package folder changed before recovery evidence was captured.");
+                originalBytes = previous.TotalBytes;
+            }
+            PublicationRecovery.Write(journal, "Prepared", [new(destination, pending, backup, original.Exists, original.Hash, stagedHash, stagedBytes)
+                { ArtifactKind = PublicationArtifactKind.Folder, OriginalBytes = originalBytes }]);
+            journalCreated = true;
+            // The typed map is flushed before the first destination mutation; cancellation is deferred through rollback.
             try
             {
                 if (original.Exists)
                 {
                     original.Verify();
-                    backup = System.IO.Path.Combine(parent, ".appwrap-" + Guid.NewGuid().ToString("N") + ".backup");
-                    Directory.Move(destination, backup);
+                    Directory.Move(destination, backup!);
+                    var kept = SourceSnapshot.Compute(backup!);
+                    if (kept.Truncated || kept.Sha256 != original.Hash || kept.TotalBytes != originalBytes)
+                        throw new IOException("The prior folder changed during publication; its backup is retained.");
                 }
                 beforeReplace?.Invoke();
                 InputRules.SafePath(destination);
-                Directory.Move(pending, destination); // Never overwrite a newly appeared folder.
-                pending = null; committed = true;
-                succeeded = true;
+                var ready = SourceSnapshot.Compute(pending);
+                if (ready.Truncated || ready.Sha256 != stagedHash || ready.TotalBytes != stagedBytes)
+                    throw new IOException("The prepared folder changed before publication; its recovery tree was preserved.");
+                Directory.Move(pending, destination);
+                pending = null; committed = true; succeeded = true;
             }
             catch (Exception commitFailure)
             {
@@ -82,59 +101,83 @@ internal static class FolderArtifactPublisher
                 try
                 {
                     beforeRollback?.Invoke();
-                    if (committed && Directory.Exists(destination))
+                    if (committed && PresentOrUnknown(destination) && !DeleteOwnedFolder(destination, stagedHash, stagedBytes))
+                        throw new IOException("The new destination changed or cannot be verified; automatic rollback will not remove it.");
+                    if (backup != null && PresentOrUnknown(backup))
                     {
-                        InputRules.SafePath(destination);
-                        var placed = SourceSnapshot.Compute(destination);
-                        if (placed.Sha256 != stagedHash) throw new IOException("The new destination changed; automatic rollback will not remove it.");
-                        Directory.Delete(destination, recursive: true);
-                    }
-                    if (backup != null && Directory.Exists(backup))
-                    {
-                        InputRules.SafePath(destination);
+                        InputRules.SafePath(destination); InputRules.SafePath(backup);
                         var kept = SourceSnapshot.Compute(backup);
-                        if (kept.Sha256 != original.Hash) throw new IOException("The recovery backup changed.");
+                        if (kept.Truncated || kept.Sha256 != original.Hash || kept.TotalBytes != originalBytes) throw new IOException("The recovery backup changed.");
                         Directory.Move(backup, destination);
                         backup = null;
                     }
+                    if (!original.Exists && PresentOrUnknown(destination)) throw new IOException("An unreviewed destination appeared; it was preserved.");
+                    original.Verify();
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException)
-                { recovery.Add($"Destination: {destination}\nRecovery backup: {backup ?? "none (original destination did not exist)"}\n{error.Message}"); }
-                throw new BuildFailureException(recovery.Count == 0 ? "AppWrap couldn’t save the package folder. Your previous folder was restored. Try another destination." : "AppWrap couldn’t finish saving the package folder. The folder needs recovery; see details before building again.", commitFailure + (recovery.Count == 0 ? "\nRollback completed." : "\nRollback incomplete:\n" + string.Join('\n', recovery)));
+                catch (Exception error)
+                { recoveryRequired = true; recovery.Add($"Destination: {destination}\nRecovery backup: {backup ?? "none (original destination did not exist)"}\n{error.Message}"); }
+                var reported = new BuildFailureException(recovery.Count == 0
+                    ? (original.Exists ? "AppWrap couldn’t save the package folder. Your previous folder was restored. Try another destination." : "No package folder was published. Try another destination.")
+                    : "AppWrap couldn’t finish saving the package folder. Review the durable recovery map before building again.",
+                    commitFailure + (recovery.Count == 0 ? "\nRollback completed." : "\nRollback incomplete:\n" + string.Join('\n', recovery)));
+                if (OperationCleanup.GetOutcome(commitFailure) is { } previousCleanup) OperationCleanup.Attach(reported, previousCleanup);
+                throw reported;
             }
         }
         catch (Exception error) { failure = error; }
         finally
         {
-            if (pendingCreated && pending != null && !DeleteTree(pending)) retained.Add(pending);
-            if (succeeded && backup != null && !DeleteOwnedFolder(backup, original.Hash!)) retained.Add(backup);
+            if (pendingWorkspace.Created && pending != null)
+            {
+                // A partial copy never acquired a content identity. Do not recursively remove any of its files.
+                bool removed = pendingVerified ? DeleteOwnedFolder(pending, stagedHash, stagedBytes)
+                    : pendingWorkspace.Cleanup().Status == "Removed";
+                if (!removed) retained.Add(pending);
+            }
+            pendingWorkspace.ReleaseFence();
+            if (backup != null)
+            {
+                if (succeeded) { if (!DeleteOwnedFolder(backup, original.Hash!, originalBytes)) retained.Add(backup); }
+                else if (PresentOrUnknown(backup)) retained.Add(backup);
+            }
+            if (journalCreated)
+            {
+                if (retained.Count == 0 && !recoveryRequired)
+                {
+                    try { InputRules.SafePath(journal); File.Delete(journal); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException) { retained.Add(journal); }
+                }
+                else retained.Add(journal);
+            }
         }
         if (failure != null)
         {
             if (retained.Count != 0) OperationCleanup.Attach(failure, new("Retained", retained,
-                ["AppWrap stopped, but owned temporary folders could not be removed."]));
+                [!pendingVerified ? "The retained partial package folder was never hash-verified. No tree identity is claimed: review its exact path and every file before manual cleanup; no destination move began."
+                    : journalCreated ? "Review the durable folder publication map and exact tree hashes before restoring or removing retained paths. Changed or unknown trees were preserved."
+                    : "No complete publication map was created and no destination move began. Keep the retained prepared paths unchanged; their expected tree SHA-256 was " + stagedHash + " with " + stagedBytes + " bytes before cleanup encountered a change or failure."]));
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
-        var warning = retained.Count == 0 ? null : "Some owned temporary folders could not be removed:\n" + string.Join('\n', retained);
+        var warning = retained.Count == 0 ? null : "Publication completed; recovery paths remain:\n" + string.Join('\n', retained);
         return (new BuildResult(destination, stagedHash, stagedBytes, warning), warning);
     }
-
-    private static bool DeleteTree(string path)
+    private static bool PresentOrUnknown(string path)
     {
-        try { InputRules.SafePath(path); if (Directory.Exists(path)) Directory.Delete(path, recursive: true); return true; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException) { return false; }
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
     }
-
-    private static bool DeleteOwnedFolder(string path, string hash)
+    private static bool DeleteOwnedFolder(string path, string hash, long? bytes)
     {
         try
         {
-            if (!Directory.Exists(path)) return true;
             InputRules.SafePath(path);
+            _ = File.GetAttributes(path);
             var snapshot = SourceSnapshot.Compute(path);
-            if (snapshot.Truncated || snapshot.Sha256 != hash) return false;
+            if (snapshot.Truncated || snapshot.Sha256 != hash || (bytes != null && snapshot.TotalBytes != bytes)) return false;
             Directory.Delete(path, recursive: true); return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException) { return false; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException) { return !PresentOrUnknown(path); }
     }
 }

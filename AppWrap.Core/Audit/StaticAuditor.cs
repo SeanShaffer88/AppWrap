@@ -247,16 +247,27 @@ public static partial class StaticAuditor
 
     public static InstallerFamily DetectExeFamily(string exePath)
     {
-        var bytes = File.ReadAllBytes(exePath);
-        bool Contains(string text)
+        InputRules.SafePath(exePath);
+        var markers = new[] { "Inno Setup", "Nullsoft", "NSIS Error", "Windows Installer", ".msi" };
+        var found = new bool[markers.Length];
+        var needles = markers.Select(text => new[] { System.Text.Encoding.ASCII.GetBytes(text), System.Text.Encoding.Unicode.GetBytes(text) }).ToArray();
+        using var input = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var bytes = new byte[65536 + 128]; int carry = 0; long scanned = 0;
+        // Detection is a bounded hint, not proof that arbitrary vendor code obeys unattended switches.
+        while (scanned < 64L * 1024 * 1024)
         {
-            var needle = System.Text.Encoding.ASCII.GetBytes(text);
-            var wide = System.Text.Encoding.Unicode.GetBytes(text);
-            return IndexOf(bytes, needle) >= 0 || IndexOf(bytes, wide) >= 0;
+            var count = input.Read(bytes, carry, (int)Math.Min(65536, 64L * 1024 * 1024 - scanned));
+            if (count == 0) break;
+            scanned += count;
+            var window = bytes.AsSpan(0, carry + count);
+            for (var index = 0; index < needles.Length; index++)
+                foreach (var needle in needles[index]) found[index] |= window.IndexOf(needle) >= 0;
+            carry = Math.Min(128, window.Length);
+            window[^carry..].CopyTo(bytes);
         }
-        if (Contains("Inno Setup")) return InstallerFamily.InnoSetup;
-        if (Contains("Nullsoft") || Contains("NSIS Error")) return InstallerFamily.Nsis;
-        if (Contains("Windows Installer") && Contains(".msi")) return InstallerFamily.MsiWrapper;
+        if (found[0]) return InstallerFamily.InnoSetup;
+        if (found[1] || found[2]) return InstallerFamily.Nsis;
+        if (found[3] && found[4]) return InstallerFamily.MsiWrapper;
         return InstallerFamily.Unknown;
     }
 

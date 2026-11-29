@@ -53,6 +53,16 @@ public static class PalCompiler
             if (File.ReadAllText(customPath) != RuntimeSourcePolicy.Resolve(custom, input.RuntimeApprovals ?? [], input.AuthoredDocuments ?? [])) throw new UserInputException("The PAL compiler's launcher source differs from its exact reviewed capture.");
         }
         var backend = BackendRoot(baseDirectory);
+        // ProjectExecution applies this original adapter only after verifying the
+        // private tools snapshot. Direct callers cannot silently compile an unadapted reader.
+        var adaptedInclude = Path.Combine(backend, "Other", "Source", "ForEachINIPair.nsh");
+        var adapterManifest = Path.Combine(backend, "Other", "Source", "AppWrap-IniAdapter", "adapter.json");
+        if (!File.Exists(adapterManifest)) throw new UserInputException("PAL compilation requires the verified private BOM-aware INI reader snapshot.");
+        using (var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(adapterManifest)))
+            if (manifest.RootElement.GetProperty("patchVersion").GetString() != PinnedPalIniReaderAdapter.PatchVersion
+                || manifest.RootElement.GetProperty("originalSha256").GetString() != PinnedPalIniReaderAdapter.OriginalSha256
+                || manifest.RootElement.GetProperty("patchedSha256").GetString() != OutputIdentity.HashFile(adaptedInclude))
+                throw new UserInputException("The private PAL INI adapter source differs from its captured provenance.");
         var compiler = Path.Combine(backend, "App", "NSIS", "makensis.exe");
         var script = Path.Combine(backend, "Other", "Source", "PortableApps.comLauncher.nsi");
         CompilerPathBudget.RequireActual([script, launcherIni, Path.Combine(package, PortableLauncherGenerator.AppId(input) + ".exe")]);
@@ -71,6 +81,7 @@ public static class PalCompiler
         var args = BuildArguments(input, profile, package, stage, backend);
         CompilerFailureEvidence.Register(stage, script, script);
         CompilerInvocationEvidence.DeclareFiles(new[] { (script, "EffectivePalSetup"), (Path.Combine(package, AppWrap.Core.Projects.PafLayout.LauncherIniPath(appId)), "EffectiveLauncherConfiguration"), (Path.Combine(package, "App", "AppInfo", "appicon.ico"), "CapturedLauncherIcon") }
+            .Concat(new[] { (adaptedInclude, "EffectiveBomAwarePalIniReader"), (adapterManifest, "PalIniReaderAdapterProvenance") })
             .Concat(File.Exists(customPath) ? new[] { (customPath, "EffectiveLauncherCustomSource") } : []));
         var result = await ProcessRunner.RunAsync(compiler, args, stage, token, environment: BuildProcessEnvironment.ForNsis(Path.Combine(backend, "App", "NSIS"), stage)).ConfigureAwait(false);
         var log = await BackendLog.ReadAsync(logPath, token).ConfigureAwait(false);

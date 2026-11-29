@@ -45,7 +45,7 @@ internal static class CompilerInvocationEvidence
             return value;
         }
         var record = new CompilerInvocationRecord(Path.GetFileName(executable), OutputIdentity.HashFile(executable), FileVersionInfo.GetVersionInfo(executable).FileVersion,
-            arguments.Select(Redact).ToArray(), context.PendingInputs.ToArray(), "Attempted: recorded immediately before Process.Start; receipt publication requires successful build completion");
+            arguments.Select(Redact).ToArray(), context.PendingInputs.ToArray(), "Attempted: recorded immediately before native child creation; receipt publication requires successful build completion");
         if (JsonSerializer.SerializeToUtf8Bytes(record).Length > 256 * 1024) throw new UserInputException("Compiler invocation evidence exceeds 256 KiB.");
         context.Records.Add(record); context.PendingInputs.Clear();
     }

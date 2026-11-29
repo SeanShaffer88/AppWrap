@@ -1,17 +1,62 @@
 using System.Text;
+using System.Collections.Immutable;
 using AppWrap.Core.Audit;
 using AppWrap.Core.TestHarness;
 
 namespace AppWrap.Core.Pipeline;
 
+public enum RegistryDeletionMode { LegacyRetained = 0, PackagedValidationV2 = 1 }
+
 /// <summary>One dedicated AppWrap box: its name, where its file root lives (a scratch folder), and its network posture.</summary>
 public sealed record SandboxieBoxSpec(string BoxName, string FileRootPath, bool BlockNetworkFiles = true)
 {
+    /// <summary>Explicit validation-only engine semantics. Existing constructors and factories remain legacy.</summary>
+    public RegistryDeletionMode RegistryDeletionMode { get; init; } = RegistryDeletionMode.LegacyRetained;
+    /// <summary>Immutable restrictions for private V2 host-fallback masks, never execution or cleanup authority.</summary>
+    public ImmutableArray<string> RegistryValidationBranches { get; init; } = [];
     /// <summary>The profiling box: vendor installers and audited apps run here.</summary>
-    public static SandboxieBoxSpec Profiling(string fileRootPath) => new("AW_" + Guid.NewGuid().ToString("N"), fileRootPath);
+    public static SandboxieBoxSpec Profiling(string fileRootPath) => new("AW_" + Guid.NewGuid().ToString("N")[..29], fileRootPath);
 
     /// <summary>The leak-verification box: the packaged app runs here against a clean host.</summary>
-    public static SandboxieBoxSpec LeakTest(string fileRootPath) => new("AW_" + Guid.NewGuid().ToString("N"), fileRootPath);
+    public static SandboxieBoxSpec LeakTest(string fileRootPath) => new("AW_" + Guid.NewGuid().ToString("N")[..29], fileRootPath);
+
+    public static SandboxieBoxSpec PackagedValidation(string fileRootPath, ImmutableArray<string> appBranches)
+    {
+        if (appBranches.IsDefaultOrEmpty || appBranches.Length > 64) throw new UserInputException("Use a bounded nonempty set of exact validation registry branches.");
+        const string hive = "HKEY_CURRENT_USER";
+        var branches = ImmutableArray.CreateBuilder<string>(); var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var controls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        const string backup = @"HKEY_CURRENT_USER\SOFTWARE\PORTABLEAPPS.COM\KEYS";
+        foreach (var supplied in appBranches)
+        {
+            if (supplied == null) throw new UserInputException("A validation registry branch is missing.");
+            var key = supplied.StartsWith(@"HKCU\", StringComparison.OrdinalIgnoreCase) ? hive + supplied[4..] : supplied;
+            key = key.ToUpperInvariant();
+            try { _ = new UnicodeEncoding(false, false, true).GetByteCount(key); }
+            catch (EncoderFallbackException) { throw new UserInputException("A validation registry branch contains invalid UTF16."); }
+            var parts = key.Split('\\');
+            if (!key.StartsWith(hive + @"\SOFTWARE\", StringComparison.Ordinal) || parts.Length is < 3 or > 28 || key.Length > 2048
+                || parts.Any(part => part.Length is 0 or > 256 || part is "." or ".." || part.EndsWith(' ') || part.EndsWith('.')
+                    || part.Any(c => char.IsControl(c) || c is '/' or ':' or '|' or '%' or '$' or '"' or '*' or '?'))
+                || parts[2] is "CLASSES" or "PORTABLEAPPS.COM" || !seen.Add(key))
+                throw new UserInputException("Validation requires distinct literal app-specific HKCU Software branches with supported views.");
+            branches.Add(key);
+            var suffix = "HKCU" + key[hive.Length..];
+            var leaf = backup + "\\" + suffix;
+            if (leaf.Length > 2048) throw new UserInputException("The exact PAL backup branch exceeds its bound.");
+            while (true)
+            {
+                controls.Add(suffix.Length == 0 ? backup : backup + "\\" + suffix);
+                var separator = suffix.LastIndexOf('\\');
+                if (separator < 0) { if (suffix.Length == 0) break; suffix = ""; }
+                else suffix = suffix[..separator];
+            }
+        }
+        controls.Add(@"HKEY_CURRENT_USER\SOFTWARE\PORTABLEAPPS.COM");
+        if (controls.Count + branches.Count > 128) throw new UserInputException("The exact validation registry scope exceeds its path bound.");
+        return LeakTest(fileRootPath) with { RegistryDeletionMode = RegistryDeletionMode.PackagedValidationV2,
+            RegistryValidationBranches = branches.Order(StringComparer.Ordinal).ToImmutableArray() };
+    }
 }
 
 /// <summary>
@@ -46,8 +91,19 @@ public static class SandboxieBoxConfig
     }
 }
 
+/// <summary>Private diagnostic identity observed in one issued box/run, never process-control authority.</summary>
+public sealed record SandboxObservedProcess(uint ProcessId, ulong CreationFileTime);
 /// <summary>How a sandboxed run ended (the Sandboxie Start.exe launcher reports the boxed program's exit code).</summary>
-public sealed record SandboxRunOutcome(int? ExitCode, bool TimedOut, TimeSpan Duration, bool LifetimeComplete = true, IReadOnlyList<CoverageIssue>? CoverageIssues = null);
+public sealed record SandboxRunOutcome(int? ExitCode, bool TimedOut, TimeSpan Duration, bool LifetimeComplete = true, IReadOnlyList<CoverageIssue>? CoverageIssues = null)
+{
+    /// <summary>Bounded private discovery output; never include in ordinary UI or audit logs.</summary>
+    public string CapturedOutput { get; init; } = "";
+    public IReadOnlyList<string> AutoLaunchedApplications { get; init; } = [];
+    public bool ForcedTermination { get; init; }
+    /// <summary>Private diagnostic observations from the exact issuing provider/run; never process-control authority.</summary>
+    public ImmutableArray<SandboxObservedProcess> OwnedProcesses { get; init; } = [];
+    public bool OwnedProcessObservationsTruncated { get; init; }
+}
 
 /// <summary>
 /// The Sandboxie execution seam. The production implementation
