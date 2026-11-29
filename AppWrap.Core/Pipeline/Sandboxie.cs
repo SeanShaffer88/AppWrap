@@ -8,10 +8,10 @@ namespace AppWrap.Core.Pipeline;
 public sealed record SandboxieBoxSpec(string BoxName, string FileRootPath, bool BlockNetworkFiles = true)
 {
     /// <summary>The profiling box: vendor installers and audited apps run here.</summary>
-    public static SandboxieBoxSpec Profiling(string fileRootPath) => new("AppWrapProfile", fileRootPath);
+    public static SandboxieBoxSpec Profiling(string fileRootPath) => new("AW_" + Guid.NewGuid().ToString("N"), fileRootPath);
 
     /// <summary>The leak-verification box: the packaged app runs here against a clean host.</summary>
-    public static SandboxieBoxSpec LeakTest(string fileRootPath) => new("AppWrapLeakTest", fileRootPath);
+    public static SandboxieBoxSpec LeakTest(string fileRootPath) => new("AW_" + Guid.NewGuid().ToString("N"), fileRootPath);
 }
 
 /// <summary>
@@ -47,17 +47,20 @@ public static class SandboxieBoxConfig
 }
 
 /// <summary>How a sandboxed run ended (the Sandboxie Start.exe launcher reports the boxed program's exit code).</summary>
-public sealed record SandboxRunOutcome(int? ExitCode, bool TimedOut, TimeSpan Duration);
+public sealed record SandboxRunOutcome(int? ExitCode, bool TimedOut, TimeSpan Duration, bool LifetimeComplete = true, IReadOnlyList<CoverageIssue>? CoverageIssues = null);
 
 /// <summary>
 /// The Sandboxie execution seam. The production implementation
 /// (AppWrap.Build) drives the installed Sandboxie-Plus Start.exe;
 /// checks substitute a fake. When no implementation reports itself
-/// available, callers fall back to the host observation route and say so.
+/// unavailable, callers must refuse an explicitly isolated run.
 /// </summary>
 public interface ISandboxProvider
 {
     bool IsAvailable { get; }
+
+    Task<CleanupOutcome> ReleaseAsync(SandboxieBoxSpec spec, CancellationToken token) =>
+        Task.FromResult(new CleanupOutcome("Unknown", [spec.FileRootPath], ["The provider does not report owned configuration cleanup."]));
 
     /// <summary>Runs one executable inside the box described by <paramref name="spec"/> and waits for it.</summary>
     Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token);

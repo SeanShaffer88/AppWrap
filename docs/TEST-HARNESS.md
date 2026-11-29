@@ -1,158 +1,27 @@
-# Runtime test harness
+# Runtime package observation
 
-The test harness answers the one question packaging cannot: when the packaged
-app actually runs, does it keep its writes inside its own package? It is a
-**separate, explicit user action** — the wizard's **Test package…** panel,
-offered after a portable or PAF Package build. Builds never execute a packaged
-app, no build path references the harness, and there is no setting that makes
-a build run one. Testing needs no administrator rights.
+Package testing is a separate explicit action. Builds never launch packaged applications. Choose isolated execution with an existing Sandboxie-Plus installation, or separately acknowledge direct host observation. Redirecting environment variables and using disposable folders does not create an isolation boundary. Requested isolation is refused when required tools/configuration are unavailable; it never falls back to the host.
 
-## How a run works
+## What is observed
 
-1. **Copy.** The chosen package folder (a built PAF Package folder, or a
-   portable app folder extracted from a package) is copied into a throwaway
-   tree under the system temp folder, using the build's own bounded snapshot
-   copy — the same 50,000-entry / 40-folder / 20 GB limits as a build, with the
-   root `appwrap.project.json` likewise excluded. The original is never run
-   in place and never modified.
-2. **Sandbox.** Beside the copy, the harness creates a sandbox profile
-   (`AppData/Roaming`, `AppData/Local`, `Documents`) and a sandbox temp folder.
-   If the package copy has no `Data/` folder, an empty one is created, per PAF
-   convention.
-3. **Launch.** The app's root launcher is resolved from the package's
-   `appinfo.ini` `[Control] Start` (falling back to the folder's only root
-   `.exe`) and started directly — no shell — with its working directory at the
-   package root and these environment variables redirected into the sandbox:
-   `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` (plus `HOMEDRIVE` /
-   `HOMEPATH` derived from the profile path). No arguments are passed.
-4. **Watch.** The package copy, the sandbox profile and the sandbox temp
-   folder are snapshotted (file list + per-file SHA-256) immediately before
-   launch and again after the process exits. The diff is the detected writes.
-   Snapshot diffing was chosen over a file-system watcher for determinism:
-   the same run always produces the same report.
-4b. **Watch the registry.** When a registry provider takes part (the
-   wizard's Test panel always passes one; the CLI's `test --registry`
-   opts in), the `HKCU\Software` and `HKLM\Software` roots are snapshotted
-   (keys and values, read-only through advapi32) before launch and after
-   exit, and the diff joins the report as `registryChanges`. The registry
-   cannot be redirected into the sandbox the way the profile folders are —
-   it is the host's real registry — which is precisely why a write there
-   is meaningful evidence: PAL's own backup area
-   (`HKCU\Software\PortableApps.com\…`) is noted, any other HKCU write is
-   **host leakage**, and an HKLM write is **machine-wide**; both are
-   violations and fail the verdict. The conversion audit's runtime pass
-   (`docs/AUDIT.md`) reuses this same observation around a vendor install.
-5. **Classify and report.** Each detected change is classified (below), a
-   verdict is computed, and `test-report.json` is written outside the sandbox
-   (from the wizard: under AppWrap's `Data/TestReports` state folder). The
-   throwaway tree is then deleted — in **all** exit paths: success, failure,
-   timeout, crash and cancellation. A cleanup failure is reported in the
-   result, never hidden.
-6. **Timeout.** A run is limited to 60 seconds by default. On timeout the
-   harness first asks the app's window to close, waits briefly, then
-   terminates the whole process tree. The report records `timedOut: true`
-   and no exit code.
+The harness copies the package into a unique scratch tree (50,000 entries, 40 directory levels, 20 GiB). It creates redirected profile and temporary directories, resolves the root launcher, and takes before/after SHA-256 file snapshots of exactly the package copy, redirected profile and temporary roots. An optional registry provider snapshots the requested host registry roots, normally HKCU\Software and HKLM\Software.
 
-Modes are **Portable** and **PAF Package** — the distinction is recorded in
-the report; the mechanics are identical, because both test a package folder.
-Testing a standard installer is intentionally out of scope: it would mean
-executing an installer, and AppWrap does not execute installers. Note that a
-PAF Package folder only has a launchable root file when it was packaged with
-a compiled launcher; a folder the official PortableApps.com Installer has not
-built yet (and that carries no launcher of its own) is refused with that
-explanation before anything is launched.
+These observations cannot see every host write or establish confinement. Both host and isolated runs record that limitation in `coverageIssues`; otherwise clean limited observations are **Incomplete**. `boundary` identifies HostObservation or Isolated, and `observationBackend` identifies host or sandboxie. Blocking network file access is not a claim of general network isolation.
 
-## Sandboxie mode (pipeline stage 4)
+For direct host observation, an owned suspended Windows process joins a non-breakaway job before resuming. Final snapshots wait for tracked job descendants, including children whose root process already exited. The default timeout is60 seconds. Timeout/cancellation stops only owned processes. Service/broker work outside that job is outside the tracking claim; incomplete tracking must remain explicit. Native ABI/job behavior has not been qualified by source inspection.
 
-With `test --sandboxie` (or the Sandboxie provider passed to the
-harness), the packaged app instead runs inside a dedicated Sandboxie
-box (`AppWrapLeakTest`) whose file root sits inside the harness's
-throwaway tree. The watched roots are then all *outside* the box, so
-the verdict's meaning sharpens: **a Pass certifies that zero writes
-escaped the box** — any file observed in the package copy, the profile
-or temp is by definition an escape and a violation. The report records
-which backend observed in `observationBackend` (`sandboxie`, or
-`host` for the default mode). The mode requires Sandboxie-Plus
-(AppWrap Setup bootstraps it; `docs/PIPELINE.md`); without it the CLI
-refuses with a plain explanation instead of silently testing on the
-host. Sandboxie mode and registry observation are alternatives: the
-box isolates the registry too, so a `--sandboxie` run does not also
-snapshot the host registry.
+For isolated execution, a unique `AW_<GUID>` box is configured only through the supported SbieIni tool. Every set/reload/readback is bounded and checked before launch. `Start /box:<owned> /listpids` checks complete boxed membership before final observation; timeout/cancellation terminates only that owned box. Effective global Sandboxie templates and arbitrary other host locations remain outside filesystem coverage. No direct global-INI append is used.
 
-## Classification and verdict
+Registry denied reads, enumeration/read errors and depth exhaustion become coverage issues. Capture is bounded to12 levels,50,000 keys,500,000 values, conservative32 MiB retained data and256 detailed issues plus a summary. Budget exhaustion stops capture with explicit loss of coverage. Unsupported boxed-hive decoding is reported as unobserved; the provider does not silently load a hive into HKLM or present an empty snapshot as success.
 
-| Where the change landed | Category | Violation |
-| --- | --- | --- |
-| Package copy, under `Data/` | Portable data | No — the expected portable write |
-| Package copy, anywhere else | Package root | No — noted; the write stays inside the portable root |
-| Sandbox profile (any file) | Profile leakage | **Yes** — a portable app must not write to the profile |
-| Sandbox temp | Temporary | No — scratch space is what temp is for |
+## Verdict and cleanup
 
-The watched roots are exactly those three folders, so every observable change
-falls into one row and nothing outside them can be observed at all.
+Detected profile/registry leakage, timeouts and process failures remain **Fail**. Otherwise incomplete coverage/lifetime or unexpected required cleanup failure/uncertainty produces **Incomplete**. **Pass** requires the advertised observation and required operation to be complete; it cannot mean zero escaped writes when other host paths were not observed. An intentional supported keep-scratch policy is distinct from failed cleanup.
 
-**Verdict is Pass only when** the app exited on its own with exit code 0,
-the run did not time out, and no violation was detected. A crash (non-zero
-exit), a killed process, any profile leakage, or — when the registry was
-observed — any registry violation is a Fail.
+The report contains `boundary`, `coverageIssues`, `lifetimeComplete` and `cleanup` alongside file/registry changes. Cleanup has a status, retained paths and warnings. Configuration is removed only for the recorded owned box; uncertain active/configuration state is retained for review. File cleanup never claims removal without evidence. Existing Fail remains Fail with its cleanup evidence.
 
-## `test-report.json` schema (version 1)
+Failure/cancellation preserves the original primary exception. `OperationCleanup.GetOutcome(error)` exposes secondary cleanup evidence, including native stop/query failures. The selected report path receives an attempted durable Incomplete partial report even when observation never produced a full result. If writing that partial report fails, its persistence error is attached without replacing cancellation/failure.
 
-JSON with camelCase fields; enum values are strings.
+## Verification status
 
-| Field | Meaning |
-| --- | --- |
-| `schemaVersion` | Report schema version (currently `1`) |
-| `appName` | The app name given for the run |
-| `mode` | `Portable` or `PafPackage` |
-| `launchCommand` | The exact command line launched (the sandbox copy's launcher, quoted) |
-| `startedUtc` | Run start, ISO 8601 UTC |
-| `durationSeconds` | Wall-clock duration of the launch |
-| `exitCode` | The app's exit code, or `null` when it was killed / never exited |
-| `timedOut` | Whether the run hit the time limit |
-| `detectedWrites` | All detected changes: `root` (`Package` / `Profile` / `Temp`), `path` (relative to that root, forward slashes), `change` (`Created` / `Modified` / `Deleted`), `category`, `violation` |
-| `violations` | The subset of `detectedWrites` with `violation: true` |
-| `registryObserved` | Whether a registry provider took part in this run |
-| `registryChanges` | Detected registry changes: `keyPath`, `valueName`, `change` (`KeyCreated` / `KeyDeleted` / `ValueCreated` / `ValueModified` / `ValueDeleted`), `category` (`LauncherBackup` / `HostLeakage` / `MachineWide`), `violation`, `newData`, `valueKind` |
-| `registryViolations` | The subset of `registryChanges` with `violation: true` |
-| `observationBackend` | Which observation backend ran: `host` (default) or `sandboxie` (the app ran in a Sandboxie box; watched roots outside the box, so any detected write is an escape) |
-| `verdict` | `Pass` or `Fail` |
-
-Paths in the report are relative to their watched root so the report stays
-meaningful after the sandbox it describes has been deleted.
-
-## Limitations
-
-- **Coarse, snapshot-based detection.** Only the net difference between the
-  before and after snapshots is seen. A file created and deleted again during
-  the run leaves no trace; a file rewritten with identical content is not a
-  change; a write that happens and is reverted is invisible. There is also an
-  inherent race at the boundaries: a process that outlives the main process
-  (a detached helper that keeps writing after the launcher exits) can write
-  after the after-snapshot, or between exit and snapshot.
-- **Registry observation is snapshot-based, like the file watching.**
-  There is no registry virtualization and no continuous monitoring: only
-  the net difference between the before/after snapshots of the
-  `HKCU\Software` and `HKLM\Software` roots is seen (a value written and
-  restored inside the run leaves no trace; writes under other roots are
-  not observed), and the observed registry is the host's real registry —
-  a test run's registry writes are real writes, which the report makes
-  visible but AppWrap does not roll back. Treat a Pass as "no file or
-  registry evidence against portability in the watched roots", not as
-  proof.
-- **Redirection is by environment variable.** Apps that resolve profile
-  locations through the environment are redirected; an app that hard-codes
-  absolute profile paths, or resolves them through APIs that ignore the
-  environment, writes to the *real* profile — outside every watched root —
-  and those writes are not detected.
-- **One launch, no interaction.** The app is started with no arguments and
-  left alone until it exits or the limit hits. Apps that need interaction to
-  reach the code that writes settings may show a clean report simply because
-  that code never ran. An app that runs forever (a tray app) will always end
-  as a timeout Fail.
-- **No clean-machine guarantee.** The sandbox shares the host's installed
-  runtimes, fonts, codecs and machine-wide state. A Pass does not mean the
-  package works on a clean machine, under a different user, or at all beyond
-  the single launch performed.
-- **The tested copy is bounded like a build.** Packages beyond the snapshot
-  limits (50,000 entries, 40 nested folders, 20 GB) cannot be tested.
+The November28 remediation has undergone source review. Native process jobs, real Sandboxie configuration/lifetime, registry coverage/resource bounds, adverse cleanup, partial-report persistence, GUI/CLI rendering and actual packaged applications remain unexecuted until the controller opens comprehensive final verification. Authored regression source is not a passing test result. Older suite results apply to their original source snapshots.

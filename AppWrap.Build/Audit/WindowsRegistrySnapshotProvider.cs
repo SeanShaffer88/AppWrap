@@ -9,10 +9,9 @@ namespace AppWrap.Build.Audit;
 /// The production <see cref="IRegistrySnapshotProvider"/>: enumerates the
 /// requested registry roots through advapi32 (RegOpenKeyEx / RegEnumKeyEx /
 /// RegEnumValue / RegQueryValueEx), read-only, no impersonation and no
-/// writes. Unreadable keys are skipped (an HKLM root the user cannot read
-/// simply contributes what could be read). Bounds: 12 levels deep and
-/// 500,000 values per capture; beyond that the capture fails with an
-/// actionable error rather than returning a partial snapshot silently.
+/// writes. Unreadable keys, depth limits, enumeration failures and aggregate
+/// resource limits produce coverage issues. Bounds: 12 levels, 500,000 values,
+/// 50,000 keys, a conservative 32 MiB retained-byte budget and 256 detailed issues.
 /// Windows-only at runtime; on other platforms it throws. Runtime behavior
 /// on Windows is Unverified.
 /// </summary>
@@ -20,6 +19,9 @@ public sealed class WindowsRegistrySnapshotProvider : IRegistrySnapshotProvider
 {
     private const int MaxDepth = 12;
     private const int MaxValues = 500_000;
+    private const int MaxKeys = 50_000;
+    private const long MaxCaptureBytes = 32 * 1024 * 1024;
+    private const int MaxIssues = 256;
 
     private static readonly Dictionary<string, nint> Hives = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -36,29 +38,42 @@ public sealed class WindowsRegistrySnapshotProvider : IRegistrySnapshotProvider
             throw new UserInputException("Registry observation needs Windows. The file half of the harness still works on this machine.");
         var keys = new Dictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>>(StringComparer.OrdinalIgnoreCase);
         var count = new Counter();
+        var issues = new List<CoverageIssue>();
         foreach (var root in roots)
         {
             token.ThrowIfCancellationRequested();
+            if (count.Exhausted) break;
             var normalized = RegistrySnapshot.NormalizeKeyPath(root);
             var cut = normalized.IndexOf('\\');
             var hiveName = cut < 0 ? normalized : normalized[..cut];
             if (!Hives.TryGetValue(hiveName, out var hive))
                 throw new UserInputException("Unknown registry root: " + root + ". Use a root such as HKCU\\Software.");
             var subPath = cut < 0 ? "" : normalized[(cut + 1)..];
-            if (RegOpenKeyEx(hive, subPath, 0, KeyRead, out var handle) != 0) continue; // unreadable/absent root contributes nothing
-            try { Walk(handle, normalized, 0, keys, count, token); }
+            var openStatus = RegOpenKeyEx(hive, subPath, 0, KeyRead, out var handle);
+            if (openStatus != 0) { RecordIssue(issues, count, new("Registry", normalized, "Open failed, Windows status " + openStatus)); continue; }
+            try { Walk(handle, normalized, 0, keys, count, issues, token); }
             finally { _ = RegCloseKey(handle); }
         }
-        return new RegistrySnapshot(keys);
+        return new RegistrySnapshot(keys, issues);
     }
 
-    private sealed class Counter { public int Values; }
+    private sealed class Counter { public int Values, Keys; public long Bytes; public bool Exhausted; }
 
-    private static void Walk(nint key, string path, int depth, Dictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>> keys, Counter count, CancellationToken token)
+    private static void RecordIssue(List<CoverageIssue> issues, Counter count, CoverageIssue issue)
+    {
+        if (issues.Count < MaxIssues) issues.Add(issue);
+        else if (!count.Exhausted) { issues.Add(new("Registry", "Capture", "Coverage issue budget exhausted; further capture stopped.")); count.Exhausted = true; }
+    }
+
+    private static void Walk(nint key, string path, int depth, Dictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>> keys, Counter count, List<CoverageIssue> issues, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (count.Exhausted) return;
+        count.Keys++; count.Bytes += path.Length * 2L + 256;
+        if (count.Keys > MaxKeys || count.Bytes > MaxCaptureBytes)
+        { RecordIssue(issues, count, new("Registry", path, "Aggregate key/byte capture budget exhausted.")); count.Exhausted = true; return; }
         var values = new Dictionary<string, RegistryValueSnapshot>(StringComparer.OrdinalIgnoreCase);
-        for (uint index = 0; ; index++)
+        for (uint index = 0; !count.Exhausted; index++)
         {
             var name = new StringBuilder(16384);
             var nameLength = (uint)name.Capacity;
@@ -66,27 +81,47 @@ public sealed class WindowsRegistrySnapshotProvider : IRegistrySnapshotProvider
             var dataLength = 0;
             var status = RegEnumValue(key, index, name, ref nameLength, IntPtr.Zero, ref type, null, ref dataLength);
             if (status == 259) break; // ERROR_NO_MORE_ITEMS
-            if (status != 0) break;
-            var data = new byte[Math.Max(dataLength, 0)];
+            if (status != 0) { RecordIssue(issues, count, new("Registry", path, "Enumeration failed, Windows status " + status)); break; }
+            if (dataLength < 0 || dataLength > 16 * 1024 * 1024)
+            { RecordIssue(issues, count, new("Registry", path, "Value exceeded the observation size limit.")); continue; }
+            count.Bytes += dataLength * 4L + nameLength * 2L + 256;
+            if (count.Bytes > MaxCaptureBytes)
+            { RecordIssue(issues, count, new("Registry", path, "Aggregate 32 MiB capture budget exhausted.")); count.Exhausted = true; break; }
+            var data = new byte[dataLength];
             var readLength = data.Length;
             var valueName = name.ToString(0, (int)nameLength);
             var text = "";
-            if (data.Length > 0 && RegQueryValueEx(key, valueName, IntPtr.Zero, ref type, data, ref readLength) == 0)
+            if (data.Length > 16 * 1024 * 1024)
+            { RecordIssue(issues, count, new("Registry", path, "Value exceeded the 16 MiB observation limit: " + valueName)); continue; }
+            if (data.Length > 0)
+            {
+                var readStatus = RegQueryValueEx(key, valueName, IntPtr.Zero, ref type, data, ref readLength);
+                if (readStatus != 0) { RecordIssue(issues, count, new("Registry", path, "Value read failed, Windows status " + readStatus + ": " + valueName)); continue; }
                 text = FormatData(type, data, readLength);
-            if (++count.Values > MaxValues) throw new UserInputException("The registry roots are too large to snapshot (over 500,000 values). Narrow the roots.");
+            }
+            if (++count.Values > MaxValues)
+            { RecordIssue(issues, count, new("Registry", path, "Aggregate value-count capture budget exhausted.")); count.Exhausted = true; break; }
             values[valueName] = new RegistryValueSnapshot(valueName, KindName(type), text);
         }
         keys[path] = values;
-        if (depth >= MaxDepth) return;
-        for (uint index = 0; ; index++)
+        if (depth >= MaxDepth)
+        {
+            var probe = new StringBuilder(256); var length = (uint)probe.Capacity;
+            var status = RegEnumKeyEx(key, 0, probe, ref length, IntPtr.Zero, null, IntPtr.Zero, IntPtr.Zero);
+            if (status != 259) RecordIssue(issues, count, new("Registry", path, "Descendant observation stopped at depth limit " + MaxDepth));
+            return;
+        }
+        for (uint index = 0; !count.Exhausted; index++)
         {
             var name = new StringBuilder(256);
             var nameLength = (uint)name.Capacity;
             var status = RegEnumKeyEx(key, index, name, ref nameLength, IntPtr.Zero, null, IntPtr.Zero, IntPtr.Zero);
-            if (status != 0) break;
+            if (status == 259) break;
+            if (status != 0) { RecordIssue(issues, count, new("Registry", path, "Child enumeration failed, Windows status " + status)); break; }
             var childName = name.ToString(0, (int)nameLength);
-            if (RegOpenKeyEx(key, childName, 0, KeyRead, out var child) != 0) continue;
-            try { Walk(child, path + "\\" + childName, depth + 1, keys, count, token); }
+            var childStatus = RegOpenKeyEx(key, childName, 0, KeyRead, out var child);
+            if (childStatus != 0) { RecordIssue(issues, count, new("Registry", path + "\\" + childName, "Child open failed, Windows status " + childStatus)); continue; }
+            try { Walk(child, path + "\\" + childName, depth + 1, keys, count, issues, token); }
             finally { _ = RegCloseKey(child); }
         }
     }

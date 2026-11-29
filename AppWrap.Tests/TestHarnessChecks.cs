@@ -84,10 +84,12 @@ internal static class TestHarnessChecks
             Directory.CreateDirectory(Path.Combine(start.WorkingDirectory, "Data"));
             File.WriteAllText(Path.Combine(start.WorkingDirectory, "Data", "settings.ini"), "portable");
         }, exitCode: 0, timedOut: false), "clean", TestRunMode.PafPackage);
-        check("clean stub run passes", clean.Report.Verdict == TestVerdict.Pass && clean.Report.ExitCode == 0 && !clean.Report.TimedOut && clean.Report.Mode == TestRunMode.PafPackage);
+        check("clean stub run remains incomplete under limited host coverage", clean.Report.Verdict == TestVerdict.Incomplete && clean.Report.ExitCode == 0 && !clean.Report.TimedOut && clean.Report.Mode == TestRunMode.PafPackage
+            && clean.Report.Boundary == ObservationBoundary.HostObservation && clean.Report.LifetimeComplete
+            && clean.Report.CoverageIssues!.Any(issue => issue.Area == "Filesystem"));
         check("clean stub run records the data write as portable", clean.Report.DetectedWrites.Any(w => w.Path == "Data/settings.ini" && w.Category == WriteCategory.PortableData && !w.Violation)
             && clean.Report.Violations.Count == 0);
-        check("clean stub run writes the report file", File.Exists(clean.ReportPath) && TestReport.FromJson(File.ReadAllText(clean.ReportPath)).Verdict == TestVerdict.Pass);
+        check("clean stub run writes the report file", File.Exists(clean.ReportPath) && TestReport.FromJson(File.ReadAllText(clean.ReportPath)).Verdict == TestVerdict.Incomplete);
         check("clean stub run launches the appinfo start file", clean.Report.LaunchCommand.EndsWith("FixtureApp.exe\"", StringComparison.Ordinal));
 
         var leaky = RunWith(new StubRunner(start =>
@@ -106,7 +108,8 @@ internal static class TestHarnessChecks
             File.WriteAllText(Path.Combine(start.Environment["TEMP"], "scratch.tmp"), "scratch");
             File.WriteAllText(Path.Combine(start.WorkingDirectory, "trace.log"), "beside the exe");
         }, exitCode: 0, timedOut: false), "temp");
-        check("temp and package-root writes are noted, not failing", tempOnly.Report.Verdict == TestVerdict.Pass
+        check("temp and package-root writes remain nonviolations under incomplete coverage", tempOnly.Report.Verdict == TestVerdict.Incomplete
+            && tempOnly.Report.Boundary == ObservationBoundary.HostObservation && tempOnly.Report.CoverageIssues!.Any(issue => issue.Area == "Filesystem")
             && tempOnly.Report.DetectedWrites.Any(w => w.Root == WatchedRootKind.Temp && w.Category == WriteCategory.Temporary && !w.Violation)
             && tempOnly.Report.DetectedWrites.Any(w => w.Path == "trace.log" && w.Category == WriteCategory.PackageRoot && !w.Violation));
 

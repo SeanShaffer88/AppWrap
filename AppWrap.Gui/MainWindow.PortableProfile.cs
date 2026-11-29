@@ -1,15 +1,12 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Input;
-using AppWrap.Core;
 using AppWrap.Core.PortableProfiles;
-using AppWrap.Generators;
+using AppWrap.Core.Projects;
+using AppWrap.Core.Wizard;
 using Microsoft.Win32;
 
 namespace AppWrap.Gui;
-
 public partial class MainWindow
 {
     private readonly ProfileWorkspaceState profileState = new();
@@ -18,474 +15,126 @@ public partial class MainWindow
     private int profilePageIndex;
     private string? profileSelectedRowId;
     private PortableDocumentKind profileTextKind = PortableDocumentKind.Launcher;
-    private bool profileSyncingText;
-    private TextBlock? profileDiagSummary;
-    private TextBox? profileDiagAll;
-    private const int ProfilePageSize = 3;
-
-    private static readonly (string Label, PortableDocumentKind Kind)[] ProfileTextDocuments =
-        [("Launcher configuration", PortableDocumentKind.Launcher),
-         ("Installer configuration", PortableDocumentKind.Installer),
-         ("Package details", PortableDocumentKind.Metadata)];
-
-    private string ProfileAppId() => PortableAppsGenerator.PackageId(OutputInput(OutputMode.PortableApps, "package.exe"));
-
     private Button SmallButton(string content, string id)
+    { return Identify(new Button { Content = content, FontSize = 16, MinHeight = 38, Padding = new(10, 4, 10, 4), Margin = new(0, 0, 6, 4) }, id); }
+    private void RestoreProfileDocuments()
     {
-        var button = Identify(new Button { Content = content, FontSize = 12, MinHeight = 30, Padding = new(10, 4, 10, 4) }, id);
-        button.Margin = new(0, 0, 6, 0);
-        return button;
+        if (projectSession == null) return;
+        foreach (var kind in ProfileEditableDocuments)
+        {
+            var draft = projectSession.Documents.FirstOrDefault(d => d.RelativePath.Equals(ProfileDocumentPath(kind), StringComparison.OrdinalIgnoreCase));
+            if (draft != null) profileState.SetDocumentText(kind, draft.Text);
+        }
+        profileViewDirty = true; InvalidateReviewedPlan();
     }
-
+    private void StoreProfileDocument(PortableDocumentKind kind, string text)
+    { profileState.SetDocumentText(kind, text); UpdateSessionDocument(ProfileDocumentPath(kind), "ini", text); profileViewDirty = true; }
     private void RenderPortableBehavior(StackPanel panel)
     {
-        Question.Text = "How does your app handle its settings?";
-        Hint.Text = "Choose “Already portable” if the app keeps everything in its own folder.\nChoose “Configure data and cleanup” to teach the launcher where the app stores files and settings, so they travel with the package.";
-        profileState.WizardAppId = ProfileAppId();
-        var modes = new Border { CornerRadius = new(4), Padding = new(4), BorderThickness = new(1), HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 0, 0, 12) };
-        modes.SetResourceReference(Border.BackgroundProperty, "InputSurface"); modes.SetResourceReference(Border.BorderBrushProperty, "Border");
-        var choices = new StackPanel { Orientation = Orientation.Horizontal };
-        var already = Identify(new RadioButton { Content = "Already portable — package as supplied", IsChecked = !configurePortable, GroupName = "PortableBehavior" }, "PortableAlready");
-        already.SetResourceReference(StyleProperty, "FormatChoice");
-        already.Checked += (_, _) => { if (configurePortable) { configurePortable = false; profileState.SetMode(PortableExecutionKind.PackagingOnly); Render(); } };
-        var configure = Identify(new RadioButton { Content = "Configure data and cleanup", IsChecked = configurePortable, GroupName = "PortableBehavior" }, "PortableConfigure");
-        configure.SetResourceReference(StyleProperty, "FormatChoice");
-        configure.Checked += (_, _) => { if (!configurePortable) { configurePortable = true; profileState.SetMode(PortableExecutionKind.Pal); Render(); } };
-        choices.Children.Add(already); choices.Children.Add(configure); modes.Child = choices; panel.Children.Add(modes);
-        if (!configurePortable)
+        Question.Text = "Portable Settings And Cleanup"; Hint.Text = "Already Portable Keeps The Supplied Behavior. Configure Moves Explicitly Selected Settings And Restores Reviewed Existing Computer Data.";
+        var readiness = WorkflowStart.Readiness(Authoring);
+        var mode = new ComboBox { ItemsSource = new[] { "Use existing portable behavior", "Configure portable settings and cleanup" }, SelectedIndex = readiness == null ? -1 : configurePortable ? 1 : 0 };
+        mode.SelectionChanged += (_, _) => { if (mode.SelectedIndex >= 0) SetPortableReadiness(mode.SelectedIndex == 1 ? PortableReadiness.Configure : PortableReadiness.AlreadyPortable); }; panel.Children.Add(mode);
+        if (!configurePortable) { panel.Children.Add(Label("Use existing portable behavior skips configured redirection. It does not make a nonportable program portable. Inactive profile drafts remain in the complete project.")); return; }
+        var availableCategories = ProfileWorkspaceState.Categories.Where(c => Authoring.Complexity == ComplexityMode.Advanced || c.Category is not (ProfileCategory.ConfigurationText or ProfileCategory.TrustedExtensions)).ToArray();
+        if (!availableCategories.Any(c => c.Category == profileCategory)) profileCategory = ProfileCategory.OverviewLaunch;
+        var categories = new ComboBox { ItemsSource = availableCategories, DisplayMemberPath = "Title", SelectedItem = ProfileWorkspaceState.Categories.Single(c => c.Category == profileCategory) };
+        categories.SelectionChanged += (_, _) => { if (categories.SelectedItem is ProfileCategoryInfo selected) { profileCategory = selected.Category; profilePageIndex = 0; Render(); } }; panel.Children.Add(categories);
+        if (profileCategory == ProfileCategory.ConfigurationText)
         {
-            var note = new TextBlock { FontSize = 13, TextWrapping = TextWrapping.Wrap };
-            note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            note.Text = profileState.HasWorkingEdits
-                ? "Your portable profile is kept for this session. It will not be used unless you choose “Configure data and cleanup”."
-                : "The app is packaged exactly as supplied; AppWrap does not move its files or settings, or clean anything up.";
-            panel.Children.Add(note);
-            return;
+            var selection = new ComboBox { ItemsSource = ProfileEditableDocuments, SelectedItem = profileTextKind };
+            selection.SelectionChanged += (_, _) => { if (selection.SelectedItem is PortableDocumentKind selected) { profileTextKind = selected; Render(); } }; panel.Children.Add(selection);
+            panel.Children.Add(new PagedTextEditor(() => profileState.GetDocumentText(profileTextKind), text => StoreProfileDocument(profileTextKind, text))); return;
         }
-        RenderProfileWorkspace(panel);
-    }
-
-    private void RenderProfileWorkspace(StackPanel panel)
-    {
-        var root = new Grid();
-        root.RowDefinitions.Add(new()); root.RowDefinitions.Add(new()); root.RowDefinitions.Add(new());
-        panel.Children.Add(root);
-
-        var header = new Grid();
-        header.ColumnDefinitions.Add(new()); header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var title = new StackPanel();
-        title.Children.Add(new TextBlock { Text = "Portable profile", FontSize = 15, FontWeight = FontWeights.SemiBold });
-        var status = new TextBlock { Text = "Applies to the portable package · Engine PAL 2.2.9 (pinned)", FontSize = 12 };
-        status.SetResourceReference(TextBlock.ForegroundProperty, "Muted"); title.Children.Add(status);
-        header.Children.Add(title);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var newButton = SmallButton("New", "ProfileNew");
-        newButton.Click += (_, _) => { profileState.NewProfile(); profileCategory = ProfileCategory.OverviewLaunch; profilePageIndex = 0; profileSelectedRowId = null; Render(); };
-        var loadButton = SmallButton("Load…", "ProfileLoad");
-        loadButton.Click += (_, _) => LoadProfileFile();
-        var saveButton = SmallButton("Save…", "ProfileSave");
-        saveButton.Click += (_, _) => SaveProfileFile();
-        actions.Children.Add(newButton); actions.Children.Add(loadButton); actions.Children.Add(saveButton);
-        Grid.SetColumn(actions, 1); header.Children.Add(actions);
-        root.Children.Add(header);
-
-        var main = new Grid { Margin = new(0, 8, 0, 0) };
-        main.ColumnDefinitions.Add(new() { Width = new GridLength(148) });
-        main.ColumnDefinitions.Add(new() { Width = new GridLength(12) });
-        main.ColumnDefinitions.Add(new());
-        Grid.SetRow(main, 1); root.Children.Add(main);
-
-        var categories = new StackPanel();
-        foreach (var info in ProfileWorkspaceState.Categories)
+        var actions = new WrapPanel(); var fresh = SmallButton("New Profile", "ProfileNew"); fresh.Click += (_, _) => { Authoring.RawFields["PreviousPortableProfile"] = profileState.ExportProfileText(); projectSession?.RevokeRuntimeApprovals(); profileState.NewProfile(); configurePortable = true; StoreAllProfileDocuments(); Render(); }; actions.Children.Add(fresh); var load = SmallButton("Import Profile…", "ProfileLoad"); load.Click += (_, _) => LoadProfileFile(); var save = SmallButton("Export Profile…", "ProfileSave"); save.Click += (_, _) => SaveProfileFile(); actions.Children.Add(load); actions.Children.Add(save);
+        if (profileCategory == ProfileCategory.TrustedExtensions) { var assets = SmallButton("Declare Source Asset…", "ProfileAssetAdd"); assets.Click += (_, _) => AddProfileSourceAsset(); actions.Children.Add(assets); var review = SmallButton("Review Runtime Sources…", "ProfileSourceReview"); review.Click += (_, _) => { configTab = ConfigTab.CustomCode; OpenProjectConfig(); }; actions.Children.Add(review); panel.Children.Add(actions); panel.Children.Add(Label("Imports never grant trust. Review exact current source in Project Documents; unsupported compile-time constructs remain export-only.")); return; }
+        var presets = ProfileWorkspaceState.Presets.Where(p => p.Category == profileCategory).ToArray();
+        var presetChoice = new ComboBox { ItemsSource = presets, DisplayMemberPath = "Label", Width = 360, FontSize = 16, MinHeight = 38 };
+        actions.Children.Add(presetChoice); var add = SmallButton("Add Guided Preset", "ProfileAddPreset");
+        add.Click += (_, _) => { if (presetChoice.SelectedItem is ProfileRulePreset selected) { if (selected.CreatesFileWriteSection) profileState.AddFileWriteRule(); else profileState.AddEntry(selected.Document, selected.Section, selected.Key, selected.Value); StoreAllProfileDocuments(); Render(); } }; actions.Children.Add(add); panel.Children.Add(actions);
+        if (profileState.HasForceCleanupEntries)
         {
-            var button = new Button { Content = info.Title, FontSize = 12, MinHeight = 30, Padding = new(8, 4, 8, 4), Margin = new(0, 0, 0, 4), HorizontalAlignment = HorizontalAlignment.Stretch };
-            Identify(button, "ProfileCategory" + info.Category);
-            if (info.Category == profileCategory)
-            {
-                button.SetResourceReference(BackgroundProperty, "Accent");
-                button.SetResourceReference(ForegroundProperty, "AccentText");
-            }
-            var captured = info.Category;
-            button.Click += (_, _) => { profileCategory = captured; profilePageIndex = 0; profileSelectedRowId = null; Render(); };
-            categories.Children.Add(button);
+            var forceReview = SmallButton("Review Destructive Force Cleanup…", "ReviewForceCleanup");
+            forceReview.Click += (_, _) => { profileViewDirty = true; CommitProfileViews(); ReviewSource(new("profile", "profile", "json", Authoring.PortableProfileJson ?? ""), "ForceCleanup"); };
+            panel.Children.Add(forceReview);
         }
-        main.Children.Add(categories);
-
-        var right = new StackPanel();
-        Grid.SetColumn(right, 2); main.Children.Add(right);
-        var categoryInfo = ProfileWorkspaceState.Categories.Single(c => c.Category == profileCategory);
-        var description = new TextBlock { Text = categoryInfo.Description, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 6) };
-        description.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        right.Children.Add(description);
-
-        if (profileCategory == ProfileCategory.OverviewLaunch)
-        {
-            var summary = new TextBox { Text = string.Join("\n", profileState.PlanSummaryLines()), IsReadOnly = true, FontSize = 12, MaxHeight = 56, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new(0, 0, 0, 6) };
-            Identify(summary, "ProfilePlanSummary");
-            right.Children.Add(summary);
-        }
-
-        ProfileRuleRow? selected = null;
-        if (profileCategory != ProfileCategory.ConfigurationText)
-        {
-            selected = RenderProfileGrid(right, categoryInfo);
-            RenderProfilePager(right, categoryInfo);
-        }
-        else
-        {
-            var note = new TextBlock { Text = "Edit the configuration text below. The rule pages update from the same text, and problems appear in the diagnostics row.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 6) };
-            note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            right.Children.Add(note);
-        }
-
-        if (profileState.HasForceCleanupEntries && profileCategory != ProfileCategory.ConfigurationText)
-        {
-            var acknowledge = Identify(new CheckBox { Content = "I understand: force cleanup deletes the listed keys and folders on exit, even when they are not empty.", IsChecked = profileState.ForceCleanupAcknowledged, FontSize = 12, MinHeight = 24, Margin = new(0, 2, 0, 2) }, "ProfileForceCleanupAck");
-            acknowledge.Checked += (_, _) => { profileState.ForceCleanupAcknowledged = true; Render(); };
-            acknowledge.Unchecked += (_, _) => { profileState.ForceCleanupAcknowledged = false; Render(); };
-            right.Children.Add(acknowledge);
-        }
-
-        if (profileCategory == ProfileCategory.TrustedExtensions) RenderExtensionEditor(right, selected);
-        else if (profileCategory != ProfileCategory.ConfigurationText) RenderProfileRowEditor(right, selected);
-
-        RenderProfileTextEditor(right);
-
-        var diagnostics = new StackPanel { Margin = new(0, 8, 0, 0) };
-        Grid.SetRow(diagnostics, 2); root.Children.Add(diagnostics);
-        profileDiagSummary = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        AutomationProperties.SetLiveSetting(profileDiagSummary, AutomationLiveSetting.Assertive);
-        Identify(profileDiagSummary, "ProfileDiagnostics");
-        diagnostics.Children.Add(profileDiagSummary);
-        var all = new Expander { Header = "All diagnostics", FontSize = 12, Margin = new(0, 4, 0, 0) };
-        all.SetResourceReference(ForegroundProperty, "Muted");
-        profileDiagAll = new TextBox { IsReadOnly = true, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxHeight = 64, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        Identify(profileDiagAll, "ProfileDiagnosticsAll");
-        all.Content = profileDiagAll;
-        diagnostics.Children.Add(all);
-        RefreshProfileDiagnostics();
-    }
-
-    private ProfileRuleRow? RenderProfileGrid(StackPanel right, ProfileCategoryInfo categoryInfo)
-    {
-        var page = profileState.Page(profileCategory, profilePageIndex, ProfilePageSize);
-        var effective = Math.Clamp(profilePageIndex, 0, page.PageCount - 1);
-        if (effective != profilePageIndex) { profilePageIndex = effective; page = profileState.Page(profileCategory, profilePageIndex, ProfilePageSize); }
-
-        var headerGrid = new Grid { Margin = new(2, 0, 2, 2) };
-        headerGrid.ColumnDefinitions.Add(new() { Width = new GridLength(1.5, GridUnitType.Star) });
-        foreach (var _ in categoryInfo.Columns) headerGrid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        AddGridCell(headerGrid, 0, "Rule", 11, true);
-        for (var i = 0; i < categoryInfo.Columns.Count; i++) AddGridCell(headerGrid, i + 1, categoryInfo.Columns[i], 11, true);
-        right.Children.Add(headerGrid);
-
-        ProfileRuleRow? selected = null;
+        var page = profileState.Page(profileCategory, profilePageIndex, UiRowsPerPage);
         foreach (var row in page.Rows)
         {
-            if (row.Id == profileSelectedRowId) selected = row;
-            var card = new Border { CornerRadius = new(4), Padding = new(8, 5, 8, 5), BorderThickness = new(1), Margin = new(0, 0, 0, 4), Focusable = true, Cursor = Cursors.Hand };
-            card.SetResourceReference(Border.BackgroundProperty, row.Id == profileSelectedRowId ? "AccentSubtle" : "InputSurface");
-            card.SetResourceReference(Border.BorderBrushProperty, row.Id == profileSelectedRowId ? "StepAccent" : "Border");
-            AutomationProperties.SetAutomationId(card, "ProfileRow");
-            AutomationProperties.SetName(card, row.Display);
-            var content = new StackPanel();
-            var top = new Grid();
-            top.ColumnDefinitions.Add(new()); top.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            var display = new TextBlock { Text = row.Display, FontSize = 12, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = row.Display };
-            top.Children.Add(display);
-            var badgeText = row.IsBlocked ? "Blocked" : row.Status == CapabilityStatus.Supported ? "" : row.Status.ToString();
-            if (badgeText.Length > 0)
+            var select = SmallButton($"[{row.Section}] {row.Key} = {row.Value} · {row.Status}", "ProfileRule" + row.Id);
+            var rowText = $"[{row.Section}] {row.Key} = {row.Value} · {row.Status}"; select.Content = new TextBlock { Text = rowText.Length > 180 ? rowText[..180] + "…" : rowText, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
+            select.HorizontalContentAlignment = HorizontalAlignment.Left; select.Click += (_, _) => EditProfileRule(row); panel.Children.Add(select);
+        }
+        var paging = new WrapPanel(); var previous = SmallButton("Previous Rules", "ProfilePrevPage"); previous.Click += (_, _) => { profilePageIndex = Math.Max(0, profilePageIndex - 1); Render(); }; var next = SmallButton("Next Rules", "ProfileNextPage"); next.Click += (_, _) => { profilePageIndex = Math.Min(page.PageCount - 1, profilePageIndex + 1); Render(); }; paging.Children.Add(previous); paging.Children.Add(next); panel.Children.Add(paging);
+        if (Authoring.Complexity == ComplexityMode.Advanced)
+        {
+            var exact = SmallButton("Edit Exact Configuration…", "ProfileExactText"); exact.Click += (_, _) => { profileCategory = ProfileCategory.ConfigurationText; Render(); }; panel.Children.Add(exact);
+        }
+    }    private void StoreAllProfileDocuments()
+    { foreach (var kind in ProfileEditableDocuments) UpdateSessionDocument(ProfileDocumentPath(kind), "ini", profileState.GetDocumentText(kind)); profileViewDirty = true; CommitProfileViews(); }
+    private void EditProfileRule(ProfileRuleRow row)
+    {
+        profileSelectedRowId = row.Id;
+        var dialog = new Window { Owner = this, Title = "Portable Rule · " + row.Status, Width = Math.Min(900, SystemParameters.WorkArea.Width), Height = Math.Min(580, SystemParameters.WorkArea.Height), FontSize = 18, Background = Background, Foreground = Foreground, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        dialog.Closed += (_, _) =>
+        {
+            // Row ids include the editable key. Keep any invalid field draft
+            // attached to the renamed row when X closes the editor too.
+            var currentId = profileSelectedRowId ?? row.Id;
+            if (currentId == row.Id) return;
+            foreach (var field in new[] { "Key", "Value" })
+            foreach (var prefix in new[] { "Profile:", "Invalid:Profile:" })
             {
-                var badge = new TextBlock { Text = badgeText, FontSize = 11, Margin = new(8, 0, 0, 0) };
-                badge.SetResourceReference(TextBlock.ForegroundProperty, row.IsBlocked || row.Status == CapabilityStatus.Unsupported ? "Error" : "Muted");
-                Grid.SetColumn(badge, 1); top.Children.Add(badge);
+                var previous = prefix + row.Id + ":" + field;
+                if (!Authoring.RawFields.Remove(previous, out var draft)) continue;
+                Authoring.RawFields[prefix + currentId + ":" + field] = draft;
             }
-            content.Children.Add(top);
-            var cells = new Grid { Margin = new(0, 2, 0, 0) };
-            cells.ColumnDefinitions.Add(new() { Width = new GridLength(1.5, GridUnitType.Star) });
-            foreach (var _ in categoryInfo.Columns) cells.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-            AddGridCell(cells, 0, $"[{row.Section}]", 11, false);
-            for (var i = 0; i < categoryInfo.Columns.Count && i < row.Cells.Count; i++) AddGridCell(cells, i + 1, row.Cells[i], 11, false);
-            content.Children.Add(cells);
-            card.Child = content;
-            var captured = row.Id;
-            card.MouseLeftButtonDown += (_, _) => { profileSelectedRowId = captured; Render(); };
-            card.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { profileSelectedRowId = captured; Render(); e.Handled = true; } };
-            right.Children.Add(card);
-        }
-        if (page.TotalCount == 0)
-        {
-            var empty = new TextBlock { Text = "No rules yet. Add one below, or write it in the configuration text.", FontSize = 12, Margin = new(2, 2, 0, 6) };
-            empty.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            right.Children.Add(empty);
-        }
-        return selected ?? (profileSelectedRowId == null ? null : profileState.Rows(profileCategory).FirstOrDefault(r => r.Id == profileSelectedRowId));
-    }
-
-    private static void AddGridCell(Grid grid, int column, string text, double fontSize, bool muted)
-    {
-        var cell = new TextBlock { Text = text, FontSize = fontSize, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = text, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 6, 0) };
-        if (muted) cell.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        Grid.SetColumn(cell, column);
-        grid.Children.Add(cell);
-    }
-
-    private void RenderProfilePager(StackPanel right, ProfileCategoryInfo categoryInfo)
-    {
-        var page = profileState.Page(profileCategory, profilePageIndex, ProfilePageSize);
-        var bar = new Grid { Margin = new(0, 2, 0, 6) };
-        bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new());
-        bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var previous = SmallButton("Previous", "ProfilePagePrevious");
-        previous.IsEnabled = profilePageIndex > 0;
-        previous.Click += (_, _) => { profilePageIndex--; Render(); };
-        bar.Children.Add(previous);
-        var info = new TextBlock { Text = $"Page {Math.Clamp(profilePageIndex, 0, page.PageCount - 1) + 1} of {page.PageCount} · {page.TotalCount} rules", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new(2, 0, 8, 0) };
-        info.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        Grid.SetColumn(info, 1); bar.Children.Add(info);
-        var next = SmallButton("Next page", "ProfilePageNext");
-        next.IsEnabled = profilePageIndex < page.PageCount - 1;
-        next.Click += (_, _) => { profilePageIndex++; Render(); };
-        Grid.SetColumn(next, 2); bar.Children.Add(next);
-
-        var presets = ProfileWorkspaceState.Presets.Where(p => p.Category == profileCategory).ToList();
-        if (profileCategory != ProfileCategory.TrustedExtensions)
-        {
-            var presetBox = Identify(new ComboBox { FontSize = 12, MinHeight = 30, Width = 180, Margin = new(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }, "ProfilePreset");
-            presetBox.Items.Add("Blank rule");
-            foreach (var preset in presets) presetBox.Items.Add(preset.Label);
-            presetBox.SelectedIndex = 0;
-            Grid.SetColumn(presetBox, 4); bar.Children.Add(presetBox);
-            var add = SmallButton("Add", "ProfileAddRule");
-            add.Click += (_, _) =>
-            {
-                string? newId;
-                if (presetBox.SelectedIndex > 0)
-                {
-                    var preset = presets[presetBox.SelectedIndex - 1];
-                    newId = preset.CreatesFileWriteSection ? profileState.AddFileWriteRule() : profileState.AddEntry(preset.Document, preset.Section, preset.Key, preset.Value);
-                }
-                else newId = profileState.AddDefaultRow(profileCategory);
-                if (newId != null)
-                {
-                    profileSelectedRowId = newId;
-                    var count = profileState.Rows(profileCategory).Count;
-                    profilePageIndex = Math.Max(0, (count - 1) / ProfilePageSize);
-                }
-                Render();
-            };
-            Grid.SetColumn(add, 5); bar.Children.Add(add);
-        }
-        var remove = SmallButton("Remove", "ProfileRemoveRule");
-        remove.IsEnabled = profileSelectedRowId != null;
-        remove.Click += (_, _) =>
-        {
-            if (profileSelectedRowId != null && profileState.RemoveRow(profileSelectedRowId)) profileSelectedRowId = null;
-            Render();
+            Render(); // Refresh the renamed row label and its button identity after every close route, including X.
         };
-        Grid.SetColumn(remove, 6); bar.Children.Add(remove);
-        right.Children.Add(bar);
+        var panel = new StackPanel { Margin = new(20) }; panel.Children.Add(Label(row.StatusNote));
+        TextField(panel, "Exact Key", row.Key, text =>
+        {
+            if (!row.CanEditKey) return;
+            profileSelectedRowId = profileState.UpdateRowKey(profileSelectedRowId ?? row.Id, text);
+            // Keep the same parsed rule identity while immediately updating its
+            // canonical draft; every close path, including X, now keeps the key.
+            UpdateSessionDocument(ProfileDocumentPath(row.Document), "ini", profileState.GetDocumentText(row.Document));
+            profileViewDirty = true;
+        }, readOnly: !row.CanEditKey, draftKey: "Profile:" + row.Id + ":Key");
+        TextField(panel, "Value (Optional Where Supported)", row.Value, text => { profileState.UpdateRowValue(profileSelectedRowId ?? row.Id, text); StoreAllProfileDocuments(); }, draftKey: "Profile:" + row.Id + ":Value");
+        var rowActions = new WrapPanel();
+        var remove = SmallButton("Remove Rule", "ProfileRemoveRule"); remove.IsEnabled = row.CanRemove; remove.Click += (_, _) => { profileState.RemoveRow(profileSelectedRowId ?? row.Id); StoreAllProfileDocuments(); dialog.Close(); Render(); };
+        var up = SmallButton("Move Up", "ProfileRowUp"); up.IsEnabled = row.CanReorder; up.Click += (_, _) => { profileState.MoveRow(profileSelectedRowId ?? row.Id, -1); StoreAllProfileDocuments(); dialog.Close(); Render(); };
+        var down = SmallButton("Move Down", "ProfileRowDown"); down.IsEnabled = row.CanReorder; down.Click += (_, _) => { profileState.MoveRow(profileSelectedRowId ?? row.Id, 1); StoreAllProfileDocuments(); dialog.Close(); Render(); }; rowActions.Children.Add(remove); rowActions.Children.Add(up); rowActions.Children.Add(down); panel.Children.Add(rowActions);
+        var done = SmallButton("Done — Draft Kept", "RuleDone"); done.Click += (_, _) => { StoreAllProfileDocuments(); dialog.Close(); Render(); }; panel.Children.Add(done); dialog.Content = panel; StyleOwnedWindow(dialog); dialog.ShowDialog();
     }
-
-    private void RenderProfileRowEditor(StackPanel right, ProfileRuleRow? selected)
+    private void AddProfileSourceAsset()
     {
-        var card = new Border { CornerRadius = new(4), Padding = new(10, 8, 10, 8), BorderThickness = new(1), Margin = new(0, 0, 0, 6) };
-        card.SetResourceReference(Border.BackgroundProperty, "InputSurface");
-        card.SetResourceReference(Border.BorderBrushProperty, "Border");
-        right.Children.Add(card);
-        if (selected is null)
-        {
-            var hint = new TextBlock { Text = "Select a rule to edit it here. Expert editing is always available in the configuration text below.", FontSize = 12, TextWrapping = TextWrapping.Wrap };
-            hint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            card.Child = hint;
-            return;
-        }
-        var editor = new StackPanel();
-        card.Child = editor;
-        if (selected.IsBlocked)
-        {
-            var banner = new TextBlock { Text = "Blocked: " + selected.StatusNote, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 6) };
-            banner.SetResourceReference(TextBlock.ForegroundProperty, "Error");
-            editor.Children.Add(banner);
-        }
-        else if (selected.StatusNote.Length > 0)
-        {
-            var note = new TextBlock { Text = selected.StatusNote, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 6) };
-            note.SetResourceReference(TextBlock.ForegroundProperty, "Error");
-            editor.Children.Add(note);
-        }
-        var fields = new Grid();
-        fields.ColumnDefinitions.Add(new() { Width = new GridLength(200) });
-        fields.ColumnDefinitions.Add(new() { Width = new GridLength(8) });
-        fields.ColumnDefinitions.Add(new());
-        fields.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        fields.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var keyBox = Identify(new TextBox { Text = selected.Key, FontSize = 12, MinHeight = 32, Padding = new(8, 4, 8, 4), IsReadOnly = !selected.CanEditKey, ToolTip = selected.CanEditKey ? "The exact key name" : "This key name is fixed by the format" }, "ProfileRowKey");
-        keyBox.LostFocus += (_, _) =>
-        {
-            if (!selected.CanEditKey || keyBox.Text == selected.Key) return;
-            try { profileSelectedRowId = profileState.UpdateRowKey(selected.Id, keyBox.Text); Render(); }
-            catch (UserInputException ex) { Error.Text = ex.Message; Render(); }
-        };
-        fields.Children.Add(keyBox);
-        var valueBox = Identify(new TextBox { Text = selected.Value, FontSize = 12, MinHeight = 32, Padding = new(8, 4, 8, 4), ToolTip = "The exact value" }, "ProfileRowValue");
-        valueBox.TextChanged += (_, _) =>
-        {
-            profileState.UpdateRowValue(selected.Id, valueBox.Text);
-            RefreshProfileDiagnostics();
-        };
-        Grid.SetColumn(valueBox, 2); fields.Children.Add(valueBox);
-        var up = SmallButton("↑", "ProfileRowUp");
-        up.IsEnabled = selected.CanReorder;
-        up.ToolTip = "Move this rule up";
-        up.Click += (_, _) => { if (profileState.MoveRow(selected.Id, -1)) Render(); };
-        Grid.SetColumn(up, 3); fields.Children.Add(up);
-        var down = SmallButton("↓", "ProfileRowDown");
-        down.IsEnabled = selected.CanReorder;
-        down.ToolTip = "Move this rule down";
-        down.Click += (_, _) => { if (profileState.MoveRow(selected.Id, 1)) Render(); };
-        Grid.SetColumn(down, 4); fields.Children.Add(down);
-        editor.Children.Add(fields);
-        var caption = new TextBlock { Text = $"[{selected.Section}] · line {selected.Line} · {selected.Status}", FontSize = 11, Margin = new(0, 4, 0, 0) };
-        caption.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        editor.Children.Add(caption);
-    }
-
-    private void RenderExtensionEditor(StackPanel right, ProfileRuleRow? selected)
-    {
-        var card = new Border { CornerRadius = new(4), Padding = new(10, 8, 10, 8), BorderThickness = new(1), Margin = new(0, 0, 0, 6) };
-        card.SetResourceReference(Border.BackgroundProperty, "InputSurface");
-        card.SetResourceReference(Border.BorderBrushProperty, "Border");
-        right.Children.Add(card);
-        var editor = new StackPanel();
-        card.Child = editor;
-        var fields = new Grid();
-        fields.ColumnDefinitions.Add(new() { Width = new GridLength(1.2, GridUnitType.Star) });
-        fields.ColumnDefinitions.Add(new() { Width = new GridLength(8) });
-        fields.ColumnDefinitions.Add(new() { Width = new GridLength(1.6, GridUnitType.Star) });
-        fields.ColumnDefinitions.Add(new() { Width = new GridLength(8) });
-        fields.ColumnDefinitions.Add(new());
-        fields.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var pathBox = Identify(new TextBox { FontSize = 12, MinHeight = 32, Padding = new(8, 4, 8, 4), ToolTip = "Path inside the profile folder, for example Other\\Source\\Custom.nsh" }, "ProfileExtensionPath");
-        fields.Children.Add(pathBox);
-        var hashBox = Identify(new TextBox { FontSize = 12, MinHeight = 32, Padding = new(8, 4, 8, 4), ToolTip = "The file's SHA-256 (64 hexadecimal characters)" }, "ProfileExtensionHash");
-        Grid.SetColumn(hashBox, 2); fields.Children.Add(hashBox);
-        var purposeBox = Identify(new TextBox { FontSize = 12, MinHeight = 32, Padding = new(8, 4, 8, 4), ToolTip = "Why this source is part of the package" }, "ProfileExtensionPurpose");
-        Grid.SetColumn(purposeBox, 4); fields.Children.Add(purposeBox);
-        var add = SmallButton("Add extension", "ProfileExtensionAdd");
-        add.Click += (_, _) =>
-        {
-            try { profileState.AddExtension(pathBox.Text, hashBox.Text, purposeBox.Text); Render(); }
-            catch (UserInputException ex) { Error.Text = ex.Message; Render(); }
-        };
-        Grid.SetColumn(add, 5); fields.Children.Add(add);
-        editor.Children.Add(fields);
-        if (selected is not null && selected.Id.StartsWith("ext:", StringComparison.Ordinal)
-            && int.TryParse(selected.Id.AsSpan(4), out var index) && index < profileState.Extensions.Count)
-        {
-            var extension = profileState.Extensions[index];
-            var trust = Identify(new CheckBox { Content = "Trust this exact file (this path and hash) as launcher source", IsChecked = extension.Trusted, FontSize = 12, MinHeight = 24, Margin = new(0, 6, 0, 0) }, "ProfileExtensionTrust");
-            trust.Checked += (_, _) => { profileState.SetExtensionTrusted(index, true); Render(); };
-            trust.Unchecked += (_, _) => { profileState.SetExtensionTrusted(index, false); Render(); };
-            editor.Children.Add(trust);
-            var note = new TextBlock { Text = "Trusting lets this source run when the launcher is compiled and when the portable app runs. Editing or re-importing the file removes the trust.", FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new(0, 2, 0, 0) };
-            note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            editor.Children.Add(note);
-        }
-    }
-
-    private void RenderProfileTextEditor(StackPanel right)
-    {
-        var labelRow = new Grid { Margin = new(0, 2, 0, 4) };
-        labelRow.ColumnDefinitions.Add(new());
-        labelRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var label = new TextBlock { Text = ProfileTextLabel(), FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-        label.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        labelRow.Children.Add(label);
-        var selector = Identify(new ComboBox { FontSize = 12, MinHeight = 30, Width = 200 }, "ProfileTextDocument");
-        foreach (var (text, _) in ProfileTextDocuments) selector.Items.Add(text);
-        selector.SelectedIndex = Array.FindIndex(ProfileTextDocuments, d => d.Kind == profileTextKind);
-        selector.SelectionChanged += (_, _) =>
-        {
-            if (selector.SelectedIndex >= 0 && ProfileTextDocuments[selector.SelectedIndex].Kind != profileTextKind)
-            {
-                profileTextKind = ProfileTextDocuments[selector.SelectedIndex].Kind;
-                Render();
-            }
-        };
-        Grid.SetColumn(selector, 1); labelRow.Children.Add(selector);
-        right.Children.Add(labelRow);
-
-        var box = Identify(new TextBox
-        {
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-            FontSize = 12,
-            AcceptsReturn = true,
-            AcceptsTab = true,
-            TextWrapping = TextWrapping.NoWrap,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            MinHeight = 72,
-        }, "ProfileConfigurationText");
-        profileSyncingText = true;
-        box.Text = profileState.GetDocumentText(profileTextKind);
-        profileSyncingText = false;
-        box.TextChanged += (_, _) =>
-        {
-            if (profileSyncingText) return;
-            try { profileState.SetDocumentText(profileTextKind, box.Text); }
-            catch (UserInputException ex) { Error.Text = ex.Message; }
-            RefreshProfileDiagnostics();
-        };
-        right.Children.Add(box);
-    }
-
-    private string ProfileTextLabel() => profileTextKind switch
-    {
-        PortableDocumentKind.Launcher => $"Launcher configuration — App/AppInfo/Launcher/{ProfileAppId()}.ini",
-        PortableDocumentKind.Installer => "Installer configuration — App/AppInfo/installer.ini",
-        _ => "Package details — App/AppInfo/appinfo.ini",
-    };
-
-    private void RefreshProfileDiagnostics()
-    {
-        if (profileDiagSummary == null || profileDiagAll == null) return;
-        var diagnostics = profileState.Diagnostics;
-        var errors = diagnostics.Count(d => d.Severity == ProfileSeverity.Error);
-        var warnings = diagnostics.Count(d => d.Severity == ProfileSeverity.Warning);
-        profileDiagSummary.Text = diagnostics.Count == 0
-            ? "No problems found. Evidence level: configuration validated."
-            : $"{errors} error(s), {warnings} warning(s). First: [{diagnostics[0].Code}] {diagnostics[0].Message}";
-        profileDiagSummary.SetResourceReference(TextBlock.ForegroundProperty, errors > 0 ? "Error" : "Muted");
-        profileDiagAll.Text = string.Join("\n", diagnostics.Select(d => $"{d.Severity} [{d.Code}] {d.DocumentPath}: {d.Message}"));
-        if (UsesPortable && step == BehaviorStep && configurePortable) NextButton.IsEnabled = errors == 0;
-    }
-
-    private void LoadProfileFile()
-    {
-        var dialog = new OpenFileDialog { Title = "Load a portable profile", Filter = "AppWrap portable profile|*.json|All files|*.*", CheckFileExists = true };
-        if (dialog.ShowDialog(this) != true) return;
+        var picker = new OpenFileDialog { Title = "Declare A Local Runtime Source Asset", Filter = "NSIS Runtime Source|*.nsh", CheckFileExists = true };
+        if (picker.ShowDialog(this) != true || projectSession == null) return;
         try
         {
-            profileState.ImportProfileText(File.ReadAllText(dialog.FileName));
-            profileCategory = ProfileCategory.OverviewLaunch;
-            profilePageIndex = 0;
-            profileSelectedRowId = null;
-            Render();
+            AppWrap.Core.InputRules.SafePath(picker.FileName);
+            if (!AppWrap.Core.InputRules.IsWithin(picker.FileName, source) || new FileInfo(picker.FileName).Length > 1_000_000) throw new AppWrap.Core.UserInputException("Choose a source asset inside the project source, no larger than 1 MB.");
+            var relative = Path.GetRelativePath(source, picker.FileName).Replace('\\', '/'); var text = File.ReadAllText(picker.FileName);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+            const string purpose = "source-include"; profileState.AddExtension(relative, hash, purpose);
+            UpdateSessionDocument(relative, "nsh", text); profileViewDirty = true; CommitProfileViews();
+            ReviewSource(new(relative, relative, "nsh", text), purpose); Render();
         }
-        catch (Exception ex) { ShowError(ex); }
+        catch (Exception error) { ShowError(error); }
     }
-
+    private void LoadProfileFile()
+    {
+        var dialog = new OpenFileDialog { Filter = "Portable Profile|*.json", CheckFileExists = true };
+        if (dialog.ShowDialog(this) != true) return;
+        try { AppWrap.Core.InputRules.SafePath(dialog.FileName); if (new FileInfo(dialog.FileName).Length > 4_000_000) throw new AppWrap.Core.UserInputException("Choose a profile smaller than 4 MB."); projectSession?.RevokeRuntimeApprovals(); InvalidateReviewedPlan(); profileState.ImportProfileText(File.ReadAllText(dialog.FileName)); configurePortable = true; StoreAllProfileDocuments(); Render(); }
+        catch (Exception error) { ShowError(error); }
+    }
     private void SaveProfileFile()
     {
-        var dialog = new SaveFileDialog { Title = "Save the portable profile", Filter = "AppWrap portable profile|*.json", DefaultExt = ".json", AddExtension = true, FileName = "portable-profile.json" };
+        var dialog = new SaveFileDialog { Filter = "Portable Profile|*.json", FileName = "portable-profile.json" };
         if (dialog.ShowDialog(this) != true) return;
-        try { File.WriteAllText(dialog.FileName, profileState.ExportProfileText()); }
-        catch (Exception ex) { ShowError(ex); }
+        try { AppWrap.Core.InputRules.SafePath(dialog.FileName); File.WriteAllText(dialog.FileName, profileState.ExportProfileText()); } catch (Exception error) { ShowError(error); }
     }
 }

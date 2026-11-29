@@ -66,7 +66,8 @@ internal static class ScaffoldChecks
         check("scaffold with Advanced mode writes both starters", File.Exists(launcherStarter) && File.Exists(installerStarter));
         check("launcher starter documents how it is consumed", File.ReadAllText(launcherStarter).Contains("includes this", StringComparison.Ordinal)
             && File.ReadAllText(launcherStarter).Contains("comment-only (inert)", StringComparison.Ordinal));
-        check("installer starter documents the AppWrap rejection honestly", File.ReadAllText(installerStarter).Contains("does NOT consume", StringComparison.Ordinal)
+        check("installer starter documents reviewed runtime consumption honestly", File.ReadAllText(installerStarter).Contains("consumes reviewed", StringComparison.Ordinal)
+            && File.ReadAllText(installerStarter).Contains("mandatory early upgrade guard", StringComparison.Ordinal)
             && File.ReadAllText(installerStarter).Contains("comment-only (inert)", StringComparison.Ordinal));
         check("scaffold with Advanced mode records the flag", advanced.Project.UserChoices.TryGetValue(ProjectConfigWorkspace.AdvancedModeChoiceKey, out var adv) && adv == "true"
             && ProjectConfigWorkspace.Load(advancedDir).AdvancedMode);

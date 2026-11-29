@@ -1,44 +1,72 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+Verify actual packed AppWrap modules in a new independent offline consumer.
+.NOTES
+Executable verification: run only after the controller opens the implementation-complete gate.
+No installer/backend/application payload is executed. Uses local package feeds/cache only.
+#>
 param(
-    [string]$PackageOutputDirectory,
-    [string]$ConsumerDirectory
+    [Parameter(Mandatory)][string]$PackageOutputDirectory,
+    [Parameter(Mandatory)][string]$ConsumerDirectory,
+    [string]$PackageCache,
+    [string]$ToolkitRoot
 )
-$ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.Major -lt 7 -or -not $IsWindows) { throw 'PowerShell 7 on Windows is required.' }
-$repository = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
-$runId = [Guid]::NewGuid().ToString('N')
-if (-not $PackageOutputDirectory) { $PackageOutputDirectory = Join-Path $repository "artifacts/packed-modules/$runId" }
-if (-not $ConsumerDirectory) { $ConsumerDirectory = Join-Path (Split-Path $repository -Parent) "AppWrap-packed-consumer/$runId" }
-$PackageOutputDirectory = [IO.Path]::GetFullPath($PackageOutputDirectory)
-$ConsumerDirectory = [IO.Path]::GetFullPath($ConsumerDirectory)
-if (Test-Path -LiteralPath $PackageOutputDirectory) { throw 'Package output must be a new directory.' }
-if (Test-Path -LiteralPath $ConsumerDirectory) { throw 'Consumer output must be a new directory.' }
-if ($ConsumerDirectory.StartsWith($repository + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'The independent consumer must be outside the repository.' }
-$dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
-New-Item -ItemType Directory -Path $PackageOutputDirectory | Out-Null
-New-Item -ItemType Directory -Path $ConsumerDirectory | Out-Null
-$evidence = [Collections.Generic.List[object]]::new()
-function Run-Dotnet([string[]]$Arguments, [string]$Label) {
-    $logPath = Join-Path $ConsumerDirectory "$Label.log"
-    & $dotnet @Arguments *> $logPath
-    $code = $LASTEXITCODE
-    $evidence.Add([pscustomobject]@{ Step = $Label; ExitCode = $code; Log = $logPath; Arguments = $Arguments })
-    if ($code -ne 0) { Get-Content -LiteralPath $logPath; throw "$Label failed with exit code $code. Evidence: $logPath" }
+$ErrorActionPreference='Stop'
+if(-not $IsWindows){throw 'PowerShell 7 on Windows is required.'}
+$selectedConsumerOptions=@{PackageCache=$PackageCache;ToolkitRoot=$ToolkitRoot}
+. (Join-Path $PSScriptRoot 'Publish-AppWrap.ps1') -LoadFunctionsOnly
+$PackageCache=$selectedConsumerOptions.PackageCache;$ToolkitRoot=$selectedConsumerOptions.ToolkitRoot
+$repository=[IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
+$PackageOutputDirectory=Assert-NewArtifactDirectory $PackageOutputDirectory $repository
+$ConsumerDirectory=Assert-NewArtifactDirectory $ConsumerDirectory $repository
+if(Test-ArtifactOverlap $PackageOutputDirectory $ConsumerDirectory){throw 'Package and independent consumer paths must be separate.'}
+if(-not $PackageCache){$PackageCache=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $env:USERPROFILE '.nuget/packages'}}
+$PackageCache=Assert-ArtifactLocalPath $PackageCache
+if(-not [IO.Directory]::Exists($PackageCache)){throw 'An existing local package cache is required.'}
+if((Test-ArtifactOverlap $PackageOutputDirectory $PackageCache) -or (Test-ArtifactOverlap $ConsumerDirectory $PackageCache)){throw 'Consumer/package output must not overlap the developer package cache.'}
+if(-not $ToolkitRoot){$ToolkitRoot=Join-Path (Split-Path $repository -Parent) 'DevTools'}
+$version=Get-ArtifactVersion $repository
+[xml]$properties=[IO.File]::ReadAllText((Join-Path $repository 'Directory.Build.props'))
+$targetFramework=[string](@($properties.Project.PropertyGroup.TargetFramework|Where-Object{$_})[0])
+if($targetFramework -notmatch '^net[0-9]+[.][0-9]+-windows$'){throw 'Unexpected declared target framework.'}
+Initialize-ArtifactFileIO
+$packageParent=$null;$consumerParent=$null
+$dotnet=(Get-Command dotnet.exe -CommandType Application -ErrorAction Stop).Source
+$evidence=[Collections.Generic.List[object]]::new();$prior=@{}
+function Run-Dotnet([string[]]$Arguments,[string]$Label){
+    $result=Invoke-ArtifactCommand $dotnet $Arguments $repository $ConsumerDirectory $Label $ToolkitRoot
+    $evidence.Add($result)
 }
-try {
-    foreach ($module in @('Core','Generators','Imaging','Build')) {
-        Run-Dotnet @('pack',(Join-Path $repository "AppWrap.$module/AppWrap.$module.csproj"),'-c','Release','--no-build','-o',$PackageOutputDirectory) "pack-$module"
+try{
+    $packageParent=[AppWrapArtifactIO]::Open([IO.Path]::GetDirectoryName($PackageOutputDirectory),$true)
+    $consumerParent=[AppWrapArtifactIO]::Open([IO.Path]::GetDirectoryName($ConsumerDirectory),$true)
+    $null=[IO.Directory]::CreateDirectory($PackageOutputDirectory);$null=[IO.Directory]::CreateDirectory($ConsumerDirectory)
+    $prior=Set-ArtifactOfflineEnvironment (Join-Path $ConsumerDirectory 'sdk-home') $PackageCache
+    $emptyFeed=Join-Path $ConsumerDirectory 'empty-feed';$null=[IO.Directory]::CreateDirectory($emptyFeed)
+    $offlineConfig=Join-Path $ConsumerDirectory 'Offline.Config';Write-ArtifactNuGetConfig $offlineConfig @($emptyFeed)
+    $artifacts=Join-Path $ConsumerDirectory 'module-artifacts'
+    $artifactProperties=@('-p:NuGetAudit=false','-p:UseArtifactsOutput=true',"-p:ArtifactsPath=$artifacts")
+    foreach($module in @('Core','Generators','Imaging','Build')){
+        $project=Join-Path $repository "AppWrap.$module/AppWrap.$module.csproj"
+        Run-Dotnet (@('restore',$project,'--configfile',$offlineConfig,'--packages',$PackageCache)+$artifactProperties) "restore-$module"
+        Run-Dotnet (@('pack',$project,'-c','Release','--no-restore','-o',$PackageOutputDirectory)+$artifactProperties) "pack-$module"
     }
     @'
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><NuGetAudit>false</NuGetAudit></PropertyGroup>
-  <ItemGroup><PackageReference Include="AppWrap.Core" Version="0.2.5"/><PackageReference Include="AppWrap.Generators" Version="0.2.5"/><PackageReference Include="AppWrap.Imaging" Version="0.2.5"/><PackageReference Include="AppWrap.Build" Version="0.2.5"/></ItemGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>__TARGET_FRAMEWORK__</TargetFramework><UseWPF>true</UseWPF><EnableDefaultCompileItems>false</EnableDefaultCompileItems><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><NuGetAudit>false</NuGetAudit></PropertyGroup>
+  <ItemGroup><Compile Include="Program.cs"/></ItemGroup>
+  <ItemGroup><PackageReference Include="AppWrap.Core" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Generators" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Imaging" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Build" Version="__PACKAGE_VERSION__"/></ItemGroup>
 </Project>
-'@ | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Consumer.csproj')
+'@.Replace('__TARGET_FRAMEWORK__',$targetFramework).Replace('__PACKAGE_VERSION__',$version) | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Consumer.csproj')
     @'
 using AppWrap.Core;
 using AppWrap.Generators;
 using AppWrap.Imaging;
 using AppWrap.Build;
+using AppWrap.Core.Projects;
+using AppWrap.Core.BuildPlanning;
+using AppWrap.Core.TestHarness;
 using System.IO;
 
 internal static class Program
@@ -48,6 +76,14 @@ internal static class Program
     {
         var root = Path.Combine(AppContext.BaseDirectory, "owned-smoke");
         Directory.CreateDirectory(root);
+        var previewPath = Path.Combine(root, "uncreated-parent", "planned-project");
+        (string Root, string Name, string AppId, string SpecVersion) preview = ProjectScaffolder.PlanBlank(previewPath, "Packed Preview", null);
+        Check(preview.Root == Path.GetFullPath(previewPath) && preview.Name == "Packed Preview" && preview.AppId == "PackedPreviewPortable"
+            && preview.SpecVersion == PafLayout.DefaultPafSpecVersion && !Directory.Exists(Path.GetDirectoryName(previewPath)), "packed exact public PlanBlank API is read-only");
+        var scaffoldPath = Path.Combine(root, "created-project");
+        var scaffold = ProjectScaffolder.CreateBlank(scaffoldPath, "Packed Scaffold", advancedMode: true, token: CancellationToken.None);
+        Check(scaffold.Root == scaffoldPath && scaffold.Project.Authoring?.Complexity == ComplexityMode.Advanced
+            && File.Exists(ProjectStore.PathFor(scaffoldPath)), "packed existing CreateBlank API retains canonical creation");
         var source = Path.Combine(root, "payload"); Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "Sample.exe"), "Inert fixture; never executed.");
         var output = Path.Combine(root, "existing.exe"); File.WriteAllText(output, "Preserve me");
@@ -82,6 +118,29 @@ internal static class Program
         try { service.BuildBothAsync(input, input, CancellationToken.None).GetAwaiter().GetResult(); }
         catch (UserInputException) { invalidPairRejected = true; }
         Check(invalidPairRejected && File.ReadAllText(output) == "Preserve me", "packed paired build rejects invalid mode pair without engine execution");
+        var session = ProjectSession.Open(source);
+        session.Authoring.Complexity = ComplexityMode.Advanced;
+        session.Authoring.SourceKind = ProjectSourceKind.RawApplicationFolder;
+        var draft = session.AddDocument("packed-draft", "Other/Source/notes.txt", "text", "Exact unsaved draft");
+        var snapshot = session.CreateSnapshot(); draft.Text = "Later edit";
+        Check(snapshot.Documents.Any(d => d.Text == "Exact unsaved draft"), "packed canonical immutable project snapshot");
+        session.SaveAs(Path.Combine(root, "saved", "project.json"));
+        var reopened = ProjectSession.OpenFile(session.ProjectFilePath);
+        Check(reopened.Authoring.Complexity == ComplexityMode.Advanced && reopened.Documents.Any(d => d.Text == "Later edit"), "packed complete project session persistence");
+        var policy = OrganizationBuildPolicy.Parse("{\"SchemaVersion\":1,\"AllowedOutputs\":[\"Standard\"],\"MaximumSourceBytes\":1024}");
+        Check(policy.Validate(snapshot, [input], 2048).Any(d => d.Severity == BuildDiagnosticSeverity.Error), "packed organization policy narrows builds");
+        var planner = new BuildPlanningService(Path.Combine(root, "missing-tools"), Path.Combine(root, "planning-state"));
+        var rejectedPlan = planner.CreatePlanAsync(BuildPlanningService.SnapshotFromInputs(input)).GetAwaiter().GetResult();
+        Check(!rejectedPlan.CanBuild && !Directory.Exists(Path.Combine(root, "planning-state")), "packed canonical read-only plan refuses missing backend");
+        var emptyHook = new ProjectDocumentDraft("empty", RuntimeSourcePolicy.InstallerPath, "nsh", "");
+        Check(!RuntimeSourcePolicy.Validate(emptyHook, []).Any(), "packed closed source policy export");
+        var brandingStage = Path.Combine(root, "branding-stage"); Directory.CreateDirectory(brandingStage);
+        var capturedBranding = BrandingAssets.CaptureAsync(input, brandingStage, source, CancellationToken.None).GetAwaiter().GetResult();
+        capturedBranding.Verify();
+        Check(File.Exists(capturedBranding.ApplicationIconPath) && File.Exists(capturedBranding.SetupIconPath), "packed immutable captured branding");
+        var incompleteReport = new TestReport(TestReport.CurrentSchemaVersion, "Packed", TestRunMode.Portable, "not executed", DateTimeOffset.UtcNow, 0, null, false, [], [], TestVerdict.Incomplete,
+            Boundary: ObservationBoundary.HostObservation, CoverageIssues: [new("Filesystem", "Host", "fixture limited coverage")], LifetimeComplete: false, Cleanup: new("Unknown", [], []));
+        Check(TestReport.FromJson(incompleteReport.ToJson()).Verdict == TestVerdict.Incomplete, "packed truthful observation/cleanup contract");
         Check(typeof(ProcessRunner).GetMethod("RunAsync") != null, "packed process adapter export");
         Console.WriteLine("PASS: all four actual packed modules consumed without project references.");
     }
@@ -89,17 +148,25 @@ internal static class Program
     { if (!success) throw new Exception(description); Console.WriteLine("PASS: " + description); }
 }
 '@ | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Program.cs')
-    $escapedSource = [Security.SecurityElement]::Escape($PackageOutputDirectory)
-    "<configuration><packageSources><clear/><add key='local-artifacts' value='$escapedSource'/></packageSources></configuration>" | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'NuGet.Config')
-    $consumerProject = Join-Path $ConsumerDirectory 'Consumer.csproj'
-    Run-Dotnet @('restore',$consumerProject,'--source',$PackageOutputDirectory,'--packages',(Join-Path $ConsumerDirectory 'packages'),'--ignore-failed-sources') 'restore-consumer'
-    Run-Dotnet @('run','--project',$consumerProject,'-c','Release','--no-restore') 'run-consumer'
-    $packages = Get-ChildItem -LiteralPath $PackageOutputDirectory -Filter '*.nupkg' | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } }
-    [pscustomobject]@{ Passed = $true; PackageDirectory = $PackageOutputDirectory; ConsumerDirectory = $ConsumerDirectory; Packages = @($packages); Steps = @($evidence) } | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'result.json')
-    Get-Content -LiteralPath (Join-Path $ConsumerDirectory 'run-consumer.log')
-    "Evidence: $(Join-Path $ConsumerDirectory 'result.json')"
-}
-catch {
-    [pscustomobject]@{ Passed = $false; Error = $_.Exception.Message; Steps = @($evidence) } | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'result.json')
-    throw
+    $consumerPackages=Join-Path $ConsumerDirectory 'packages'
+    $consumerConfig=Join-Path $ConsumerDirectory 'NuGet.Config'
+    Write-ArtifactNuGetConfig $consumerConfig @($PackageOutputDirectory,$PackageCache)
+    $consumerProject=Join-Path $ConsumerDirectory 'Consumer.csproj'
+    Run-Dotnet @('restore',$consumerProject,'--configfile',$consumerConfig,'--packages',$consumerPackages,'-p:NuGetAudit=false') 'restore-consumer'
+    foreach($module in @('core','generators','imaging','build')){
+        $produced=Join-Path $PackageOutputDirectory "AppWrap.$module.$version.nupkg"
+        $consumed=Join-Path $consumerPackages "appwrap.$module/$version/appwrap.$module.$version.nupkg"
+        if(-not [IO.File]::Exists($consumed) -or (Get-FileHash -LiteralPath $produced -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $consumed -Algorithm SHA256).Hash){throw "Consumer did not restore the actual new packed module: $module"}
+    }
+    Run-Dotnet @('build',$consumerProject,'-c','Release','--no-restore','-p:NuGetAudit=false') 'build-consumer'
+    Run-Dotnet @('run','--project',$consumerProject,'-c','Release','--no-build','--no-restore') 'run-consumer'
+    $packages=Get-ChildItem -LiteralPath $PackageOutputDirectory -Filter '*.nupkg' -File|ForEach-Object{[pscustomobject]@{Path=$_.FullName;Sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}}
+    @{Passed=$true;Version=$version;PackageDirectory=$PackageOutputDirectory;ConsumerDirectory=$ConsumerDirectory;Packages=@($packages);Steps=@($evidence)}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'result.json')
+    Write-Output "Packed consumer evidence: $(Join-Path $ConsumerDirectory 'result.json')"
+}catch{
+    $primaryFailure=$_
+    try{if([IO.Directory]::Exists($ConsumerDirectory)){@{Passed=$false;Version=$version;Error=$primaryFailure.Exception.Message;Steps=@($evidence)}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'result.json')}}catch{}
+    throw $primaryFailure
+}finally{
+    Restore-ArtifactEnvironment $prior;if($packageParent){$packageParent.Dispose()};if($consumerParent){$consumerParent.Dispose()}
 }

@@ -10,7 +10,7 @@ public sealed record ProcessResult(int ExitCode, string Log);
 
 public static class ProcessRunner
 {
-    public static async Task<ProcessResult> RunAsync(string executable, IEnumerable<string> arguments, string workingDirectory, CancellationToken cancellationToken, TimeSpan? timeout = null)
+    public static async Task<ProcessResult> RunAsync(string executable, IEnumerable<string> arguments, string workingDirectory, CancellationToken cancellationToken, TimeSpan? timeout = null, IReadOnlyDictionary<string, string?>? environment = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -19,7 +19,11 @@ public static class ProcessRunner
         using var process = new Process { StartInfo = new ProcessStartInfo(executable) {
             WorkingDirectory = workingDirectory, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true } };
-        foreach (var arg in arguments) process.StartInfo.ArgumentList.Add(arg);
+        var argumentArray = arguments.ToArray();
+        foreach (var arg in argumentArray) process.StartInfo.ArgumentList.Add(arg);
+        if (environment != null) foreach (var (key, value) in environment)
+        { if (value == null) process.StartInfo.Environment.Remove(key); else process.StartInfo.Environment[key] = value; }
+        CompilerInvocationEvidence.Record(executable, argumentArray);
         if (!process.Start()) throw new IOException("The packaging engine could not start.");
         try
         {

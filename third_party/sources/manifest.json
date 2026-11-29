@@ -1,0 +1,181 @@
+{
+  "preparation": "Maintainer network acquisition and static archive listing/license extraction only; source never executed",
+  "sources": [
+    {
+      "binaryVersionUpgraded": false,
+      "publisherMd5Verified": false,
+      "archive": "lessmsi-v2.12.9.tar.gz",
+      "version": "2.12.9",
+      "component": "lessmsi",
+      "sha256Observed": "0E56EE4CCBB8AAA7E31D7A3ABA24456D7DDF4189500FC42B9BD28B75009B3A03",
+      "sha256IndependentlyPublisherPinned": false,
+      "resolvedTagCommit": "f7a51d66d47ad0d5debd7690b469bc698a0cfeb2",
+      "publisherMd5": null,
+      "bytes": 113789726,
+      "sourceUrl": "https://codeload.github.com/activescott/lessmsi/tar.gz/refs/tags/v2.12.9"
+    },
+    {
+      "binaryVersionUpgraded": false,
+      "publisherMd5Verified": false,
+      "archive": "LessIO-v1.0.34.tar.gz",
+      "version": "1.0.34",
+      "component": "LessIO",
+      "sha256Observed": "F0197171B515D8DE8E1D33629C5CABBC0F6B56DFAA90EA8B2EF60A7A472CBCD6",
+      "sha256IndependentlyPublisherPinned": false,
+      "resolvedTagCommit": "1def7d19cc8b2c0a2b5bdaed28b272cd2c32c54f",
+      "publisherMd5": null,
+      "bytes": 1486139,
+      "sourceUrl": "https://codeload.github.com/activescott/LessIO/tar.gz/refs/tags/v1.0.34"
+    },
+    {
+      "binaryVersionUpgraded": false,
+      "publisherMd5Verified": false,
+      "archive": "libmspack4n-v0.9.10.tar.gz",
+      "version": "0.9.10",
+      "component": "libmspack4n",
+      "sha256Observed": "8837D6281608792E304660CBC3F3E6738A56C4FF1FEF8E6E056FB4448E06717F",
+      "sha256IndependentlyPublisherPinned": false,
+      "resolvedTagCommit": "7213a361f80bee1d96f428aceb5595977d024855",
+      "publisherMd5": null,
+      "bytes": 3489458,
+      "sourceUrl": "https://codeload.github.com/activescott/libmspack4n/tar.gz/refs/tags/v0.9.10"
+    },
+    {
+      "binaryVersionUpgraded": false,
+      "publisherMd5Verified": false,
+      "archive": "7z2606-src.tar.xz",
+      "version": "26.06",
+      "component": "7zip",
+      "sha256Observed": "A4E374C8F864F51DF48C2CFD0E1413EC3B2EA030DEAE852D6A655402EBB61AC4",
+      "sha256IndependentlyPublisherPinned": false,
+      "resolvedTagCommit": null,
+      "publisherMd5": null,
+      "bytes": 1567328,
+      "sourceUrl": "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-src.tar.xz"
+    },
+    {
+      "binaryVersionUpgraded": false,
+      "publisherMd5Verified": true,
+      "archive": "innoextract-1.9.tar.gz",
+      "version": "1.9",
+      "component": "innoextract",
+      "sha256Observed": "6344A69FC1ED847D4ED3E272E0DA5998948C6B828CB7AF39C6321ABA6CF88126",
+      "sha256IndependentlyPublisherPinned": false,
+      "resolvedTagCommit": null,
+      "publisherMd5": "964f39bb3f8fd2313629e69ffd3dab9f",
+      "bytes": 206931,
+      "sourceUrl": "https://constexpr.org/innoextract/files/innoextract-1.9.tar.gz"
+    },
+    {
+      "component": "WiX historical CVS",
+      "version": "Available official CVS history; exact 2.0.2110 revision not established",
+      "archive": "wix-cvs-history.zip",
+      "sourceUrl": "https://sourceforge.net/code-snapshots/cvs/w/wi/wix.zip",
+      "sha256Observed": "7704D8BBA066EAED184BCA4C8D50D2130DEF5DB8DEF18485E0513F8AFCB56FB9",
+      "bytes": 64364263,
+      "sha256IndependentlyPublisherPinned": false,
+      "binaryVersionUpgraded": false,
+      "license": {
+        "rcsPath": "wix/wix/CPL.TXT,v",
+        "characters": 11572,
+        "author": "robmen",
+        "date": "2004-04-04T17:53:10Z",
+        "matchingBinaryRevisionVerified": false,
+        "sha256": "F6B0826597AB72BE4EF748548FCDCD4F0F6C4524BE9204F435A226AEFDBE8882",
+        "revision": "1.1",
+        "path": "third_party/engines/lessmsi/licenses/WiX.CPL-1.0.txt",
+        "extraction": "Exact full RCS revision 1.1 text body; @@ escapes decoded; no RCS metadata included"
+      }
+    }
+  ],
+  "unresolved": [
+    "lessmsi wix.dll 2.0.2110.0 and wixcab.dll historical matching source/license provenance pending"
+  ],
+  "preparedUtc": "2026-11-29T00:42:34.3396544Z",
+  "scope": "Available matching engine source archives; full redistribution/source completeness pending unresolved historical WiX components",
+  "schemaVersion": 1,
+  "verifiedLicenseBlobs": [
+    {
+      "gitBlob": "f08a4da14dbe3d1b73fcc2b01c6da9a904e9de6c",
+      "path": "lessmsi-2.12.9/LICENSE",
+      "sha256": "713580A82DCBD8DAE6DC15F9B500304C080AC0F8654F919037ECCEE5AB9BA976"
+    },
+    {
+      "gitBlob": "bc95af61b8730439f17d30fd0d29bc4e9f7c0831",
+      "path": "LessIO-1.0.34/LICENSE",
+      "sha256": "E803684D13C09C193EDB5F8793E849C616C4008DC253228D5B9A44A00877C68D"
+    },
+    {
+      "gitBlob": "b1e3f5a2638797271cbc9b91b856c05ed6942c8f",
+      "path": "libmspack4n-0.9.10/LICENSE",
+      "sha256": "A190DC9C8043755D90F8B0A75FA66B9E42D4AF4C980BF5DDC633F0124DB3CEE7"
+    }
+  ],
+  "binaries": [
+    {
+      "fileVersion": "1.0.34",
+      "sha256": "2A57766723C57547D185D570686216D55C114613C82305BAD8099E635AB8395C",
+      "path": "third_party/engines/lessmsi/LessIO.dll"
+    },
+    {
+      "fileVersion": "2.12.9",
+      "sha256": "2CEAE95E4B3E7E6D59C745C7FB91604C41CDC229517A4CC88B8C307F745D140D",
+      "path": "third_party/engines/lessmsi/lessmsi.core.dll"
+    },
+    {
+      "fileVersion": "0.9.10",
+      "sha256": "15A52767A8D8202B9516054375CFD9060E471611C278E65AD4BAFCD0EE700A1C",
+      "path": "third_party/engines/lessmsi/libmspackn.dll"
+    },
+    {
+      "fileVersion": null,
+      "sha256": "62E8F4154202CC9DB867BB24097C8D669D58A0EE56BE475F3EAF5AB1468207E0",
+      "path": "third_party/engines/lessmsi/mspack.dll"
+    },
+    {
+      "fileVersion": "2.0.2110.0",
+      "sha256": "30CA53D36550746974D1BFED78192407F65937603164B0DFB39352F8A31F8333",
+      "path": "third_party/engines/lessmsi/wix.dll"
+    },
+    {
+      "fileVersion": null,
+      "sha256": "6BEDFB95DB4E38E7461DBFCEBC25F7D5FE2498877564BBA5495CF5B419676E42",
+      "path": "third_party/engines/lessmsi/wixcab.dll"
+    },
+    {
+      "fileVersion": "2.12.9",
+      "sha256": "7C4007479239BBA1D198E4138A94346053CCDB3E96796909F95E4F7F04B8E5F2",
+      "path": "third_party/engines/lessmsi/AddWindowsExplorerShortcut.exe"
+    },
+    {
+      "fileVersion": "2.12.9",
+      "sha256": "27E51D4243A94245731833554DD3816E03D35CB645A57C664638ACE2B9011907",
+      "path": "third_party/engines/lessmsi/lessmsi-gui.exe"
+    },
+    {
+      "fileVersion": "2.12.9",
+      "sha256": "256EEE4AE43768088749BB0D47F80ECAD31BED1B221E3520F58DE46A83233753",
+      "path": "third_party/engines/lessmsi/lessmsi.exe"
+    },
+    {
+      "fileVersion": "26.06",
+      "sha256": "5F891B035CC23FA7923C135CF22B6D97464C61858A96A374B9CE365ED2FFB566",
+      "path": "third_party/engines/7zip/7za.exe"
+    },
+    {
+      "fileVersion": "26.06",
+      "sha256": "F6283B7697E0AF9607BF8221950DD5B8F19D0F159E0250973879ECBEB39D0BDD",
+      "path": "third_party/engines/7zip/7za.dll"
+    },
+    {
+      "fileVersion": "26.06",
+      "sha256": "ED139C6962DA9A045CC6F754B6F7F0FB332FAD36650C0A7A6DE367A892933792",
+      "path": "third_party/engines/7zip/7zxa.dll"
+    },
+    {
+      "fileVersion": null,
+      "sha256": "946BD06D8B3722A791FEA4D84F496139EEF6FAEF61640924CB72F5F1998A68E1",
+      "path": "third_party/engines/innoextract/innoextract.exe"
+    }
+  ]
+}

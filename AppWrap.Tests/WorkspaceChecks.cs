@@ -299,11 +299,11 @@ internal static class WorkspaceChecks
         var state = PalState();
         state.WizardAppId = "MyAppPortable";
         var downloads = state.Rows(ProfileCategory.InstallUpgradeRules).Where(r => r.Section == "DownloadFiles").ToList();
-        check("workspace download rows are visibly blocked", downloads.Count == 2 && downloads.All(r => r.IsBlocked)
-            && downloads.All(r => r.StatusNote.Contains("blocked", StringComparison.OrdinalIgnoreCase))
+        check("workspace incomplete download rows are blocked with repair guidance", downloads.Count == 2 && downloads.All(r => r.IsBlocked)
+            && downloads.All(r => r.StatusNote.Contains("Name", StringComparison.Ordinal) && r.StatusNote.Contains("Filename", StringComparison.Ordinal))
             && downloads.All(r => r.Cells[3].Contains("Blocked", StringComparison.Ordinal)));
-        check("workspace blocked family is an error, not a silent pass", state.Diagnostics.Any(d =>
-            d.Code == "GuardOrderBlocked" && d.Severity == ProfileSeverity.Error) && state.HasErrors);
+        check("workspace incomplete download details remain an error", state.Diagnostics.Any(d =>
+            d.Code == "DownloadDetailsRequired" && d.Severity == ProfileSeverity.Error) && state.HasErrors);
         check("workspace metadata AppID conflict is diagnosed", state.Diagnostics.Any(d =>
             d.Code == "MetadataAppIdConflict" && d.Severity == ProfileSeverity.Error));
         state.WizardAppId = "OtherPortable";

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 4,
+  "name": "Owned Saved Fixture",
+  "authoring": {
+    "sourceFolder": "source",
+    "mainExecutable": "bin/OwnedFixture.exe",
+    "selectedOutput": "Standard",
+    "namingStyle": "NameVersionSetup",
+    "outputPaths": {
+      "Standard": "outputs/retained-standard.exe",
+      "PortableApps": "outputs/retained-portable.paf.exe",
+      "PafPackage": "outputs/retained-folder"
+    },
+    "targets": [
+      "Standard",
+      "PortableApps"
+    ],
+    "complexity": "Standard",
+    "portableExecutionKind": "PackagingOnly",
+    "rawFields": {
+      "Workflow.Intent": "Setup",
+      "Workflow.Version": "1",
+      "Workflow.AlsoPortableInstaller": "true",
+      "Workflow.PortableReadiness": "Unanswered",
+      "Workflow.Step": "Application"
+    }
+  }
+}

@@ -42,4 +42,4 @@ Retain existing automation IDs/event handlers, labeled inputs, default-button be
 
 ## Skill grounding
 
-Activated `C:\Users\Sean Shaffer\.codex\skills\ui-ux-pro-max\SKILL.md`: prioritize contrast, keyboard navigation/visible focus, labeled errors, consistent semantic tokens and native vector icons. Design-system query `desktop utility guided wizard calm` returned a wellness/web landing-page recommendation, rejected as off-topic; narrowed UX query used for keyboard/form guidance. This contract's WPF design is a task-specific fallback, not a verified stack recommendation from the search catalog.
+Activated `%USERPROFILE%\.codex\skills\ui-ux-pro-max\SKILL.md`: prioritize contrast, keyboard navigation/visible focus, labeled errors, consistent semantic tokens and native vector icons. Design-system query `desktop utility guided wizard calm` returned a wellness/web landing-page recommendation, rejected as off-topic; narrowed UX query used for keyboard/form guidance. This contract's WPF design is a task-specific fallback, not a verified stack recommendation from the search catalog.

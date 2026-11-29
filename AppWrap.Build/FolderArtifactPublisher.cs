@@ -53,8 +53,10 @@ internal static class FolderArtifactPublisher
         try
         {
             var pendingPath = pending;
+            Directory.CreateDirectory(parent);
+            Directory.CreateDirectory(pendingPath);
+            pendingCreated = true; // Own the partial tree before the first copy can fail.
             await Task.Run(() => BuildService.Snapshot(stagedFolder, pendingPath, token), token).ConfigureAwait(false);
-            pendingCreated = true;
             var copy = SourceSnapshot.Compute(pending, token);
             if (copy.Sha256 != stagedHash || copy.TotalBytes != stagedBytes) throw new IOException("Prepared package folder copy did not match its hash.");
             token.ThrowIfCancellationRequested();
@@ -109,7 +111,8 @@ internal static class FolderArtifactPublisher
         }
         if (failure != null)
         {
-            if (retained.Count != 0) throw new BuildFailureException("AppWrap stopped, but some temporary folders could not be removed. See details for recovery paths.", (failure is BuildFailureException b ? b.Details : failure.ToString()) + "\nRetained temporary folders:\n" + string.Join('\n', retained));
+            if (retained.Count != 0) OperationCleanup.Attach(failure, new("Retained", retained,
+                ["AppWrap stopped, but owned temporary folders could not be removed."]));
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
         var warning = retained.Count == 0 ? null : "Some owned temporary folders could not be removed:\n" + string.Join('\n', retained);

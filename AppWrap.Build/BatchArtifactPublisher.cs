@@ -31,8 +31,11 @@ internal static class BatchArtifactPublisher
     {
         if (artifacts.Length != 2 || original.Length != 2 || artifacts.Select(a => System.IO.Path.GetFullPath(a.Destination)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != 2)
             throw new UserInputException("Choose two different package file names.");
+        if (artifacts.Where((artifact, index) => !BuildPlanningService.Same(artifact.Destination, original[index].Path)).Any()) throw new UserInputException("Publication identities must name their exact reviewed destinations.");
         var pending = new string?[2]; var backups = new string?[2]; var committed = new bool[2]; var pendingCreated = new bool[2];
         var retained = new List<string>(); bool succeeded = false;
+        var journal = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(artifacts[0].Destination))!, ".appwrap-publication-" + Guid.NewGuid().ToString("N") + ".json");
+        bool journalCreated = false;
         Exception? failure = null;
         try
         {
@@ -50,6 +53,10 @@ internal static class BatchArtifactPublisher
             }
             token.ThrowIfCancellationRequested();
             foreach (var identity in original) identity.Verify();
+            for (int i = 0; i < 2; i++)
+                if (original[i].Exists) backups[i] = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(artifacts[i].Destination)!, ".appwrap-" + Guid.NewGuid().ToString("N") + ".backup");
+            PublicationRecovery.Write(journal, "Prepared", artifacts.Select((a, i) => new PublicationRecoveryEntry(a.Destination, pending[i]!, backups[i], original[i].Exists, original[i].Hash, a.Hash, a.Bytes)).ToArray());
+            journalCreated = true;
             // Cancellation is deferred from here until commit or rollback completes.
             try
             {
@@ -57,8 +64,8 @@ internal static class BatchArtifactPublisher
                     if (original[i].Exists)
                     {
                         original[i].Verify();
-                        backups[i] = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(artifacts[i].Destination)!, ".appwrap-" + Guid.NewGuid().ToString("N") + ".backup");
                         File.Move(artifacts[i].Destination, backups[i]!);
+                        if (OutputIdentity.HashFile(backups[i]!) != original[i].Hash) throw new IOException("A destination changed during publication; its backup has been preserved.");
                     }
                 for (int i = 0; i < 2; i++)
                 {
@@ -104,11 +111,17 @@ internal static class BatchArtifactPublisher
             {
                 if (pendingCreated[i] && pending[i] != null && !DeletePending(pending[i]!)) retained.Add(pending[i]!);
                 if (succeeded && backups[i] != null && !DeleteOwned(backups[i]!, original[i].Hash!)) retained.Add(backups[i]!);
+                if (!succeeded && backups[i] != null && File.Exists(backups[i])) retained.Add(backups[i]!);
+            }
+            if (journalCreated)
+            {
+                if (retained.Count == 0) { try { File.Delete(journal); } catch (IOException) { retained.Add(journal); } catch (UnauthorizedAccessException) { retained.Add(journal); } }
+                else retained.Add(journal);
             }
         }
         if (failure != null)
         {
-            if (retained.Count != 0) throw new BuildFailureException("AppWrap stopped, but some temporary output files could not be removed. See details for recovery paths.", (failure is BuildFailureException b ? b.Details : failure.ToString()) + "\nRetained temporary files:\n" + string.Join('\n', retained));
+            if (retained.Count != 0) OperationCleanup.Attach(failure, new("Incomplete", retained, ["Review the durable publication map before restoring or removing retained output files."]));
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
         var warning = retained.Count == 0 ? null : "Some owned temporary files could not be removed:\n" + string.Join('\n', retained);

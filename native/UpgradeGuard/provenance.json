@@ -1,13 +1,15 @@
 {
-  "sourceSha256": "7D2C6833B7753347C779D75573EE320BDA1806D62767697D243C8213AD667787",
+  "sourceSha256": "45F88C396BBAE669B15FF6D70F9B74A9C54729BFB052108EED3E5DECD9B88F87",
   "architecture": "x86",
   "version": 1,
-  "buildEvidence": "C:/Users/Sean Shaffer/Documents/DevTools/runs/20261121T222723503Z-bea305774f2449f4982a743cd40f3036",
-  "binarySha256": "EA6AADD1B3591E23641B2100DD5EB4F8D291C71A9FA2F16461E7D30FB1A9CEEF",
+  "buildEvidence": "%USERPROFILE%/Repo/DevTools/runs/20261128T224202258Z-3b0bd48b2ac748898b775a683b158255",
+  "binarySha256": "225C5ECA77255A298D3AEF8B3B3F89698DE7C8420C92C3B51FC4BDC109F1AC89",
   "license": "Original source MIT; Microsoft static CRT subject to Visual Studio redistribution terms",
   "compilerDevelopmentPath": "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x86/cl.exe",
   "sdk": "10.0.26100.0",
-  "flags": "/std:c++20 /W4 /WX /O2 /MT /EHsc /GS /DYNAMICBASE /NXCOMPAT /SUBSYSTEM:WINDOWS",
+  "flags": "/nologo /std:c++20 /W4 /WX /O2 /MT /EHsc /GS /DUNICODE /D_UNICODE user32.lib shell32.lib /link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT",
   "buildExitCode": 0,
-  "compiler": "MSVC 19.44.35207"
+  "compiler": "MSVC 19.44.35207",
+  "pendingSourceSha256": "45F88C396BBAE669B15FF6D70F9B74A9C54729BFB052108EED3E5DECD9B88F87",
+  "pendingSourceStatus": "Rebuilt from the current reviewed source after source gate; compiler exit 0. Native ABI/runtime qualification is pending the full suite."
 }

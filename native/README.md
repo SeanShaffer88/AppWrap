@@ -25,7 +25,7 @@ by relative path — the .ico is the single source of truth):
   then
   `x86_64-w64-mingw32-gcc -O2 -static -municode -o AppWrap.Cli.exe AppWrapCliShim.c AppWrapCliShim.res.o`
 
-The binary in this folder was cross-compiled with MinGW-w64 GCC.
+The current binary was rebuilt with MSVC19.44.35207 and Windows SDK10.0.26100.0 after the implementation gate on 2026-11-28. The x64 `BuildCliShim.cmd` uses the verified `vcvars64.bat` initializer and treats warnings as errors. `cli-provenance.json` records the exact source/resource/icon hashes, tool path, flags, resulting binary hash and retained build evidence; the earlier MinGW artifact is historical. Static PE inspection establishes x64 and system-DLL imports, not complete runtime compatibility.
 
 ## UpgradeGuard
 

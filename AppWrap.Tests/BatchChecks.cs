@@ -42,8 +42,8 @@ internal static class BatchChecks
                     var stage = Directory.GetDirectories(Path.Combine(evidence, "state", "Builds")).Single();
                     var stagedMarker = Path.Combine(stage, "payload", "batch-marker.txt");
                     check("batch standard prepared from captured bytes", File.ReadAllText(stagedMarker) == capturedMarker);
-                    check("batch standard script uses owned snapshot", File.ReadAllText(Path.Combine(stage, "package.iss")).Contains(Path.Combine(stage, "payload"), StringComparison.Ordinal));
-                    var generated = File.ReadAllText(Path.Combine(stage, "package.iss"));
+                    var generated = File.ReadAllText(Path.Combine(stage, "target-0", "package.iss"));
+                    check("batch standard script uses owned snapshot", generated.Contains(Path.Combine(stage, "payload"), StringComparison.Ordinal));
                     check("batch preserves standard-only finish options independently of portable options", generated.Contains("StartupOffered = True", StringComparison.Ordinal) && generated.Contains("127.0.0.1:18765/both-only", StringComparison.Ordinal) && !generated.Contains("Flags: nowait postinstall", StringComparison.Ordinal));
                 }
             }));
@@ -136,9 +136,9 @@ internal static class BatchChecks
             await missingPortableService.BuildBothAsync(protectedStandard, protectedPortable, CancellationToken.None, overwriteExisting: true,
                 progress: new InlineProgress(phase => { if (phase == BatchBuildPhase.StandardPrepared) firstPrepared = true; }));
         }
-        catch (BuildFailureException error) { preparationFailed = error.Details.Contains("Missing portable packaging backend", StringComparison.Ordinal); }
-        check("batch second preparation failure occurs after real standard compile", firstPrepared && preparationFailed);
-        check("batch second preparation failure preserves both old outputs", OriginalsIntact());
+        catch (UserInputException error) { preparationFailed = error.Message.Contains("AppWrapPackagingBuilder.exe", StringComparison.Ordinal); }
+        check("batch missing second compiler is rejected before any preparation", !firstPrepared && preparationFailed && !Directory.Exists(Path.Combine(batchRoot, "failure-state")));
+        check("batch aggregate preflight failure preserves both old outputs", OriginalsIntact());
 
         using (var cancellation = new CancellationTokenSource())
         {

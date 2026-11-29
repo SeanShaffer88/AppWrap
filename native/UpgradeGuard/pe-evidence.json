@@ -3,7 +3,7 @@
   "observedUtc": "2026-11-21T22:27:25.6515332Z",
   "valid": true,
   "image": {
-    "Path": "C:\\Users\\Sean Shaffer\\Documents\\Codex\\2026-11-21\\c\\work\\AppWrap\\native\\UpgradeGuard\\AppWrap.UpgradeGuard.exe",
+    "Path": "%USERPROFILE%\\Documents\\Codex\\2026-11-21\\c\\work\\AppWrap\\native\\UpgradeGuard\\AppWrap.UpgradeGuard.exe",
     "Architecture": "x86",
     "Format": "PE32",
     "IsDll": false,

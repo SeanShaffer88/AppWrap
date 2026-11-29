@@ -19,12 +19,11 @@ internal static class PortableBuild
     {
         var package = await StagePackageAsync(input, payload, stage, baseDirectory, token, pafPackage: false, compileLauncher: true).ConfigureAwait(false);
         var backend = Path.Combine(stage, "builder");
-        // Branding splash for the packaging builder: the project's own
-        // sidebar image when one was supplied, otherwise a splash
-        // composited from the wrapped app's icon and name (SplashSpec).
-        if (input.SidebarImagePath != null) ImageAssets.WriteSidebar(input.SidebarImagePath, Path.Combine(backend, "App", "installer", "PortableApps.comInstaller.bmp"));
-        else ImageAssets.WriteSplash(input.LauncherIconPath, input.AppName, Path.Combine(backend, "App", "installer", "PortableApps.comInstaller.bmp"));
-        var result = await ProcessRunner.RunAsync(Path.Combine(backend, "AppWrapPackagingBuilder.exe"), [package], backend, token).ConfigureAwait(false);
+        BrandingRecipe.ApplyToPrivateBackend(input, backend);
+        PortableCompilerInputs.RequireCaptured(input, package);
+        CompilerPathBudget.RequireActual([CompilerPathBudget.InstallerArtifactPath(input, stage, PortableCompilerInputs.ReadIni(Path.Combine(package, input.PackageKind == AppWrap.Core.Projects.PortablePackageKind.Application ? AppWrap.Core.Projects.PafLayout.AppInfoPath : "App/AppInfo/plugininstaller.ini")))]);
+        PortableCompilerInputs.DeclareEvidence(package, input.PackageKind, backend);
+        var result = await ProcessRunner.RunAsync(Path.Combine(backend, "AppWrapPackagingBuilder.exe"), [package], backend, token, environment: BuildProcessEnvironment.ForNsis(Path.Combine(backend, "App", "nsis"), stage)).ConfigureAwait(false);
         var logPath = Path.Combine(backend, "Data", "PortableApps.comInstallerLog.txt");
         var log = await BackendLog.ReadAsync(logPath, token).ConfigureAwait(false);
         var artifacts = Directory.GetFiles(stage, "*.paf.exe", SearchOption.TopDirectoryOnly);
@@ -54,28 +53,56 @@ internal static class PortableBuild
     internal static async Task<string> StagePackageAsync(AppWrapInput input, string payload, string stage, string baseDirectory, CancellationToken token, bool pafPackage, bool compileLauncher)
     {
         var sourceHooks = Path.Combine(payload, "Other", "Source");
-        if (Directory.Exists(sourceHooks) && Directory.EnumerateFiles(sourceHooks, "*", SearchOption.AllDirectories).Any(p => Path.GetExtension(p).Equals(".nsh", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(p).Equals(".nsi", StringComparison.OrdinalIgnoreCase)))
-            throw new UserInputException("This app contains custom packaging instructions. Choose its application folder without those instructions.");
+        // Custom sources are validated by the shared build plan and read only from captured payload.
         var package = Path.Combine(stage, "portable");
+        if (compileLauncher)
+        {
+            var compilerPaths = new List<string>();
+            if (input.LaunchKind != AppWrap.Core.Projects.ProjectLaunchKind.DataOnly && (input.Profile?.ExecutionKind == PortableExecutionKind.Pal || input.LaunchKind == AppWrap.Core.Projects.ProjectLaunchKind.Application && input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.RawApplicationFolder))
+                compilerPaths.Add(Path.Combine(package, PortableAppsGenerator.LauncherFileName(input)));
+            if (!pafPackage)
+            {
+                compilerPaths.Add(Path.Combine(package, "Other", "Source", input.PackageKind == AppWrap.Core.Projects.PortablePackageKind.Application ? "PortableApps.comInstallerConfig.nsh" : "PortableApps.comInstallerPluginConfig.nsh"));
+                compilerPaths.Add(CompilerPathBudget.InstallerArtifactPath(input, stage));
+            }
+            CompilerPathBudget.RequireActual(compilerPaths);
+        }
         Directory.CreateDirectory(Path.Combine(package, "App"));
         if (pafPackage) Directory.CreateDirectory(Path.Combine(package, "Data"));
-        var previousInfo = Path.Combine(payload, "App", "AppInfo", "appinfo.ini");
+        var metadataFile = input.PackageKind == AppWrap.Core.Projects.PortablePackageKind.Application ? "appinfo.ini" : "plugininstaller.ini";
+        var previousInfo = Path.Combine(payload, "App", "AppInfo", metadataFile);
         if (File.Exists(previousInfo) && new FileInfo(previousInfo).Length > 65536) throw new UserInputException("The app's existing package details are too large.");
         var existing = File.Exists(previousInfo) ? await File.ReadAllTextAsync(previousInfo, token).ConfigureAwait(false) : null;
-        Directory.Move(payload, Path.Combine(package, "App", "Payload"));
+        if (input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.ExistingPafProject)
+        {
+            Directory.Delete(package, recursive: true); Directory.Move(payload, package);
+            Directory.CreateDirectory(Path.Combine(package, "App"));
+            if (pafPackage) Directory.CreateDirectory(Path.Combine(package, "Data"));
+        }
+        else Directory.Move(payload, Path.Combine(package, "App", "Payload"));
+        input = input with { SourceFolder = input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.ExistingPafProject ? package : Path.Combine(package, "App", "Payload") };
         var metadataDir = Path.Combine(package, "App", "AppInfo"); Directory.CreateDirectory(metadataDir);
-        var infoPath = Path.Combine(metadataDir, "appinfo.ini");
+        var launcherCustom = input.AuthoredDocuments?.FirstOrDefault(d => d.RelativePath.Equals(AppWrap.Core.Projects.PafLayout.LauncherCustomPath, StringComparison.OrdinalIgnoreCase));
+        if (launcherCustom != null && input.Profile?.ExecutionKind == PortableExecutionKind.Pal && input.LaunchKind != AppWrap.Core.Projects.ProjectLaunchKind.DataOnly)
+        {
+            var path = Path.Combine(package, "App", "AppInfo", "Launcher", "Custom.nsh"); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var expanded = RuntimeSourcePolicy.ResolveWithOrigins(launcherCustom, input.RuntimeApprovals ?? [], input.AuthoredDocuments ?? []);
+            await File.WriteAllTextAsync(path, expanded.Text, new UTF8Encoding(false), token).ConfigureAwait(false);
+            if (compileLauncher) CompilerFailureEvidence.Register(stage, path, path, expanded.Origins, input.AuthoredDocuments);
+        }
+        var infoPath = Path.Combine(metadataDir, metadataFile);
         var appInfoText = PortableAppsGenerator.Generate(input, existing);
         await File.WriteAllTextAsync(infoPath, appInfoText, new UTF8Encoding(true), token).ConfigureAwait(false);
         // Never execute source-provided download actions, installer settings, or custom hooks.
-        ImageAssets.WriteIcons(input.LauncherIconPath, metadataDir);
+        if (compileLauncher) BrandingAssets.CopyPortableAssets(input, metadataDir, token);
+        else ImageAssets.WriteIcons(input.LauncherIconPath, metadataDir); // Explicit inert staging fixture route, never a product build.
         if (!File.Exists(Path.Combine(package, "help.html")))
             await File.WriteAllTextAsync(Path.Combine(package, "help.html"), "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Application help</title><h1>Application help</h1><p>Open the application's selected launch file. This package does not change where the application stores its settings.</p></html>", token).ConfigureAwait(false);
         Directory.CreateDirectory(Path.Combine(package, "Other", "Source"));
         foreach (var notice in new[] { (Resource: "AppWrap.LICENSE", Name: "AppWrap-LICENSE.txt"), (Resource: "AppWrap.NativeNotices", Name: "AppWrap-NATIVE-NOTICES.txt") })
         {
             using var resource = typeof(PortableBuild).Assembly.GetManifestResourceStream(notice.Resource) ?? throw new BuildFailureException("A packaging component is missing.", "Missing embedded notice: " + notice.Resource);
-            using var noticeFile = new FileStream(Path.Combine(package, "Other", notice.Name), FileMode.CreateNew, FileAccess.Write);
+            using var noticeFile = new FileStream(Path.Combine(package, "Other", notice.Name), FileMode.Create, FileAccess.Write);
             await resource.CopyToAsync(noticeFile, token).ConfigureAwait(false);
         }
         var guardPath = Path.Combine(stage, "AppWrap.UpgradeGuard.exe");
@@ -86,38 +113,45 @@ internal static class PortableBuild
         // staging path: the helper ships beside the hook and the hook addresses it
         // package-relatively. The compiled flow keeps the staging path, which its
         // packaging builder resolves during the same build.
-        string guardHelperPath = guardPath;
-        if (pafPackage)
-        {
-            File.Copy(guardPath, Path.Combine(package, "Other", "Source", "AppWrap.UpgradeGuard.exe"));
-            guardHelperPath = PafGuardHelperPath;
-        }
+        File.Copy(guardPath, Path.Combine(package, "Other", "Source", "AppWrap.UpgradeGuard.exe"), overwrite: true);
+        string guardHelperPath = PafGuardHelperPath;
         // These settings are coupled to the trusted embedded guard. No caller-supplied hook is accepted.
-        await File.WriteAllTextAsync(Path.Combine(package, "Other", "Source", "PortableApps.comInstallerCustom.nsh"), UpgradeGuardGenerator.Generate(input, guardHelperPath), new UTF8Encoding(true), token).ConfigureAwait(false);
+        var authoredHookDocument = input.AuthoredDocuments?.Where(d => d.RelativePath.Equals(AppWrap.Core.Projects.PafLayout.InstallerCustomPath, StringComparison.OrdinalIgnoreCase) || d.RelativePath.Equals(RuntimeSourcePolicy.PluginInstallerPath, StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault(d => !string.IsNullOrWhiteSpace(OwnedGuardSource.UserSource(input, d).Source.Text));
+        var expandedHook = authoredHookDocument == null ? new AppWrap.Core.BuildPlanning.CapturedSourceText("", []) : OwnedGuardSource.ResolveWithOrigins(input, authoredHookDocument);
+        var prefix = UpgradeGuardGenerator.Generate(input, guardHelperPath) + "\n";
+        var hookOrigins = expandedHook.Origins.Select(o => o with { EffectiveLine = o.EffectiveLine + AppWrap.Core.BuildPlanning.CapturedSourceClosure.NormalizeLines(prefix).Count(c => c == '\n') }).ToArray();
+        foreach (var file in new[] { "PortableApps.comInstallerCustom.nsh", "PortableApps.comInstallerPluginCustom.nsh" })
+        {
+            var hookPath = Path.Combine(package, "Other", "Source", file);
+            await File.WriteAllTextAsync(hookPath, prefix + expandedHook.Text, new UTF8Encoding(true), token).ConfigureAwait(false);
+            if (compileLauncher) CompilerFailureEvidence.Register(stage, hookPath, hookPath, hookOrigins, input.AuthoredDocuments);
+        }
         // A Pal profile replaces the basic launch shim with a real compiled PAL launcher.
         // PackagingOnly (or no profile) keeps the existing shim path unchanged below.
-        PortableProfile? palProfile = input.Profile is { ExecutionKind: PortableExecutionKind.Pal } profile ? profile : null;
+        PortableProfile? palProfile = input.LaunchKind != AppWrap.Core.Projects.ProjectLaunchKind.DataOnly && input.Profile is { ExecutionKind: PortableExecutionKind.Pal } profile ? profile : null;
         var installerText = UpgradeGuardGenerator.InstallerSettings;
-        if (palProfile is not null)
+        if (input.Profile is not null)
         {
             // P4: the profile's installer document is validated before anything is
             // written from it, and merged over the guard settings with the guard
             // always winning. A profile with no installer entries keeps the exact
             // guard-only text.
-            var installerErrors = InstallerValidator.ValidateInstaller(palProfile, PortableAppsGenerator.PackageId(input))
+            var installerErrors = InstallerValidator.ValidateInstaller(input.Profile, PortableAppsGenerator.PackageId(input))
                 .Where(d => d.Severity == ProfileSeverity.Error).ToList();
             if (installerErrors.Count != 0)
                 throw new UserInputException("The portable profile's installer settings are not ready to build: " +
                     string.Join(" ", installerErrors.Take(5).Select(d => d.Message)) +
                     (installerErrors.Count > 5 ? $" (+{installerErrors.Count - 5} more problems)" : ""));
-            if (palProfile.Installer.AllEntries.Any())
-                installerText = InstallerDocumentMerger.Merge(UpgradeGuardGenerator.InstallerSettings, palProfile.Installer);
+            if (input.Profile.Installer.AllEntries.Any())
+                installerText = InstallerDocumentMerger.Merge(UpgradeGuardGenerator.InstallerSettings, input.Profile.Installer);
             // The profile's metadata document is validated above (AppID conflicts,
             // PackageVersion shape) but deliberately does NOT replace the generated
             // appinfo.ini here: PortableAppsGenerator output stays canonical in P4,
             // and reconciling profile metadata into it is a P5 workspace concern.
         }
         await File.WriteAllTextAsync(Path.Combine(metadataDir, "installer.ini"), installerText, new UTF8Encoding(true), token).ConfigureAwait(false);
+        PortableCompilerInputs.RequireCaptured(input, package);
         string? launcherFileName = null;
         string? launcherText = null;
         if (palProfile is not null)
@@ -137,6 +171,8 @@ internal static class PortableBuild
         var installedBackend = Path.Combine(baseDirectory, "third_party", "portableapps");
         if (!File.Exists(Path.Combine(installedBackend, "AppWrapPackagingBuilder.exe"))) throw new BuildFailureException("A packaging component is missing. Download a complete copy of AppWrap and try again.", "Missing portable packaging backend.");
         Copy( installedBackend, backend, token);
+        PinnedInstallerTemplate.Apply(backend);
+        CompilerFailureEvidence.Register(stage, Path.Combine(package, "Other", "Source", input.PackageKind == AppWrap.Core.Projects.PortablePackageKind.Application ? "PortableApps.comInstaller.nsi" : "PortableApps.comInstallerPlugin.nsi"), Path.Combine(backend, "App", "installer", "PortableApps.comInstaller.nsi"));
         if (palProfile is not null)
         {
             // The PAL compile needs only the staged package folder and produces the root
@@ -144,6 +180,9 @@ internal static class PortableBuild
             // Failure is fatal — a profile package never falls back to the basic shim.
             var palBackend = PalCompiler.BackendRoot(baseDirectory);
             await PalCompiler.CompileAsync(input, palProfile, package, stage, baseDirectory, token).ConfigureAwait(false);
+            var compiledLauncher = Path.Combine(package, PortableAppsGenerator.PackageId(input) + ".exe");
+            var selectedLauncher = Path.Combine(package, PortableAppsGenerator.LauncherFileName(input));
+            if (!compiledLauncher.Equals(selectedLauncher, StringComparison.OrdinalIgnoreCase)) File.Move(compiledLauncher, selectedLauncher, overwrite: true);
             // P6: the compiled launcher is GPL-covered PAL code, so its corresponding
             // source/license bundle is written into the package before the packaging
             // builder runs. A backend too incomplete to bundle fails the build here,
@@ -154,13 +193,16 @@ internal static class PortableBuild
             await File.WriteAllTextAsync(Path.Combine(package, "Other", "AppWrap-PAL-NOTICES.txt"),
                 PalSourceBundle.NoticesText(palProfile, bundle.GplTextBundled), new UTF8Encoding(true), token).ConfigureAwait(false);
         }
-        else
+        else if (input.LaunchKind == AppWrap.Core.Projects.ProjectLaunchKind.Application && input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.RawApplicationFolder)
         {
             var shimSource = Path.Combine(stage, "launcher.nsi");
-            await File.WriteAllTextAsync(shimSource, LaunchShimGenerator.Generate(input, Path.Combine(package, PortableAppsGenerator.PackageId(input) + ".exe"), Path.Combine(metadataDir, "appicon.ico")), new UTF8Encoding(true), token).ConfigureAwait(false);
-            var shim = await ProcessRunner.RunAsync(Path.Combine(backend, "App", "nsis", "makensis.exe"), ["/V2", shimSource], stage, token).ConfigureAwait(false);
+            await File.WriteAllTextAsync(shimSource, LaunchShimGenerator.Generate(input, Path.Combine(package, PortableAppsGenerator.LauncherFileName(input)), Path.Combine(metadataDir, "appicon.ico")), new UTF8Encoding(true), token).ConfigureAwait(false);
+            CompilerFailureEvidence.Register(stage, shimSource, shimSource);
+            CompilerInvocationEvidence.DeclareFiles([(shimSource, "EffectiveRawLauncherSetup")]);
+            var shim = await ProcessRunner.RunAsync(Path.Combine(backend, "App", "nsis", "makensis.exe"), ["/NOCONFIG", "/V2", shimSource], stage, token, environment: BuildProcessEnvironment.ForNsis(Path.Combine(backend, "App", "nsis"), stage)).ConfigureAwait(false);
             if (shim.ExitCode != 0) throw new BuildFailureException("AppWrap couldn’t prepare the app's portable launch file. Check the app folder and try again.", $"Launcher compiler exit code: {shim.ExitCode}\n{shim.Log}");
         }
+        await BrandingRecipe.ExportAsync(package, input, baseDirectory, token, writeRecipe: pafPackage).ConfigureAwait(false);
         return package;
     }
 

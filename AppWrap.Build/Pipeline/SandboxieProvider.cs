@@ -53,111 +53,128 @@ public static class SandboxieLocator
     }
 }
 
-/// <summary>
-/// The production <see cref="ISandboxProvider"/>: drives the installed
-/// Sandboxie-Plus through its Start.exe launcher. Box configuration is
-/// installed with SbieIni.exe when present (the supported route), else
-/// by appending the generated section to the Sandboxie.ini in the
-/// Windows directory; the box file root is a scratch folder the caller
-/// owns. Registry harvest loads the box hive (RegHive) under a temporary
-/// HKLM key with reg.exe, snapshots it through the ordinary registry
-/// provider, and unloads it again.
-///
-/// Windows-only at runtime; every part of this provider is Unverified —
-/// the pure pieces it relies on (config text, path mapping, hive
-/// normalization) are the check-covered ones in AppWrap.Core.
-/// </summary>
+/// <summary>Uses only supported Sandboxie control tools, unique owned boxes and verified configuration.
+/// Service-mediated process lifetime and offline hive coverage remain explicitly incomplete.</summary>
 public sealed class SandboxieProvider : ISandboxProvider
 {
     private readonly string? installPath;
 
     public SandboxieProvider() => installPath = SandboxieLocator.InstallPath();
 
-    public bool IsAvailable => installPath is not null;
+    public bool IsAvailable => installPath is not null && File.Exists(Path.Combine(installPath, "SbieIni.exe"));
 
     private string StartExe => Path.Combine(installPath!, "Start.exe");
 
+    private readonly Dictionary<string, SandboxieBoxSpec> owned = new(StringComparer.OrdinalIgnoreCase);
+    private string ConfigExe => Path.Combine(installPath!, "SbieIni.exe");
+
     public async Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token)
     {
-        if (!IsAvailable) throw new BuildFailureException("Sandboxie-Plus is not installed, so the sandboxed route cannot run.", "Sandboxie provider used while unavailable.");
-        EnsureBox(spec);
+        if (!IsAvailable || !File.Exists(ConfigExe)) throw new BuildFailureException("The sandboxed route needs Sandboxie-Plus and its supported SbieIni configuration tool. No application was launched.", "Required sandbox tools unavailable.");
+        _ = SandboxieBoxConfig.Generate(spec);
+        InputRules.SafePath(spec.FileRootPath);
+        if (!Path.IsPathFullyQualified(spec.FileRootPath) || !spec.BoxName.StartsWith("AW_", StringComparison.Ordinal)
+            || spec.BoxName.Length != 35 || !Guid.TryParseExact(spec.BoxName[^32..], "N", out _))
+            throw new UserInputException("Sandbox execution requires a unique AppWrap-owned box and absolute scratch path.");
+        if (!owned.ContainsKey(spec.BoxName))
+        {
+            var sections = await Command(ConfigExe, ["query", "*"], token).ConfigureAwait(false);
+            if (Lines(sections).Contains(spec.BoxName, StringComparer.OrdinalIgnoreCase)) throw new UserInputException("The requested sandbox name already exists; no configuration was changed.");
+            owned.Add(spec.BoxName, spec); // Track even partially configured boxes for finally cleanup.
+            foreach (var pair in Settings(spec)) await Command(ConfigExe, ["set", spec.BoxName, pair.Key, pair.Value], token).ConfigureAwait(false);
+            await Command(StartExe, ["/reload"], token).ConfigureAwait(false);
+        }
+        else if (owned[spec.BoxName] != spec) throw new UserInputException("The owned sandbox specification changed.");
+        foreach (var pair in Settings(spec))
+        {
+            var effective = Lines(await Command(ConfigExe, ["query", spec.BoxName, pair.Key], token).ConfigureAwait(false));
+            if (effective.Length != 1 || !string.Equals(effective[0], pair.Value, StringComparison.OrdinalIgnoreCase))
+                throw new BuildFailureException("Sandbox configuration could not be verified. No application was launched.", "Setting readback mismatch: " + pair.Key);
+        }
         Directory.CreateDirectory(spec.FileRootPath);
-        var args = new List<string> { "/box:" + spec.BoxName, "/wait", executable };
-        args.AddRange(arguments);
         var watch = Stopwatch.StartNew();
+        var timedOut = false;
+        int? exit = null;
         try
         {
-            var result = await ProcessRunner.RunAsync(StartExe, args, installPath!, token, timeout).ConfigureAwait(false);
-            watch.Stop();
-            return new SandboxRunOutcome(result.ExitCode, false, watch.Elapsed);
+            var result = await ProcessRunner.RunAsync(StartExe, new[] { "/box:" + spec.BoxName, "/wait", executable }.Concat(arguments), installPath!, token, timeout).ConfigureAwait(false);
+            exit = result.ExitCode;
+            while (await ActiveCount(spec, token).ConfigureAwait(false) != 0)
+            {
+                if (watch.Elapsed >= timeout) { timedOut = true; break; }
+                await Task.Delay(50, token).ConfigureAwait(false);
+            }
         }
-        catch (TimeoutException)
+        catch (TimeoutException) { timedOut = true; }
+        catch (Exception error)
         {
-            watch.Stop();
-            return new SandboxRunOutcome(null, true, watch.Elapsed);
+            var primary = OperationCleanup.CancellationPrimary(error, token, spec.FileRootPath);
+            try { await StopOwned(spec).ConfigureAwait(false); }
+            catch (Exception cleanupError) { OperationCleanup.Attach(primary, new("Retained", [spec.FileRootPath], [cleanupError.Message])); }
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();
+            throw;
         }
+        if (timedOut) await StopOwned(spec).ConfigureAwait(false);
+        // The supported box-membership query covers service-created boxed descendants separately from the launcher job.
+        return new(exit, timedOut, watch.Elapsed, true);
+    }
+
+    private static Dictionary<string, string> Settings(SandboxieBoxSpec spec) => new()
+    {
+        ["Enabled"] = "y", ["FileRootPath"] = spec.FileRootPath.Replace('/', '\\'),
+        ["AutoDelete"] = "n", ["AutoRecover"] = "n", ["BlockNetworkFiles"] = spec.BlockNetworkFiles ? "y" : "n",
+    };
+    private static string[] Lines(string output) => output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private async Task<string> Command(string executable, IReadOnlyList<string> arguments, CancellationToken token)
+    {
+        var result = await ProcessRunner.RunAsync(executable, arguments, installPath!, token, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        if (result.ExitCode != 0) throw new BuildFailureException("The sandbox control operation failed; execution was stopped.", result.Log);
+        return result.Log.Trim();
+    }
+    private async Task<int> ActiveCount(SandboxieBoxSpec spec, CancellationToken token)
+    {
+        var lines = Lines(await Command(StartExe, ["/box:" + spec.BoxName, "/listpids"], token).ConfigureAwait(false));
+        if (lines.Length == 0 || !int.TryParse(lines[0], out var count) || count < 0 || lines.Length != count + 1
+            || lines.Skip(1).Any(line => !uint.TryParse(line, out var pid) || pid == 0))
+            throw new IOException("Sandbox process membership could not be verified.");
+        return count;
+    }
+    private async Task StopOwned(SandboxieBoxSpec spec)
+    {
+        if (!owned.TryGetValue(spec.BoxName, out var actual) || actual != spec) throw new IOException("Sandbox ownership was not established.");
+        await Command(StartExe, ["/box:" + spec.BoxName, "/terminate"], CancellationToken.None).ConfigureAwait(false);
+        if (await ActiveCount(spec, CancellationToken.None).ConfigureAwait(false) != 0) throw new IOException("Owned sandbox processes remain active.");
+    }
+    public async Task<CleanupOutcome> ReleaseAsync(SandboxieBoxSpec spec, CancellationToken token)
+    {
+        if (!owned.TryGetValue(spec.BoxName, out var actual)) return new("Removed", [], []);
+        if (actual != spec) return new("Retained", [spec.FileRootPath], ["Sandbox ownership mismatch; no cleanup attempted."]);
+        try
+        {
+            await StopOwned(spec).ConfigureAwait(false);
+            // SbieIni set <section> * with no value removes only that section.
+            await Command(ConfigExe, ["set", spec.BoxName, "*"], token).ConfigureAwait(false);
+            await Command(StartExe, ["/reload"], token).ConfigureAwait(false);
+            var sections = Lines(await Command(ConfigExe, ["query", "*"], token).ConfigureAwait(false));
+            if (sections.Contains(spec.BoxName, StringComparer.OrdinalIgnoreCase)) throw new IOException("Owned sandbox configuration remains registered.");
+            owned.Remove(spec.BoxName);
+            return new("Removed", [], []);
+        }
+        catch (Exception error) { return new("Retained", [spec.FileRootPath], ["Owned sandbox configuration retained: " + spec.BoxName + ": " + error.Message]); }
     }
 
     public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec)
     {
         if (!Directory.Exists(spec.FileRootPath)) return [];
         return Directory.EnumerateFiles(spec.FileRootPath, "*", SearchOption.AllDirectories)
-            .Select(path => Path.GetRelativePath(spec.FileRootPath, path))
-            .ToList();
+            .Select(path => Path.GetRelativePath(spec.FileRootPath, path)).ToList();
     }
 
-    /// <summary>
-    /// Snapshots the box's registry hive: loads RegHive under a scratch
-    /// HKLM key, captures it with the ordinary registry provider, and
-    /// unloads. Returns an empty snapshot when the box wrote no hive.
-    /// </summary>
     public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token)
     {
-        var hive = Path.Combine(spec.FileRootPath, "RegHive");
-        if (!File.Exists(hive)) return RegistrySnapshot.Empty;
-        var loadRoot = SandboxieHarvest.LoadRootFor(spec);
-        var loaded = false;
-        try
-        {
-            var load = Process.Start(new ProcessStartInfo("reg.exe", $"load \"{loadRoot.Replace("HKLM", "HKEY_LOCAL_MACHINE")}\" \"{hive}\"") { UseShellExecute = false, CreateNoWindow = true });
-            load?.WaitForExit(30000);
-            if (load is null || load.ExitCode != 0) return RegistrySnapshot.Empty;
-            loaded = true;
-            return new WindowsRegistrySnapshotProvider().Capture([loadRoot], token);
-        }
-        finally
-        {
-            if (loaded)
-            {
-                try
-                {
-                    var unload = Process.Start(new ProcessStartInfo("reg.exe", $"unload \"{loadRoot.Replace("HKLM", "HKEY_LOCAL_MACHINE")}\"") { UseShellExecute = false, CreateNoWindow = true });
-                    unload?.WaitForExit(30000);
-                }
-                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            }
-        }
-    }
-
-    private void EnsureBox(SandboxieBoxSpec spec)
-    {
-        var sbieIni = Path.Combine(installPath!, "SbieIni.exe");
-        if (File.Exists(sbieIni))
-        {
-            void Set(string name, string value) =>
-                Process.Start(new ProcessStartInfo(sbieIni, $"set \"{spec.BoxName}\" \"{name}\" \"{value}\"") { UseShellExecute = false, CreateNoWindow = true })?.WaitForExit(30000);
-            Set("Enabled", "y");
-            Set("FileRootPath", spec.FileRootPath.Replace('/', '\\'));
-            Set("AutoDelete", "n");
-            Set("AutoRecover", "n");
-            if (spec.BlockNetworkFiles) Set("BlockNetworkFiles", "y");
-            Process.Start(new ProcessStartInfo(sbieIni, "reload") { UseShellExecute = false, CreateNoWindow = true })?.WaitForExit(30000);
-            return;
-        }
-        // Fallback: append the generated section to the global config.
-        var iniPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Sandboxie.ini");
-        var existing = File.Exists(iniPath) ? File.ReadAllText(iniPath) : "";
-        if (!existing.Contains("[" + spec.BoxName + "]", StringComparison.OrdinalIgnoreCase))
-            File.AppendAllText(iniPath, Environment.NewLine + SandboxieBoxConfig.Generate(spec));
+        // Loading a hive requires privileges and mutates HKLM. Refuse that hidden host mutation;
+        // an empty result with explicit coverage loss is safe and cannot establish PASS.
+        return new RegistrySnapshot(new Dictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>>(),
+            [new("Registry", spec.FileRootPath, "Offline Sandboxie hive decoding is unavailable; boxed registry was not observed.")]);
     }
 }

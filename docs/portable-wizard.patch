@@ -1,7 +1,7 @@
-diff --git "a/C:\\Users\\Sean Shaffer\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\original.nsi" "b/C:\\Users\\Sean Shaffer\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\modified.nsi"
+diff --git "a/%USERPROFILE%\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\original.nsi" "b/%USERPROFILE%\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\modified.nsi"
 index fa8b74c..e540190 100644
---- "a/C:\\Users\\Sean Shaffer\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\original.nsi"	
-+++ "b/C:\\Users\\Sean Shaffer\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\modified.nsi"	
+--- "a/%USERPROFILE%\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\original.nsi"	
++++ "b/%USERPROFILE%\\Documents\\Codex\\2026-11-21\\c\\work\\wizard-diff\\modified.nsi"	
 @@ -1,3 +1,4 @@
 +;Modified by AppWrap contributors, 2026-11-21: silent wrapper and relative launch target validation.
  ;Copyright 2007-2026 John T. Haller of PortableApps.com

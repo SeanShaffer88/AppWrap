@@ -122,7 +122,11 @@ public static class PipelineChecks
         // --- box config + harvest ---------------------------------------------------------
         var spec = SandboxieBoxSpec.Profiling(@"C:\Scratch\box");
         var config = SandboxieBoxConfig.Generate(spec);
-        check("box config pins the dedicated box and its scratch root", config.Contains("[AppWrapProfile]", StringComparison.Ordinal)
+        check("box config pins a unique owned GUID box and its exact scratch root", spec.BoxName.StartsWith("AW_", StringComparison.Ordinal)
+            && spec.BoxName.Length == 35 && Guid.TryParseExact(spec.BoxName[3..], "N", out _)
+            && SandboxieBoxSpec.Profiling(spec.FileRootPath).BoxName != spec.BoxName
+            && SandboxieBoxSpec.LeakTest(spec.FileRootPath).BoxName != spec.BoxName
+            && config.Contains("[" + spec.BoxName + "]", StringComparison.Ordinal)
             && config.Contains(@"FileRootPath=C:\Scratch\box", StringComparison.Ordinal)
             && config.Contains("BlockNetworkFiles=y", StringComparison.Ordinal)
             && config.Contains("AutoRecover=n", StringComparison.Ordinal));
@@ -204,8 +208,9 @@ public static class PipelineChecks
         var cleanRun = await TestHarness.RunSandboxieAsync(
             new TestRunRequest("SampleApp", TestRunMode.Portable, package, Path.Combine(root, "clean-report.json")),
             new FakeSandbox(leak: false), CancellationToken.None);
-        check("sandboxie leak test passes a contained app and records the backend", cleanRun.Report.Verdict == TestVerdict.Pass
-            && cleanRun.Report.ObservationBackend == "sandboxie");
+        check("sandboxie execution records isolated boundary without claiming complete host coverage", cleanRun.Report.Verdict == TestVerdict.Incomplete
+            && cleanRun.Report.ObservationBackend == "sandboxie" && cleanRun.Report.Boundary == ObservationBoundary.Isolated
+            && cleanRun.Report.LifetimeComplete && cleanRun.Report.CoverageIssues!.Any(issue => issue.Area == "Filesystem"));
         var leakyRun = await TestHarness.RunSandboxieAsync(
             new TestRunRequest("SampleApp", TestRunMode.Portable, package, Path.Combine(root, "leaky-report.json")),
             new FakeSandbox(leak: true), CancellationToken.None);

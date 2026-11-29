@@ -21,7 +21,10 @@ public sealed record RuntimeAuditResult(
     int? InstallerExitCode,
     int? AppExitCode,
     bool AppTimedOut,
-    string? CleanupWarning);
+    string? CleanupWarning,
+    CleanupOutcome? Cleanup = null,
+    bool LifetimeComplete = true,
+    IReadOnlyList<CoverageIssue>? CoverageIssues = null);
 
 /// <summary>
 /// The runtime half of the portable-conversion audit. This is an explicit,
@@ -73,11 +76,13 @@ public static class RuntimeAuditor
         var installDir = Path.Combine(workRoot, "install");
         Directory.CreateDirectory(installDir);
         RuntimeAuditResult? result = null;
+        Exception? primaryFailure = null;
         try
         {
             var (executable, arguments) = InstallCommand(request, installDir);
             var registryBefore = registryProvider.Capture(roots, token);
-            var installer = await ProcessRunner.RunAsync(executable, arguments, workRoot, token, request.InstallerTimeout ?? DefaultInstallerTimeout).ConfigureAwait(false);
+            var installer = await OwnedProcessLifetime.RunAsync(new(executable, workRoot, new Dictionary<string, string>()), arguments, request.InstallerTimeout ?? DefaultInstallerTimeout, token).ConfigureAwait(false);
+            if (installer.TimedOut) throw new TimeoutException("The installer and its owned descendants exceeded the audit timeout.");
             token.ThrowIfCancellationRequested();
 
             var findings = new List<AuditFinding>(staticReport.Findings);
@@ -99,26 +104,34 @@ public static class RuntimeAuditor
             var launch = request.LaunchExecutable ?? inventory?.MainExecutable;
             if (launch is not null)
             {
-                var launchPath = Path.Combine(installDir, launch.Replace('/', Path.DirectorySeparatorChar));
+                var launchPath = ResolveOwnedLaunch(installDir, launch);
                 if (File.Exists(launchPath))
                 {
                     try
                     {
-                        var app = await ProcessRunner.RunAsync(launchPath, [], installDir, token, request.AppTimeout ?? DefaultAppTimeout).ConfigureAwait(false);
+                        var app = await OwnedProcessLifetime.RunAsync(new(launchPath, installDir, new Dictionary<string, string>()), [], request.AppTimeout ?? DefaultAppTimeout, token).ConfigureAwait(false);
                         appExitCode = app.ExitCode;
+                        appTimedOut = app.TimedOut;
                     }
                     catch (TimeoutException) { appTimedOut = true; }
                 }
             }
-            var registryChanges = registryBefore.Diff(registryProvider.Capture(roots, token));
+            var registryAfter = registryProvider.Capture(roots, token);
+            var registryChanges = registryBefore.Diff(registryAfter);
+            var coverage = registryBefore.CoverageIssues.Concat(registryAfter.CoverageIssues).ToArray();
+            findings.AddRange(CoverageFindings(coverage));
             findings.AddRange(RuntimeFindings.FromRegistryChanges(registryChanges));
             var merged = staticReport with { Findings = findings, PayloadFolder = installDir, MainExecutable = launch ?? staticReport.MainExecutable };
-            result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null);
+            result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null, LifetimeComplete: true, CoverageIssues: coverage);
         }
+        catch (Exception error) { primaryFailure = error; throw; }
         finally
         {
-            var warning = TryDeleteTree(workRoot);
-            if (result is not null && warning is not null) result = result with { CleanupWarning = warning };
+            var previousCleanup = primaryFailure is null ? null : OperationCleanup.GetOutcome(primaryFailure);
+            var cleanup = previousCleanup is null ? OperationCleanup.DeleteOwnedTree(workRoot)
+                : OperationCleanup.Merge(previousCleanup, new CleanupOutcome("Retained", [workRoot], []));
+            if (primaryFailure is not null) OperationCleanup.Attach(primaryFailure, cleanup);
+            if (result is not null) result = result with { Cleanup = cleanup, CleanupWarning = cleanup.Warnings.Count == 0 ? null : string.Join("\n", cleanup.Warnings) };
         }
         return result!;
     }
@@ -129,10 +142,9 @@ public static class RuntimeAuditor
     /// inside a dedicated Sandboxie box whose file root is a scratch
     /// folder, so nothing they write touches the real host filesystem or
     /// registry. The harvest — box files mapped back to host/PAL paths,
-    /// and the box's own registry hive — becomes the findings, through
-    /// the same classification as the host route. Falls back to nothing:
-    /// when the provider is unavailable the caller runs the host route
-    /// and the report says which backend observed (see the CLI). The
+    /// and any supported registry observations — becomes the findings, through
+    /// the same classification as the host route. Unavailable isolation is refused.
+    /// Coverage limitations are explicit findings. The
     /// install target inside the box is still a scratch path, so the
     /// installer's own silent switches behave exactly as on the host
     /// route. Windows-only at runtime; Unverified.
@@ -158,10 +170,12 @@ public static class RuntimeAuditor
         var spec = SandboxieBoxSpec.Profiling(Path.Combine(workRoot, "box"));
         Directory.CreateDirectory(spec.FileRootPath);
         RuntimeAuditResult? result = null;
+        Exception? primaryFailure = null;
         try
         {
             var (executable, arguments) = InstallCommand(request, installDir);
             var installer = await sandbox.RunAsync(spec, executable, arguments, request.InstallerTimeout ?? DefaultInstallerTimeout, token).ConfigureAwait(false);
+            if (installer.TimedOut) throw new TimeoutException("The isolated installer and its boxed descendants exceeded the audit timeout.");
             token.ThrowIfCancellationRequested();
 
             var context = HostContext();
@@ -171,6 +185,8 @@ public static class RuntimeAuditor
 
             int? appExitCode = null;
             var appTimedOut = false;
+            var lifetimeComplete = installer.LifetimeComplete;
+            var lifetimeIssues = new List<CoverageIssue>(installer.CoverageIssues ?? []);
             var launch = request.LaunchExecutable;
             if (launch is null)
             {
@@ -186,33 +202,57 @@ public static class RuntimeAuditor
             }
             else
             {
-                launch = Path.Combine(installDir, launch.Replace('/', Path.DirectorySeparatorChar));
+                launch = ResolveOwnedLaunch(installDir, launch);
             }
             if (launch is not null)
             {
                 var app = await sandbox.RunAsync(spec, launch, [], request.AppTimeout ?? DefaultAppTimeout, token).ConfigureAwait(false);
                 appExitCode = app.ExitCode;
                 appTimedOut = app.TimedOut;
+                lifetimeComplete &= app.LifetimeComplete;
+                lifetimeIssues.AddRange(app.CoverageIssues ?? []);
                 // Re-harvest: the app's own writes join the findings too.
                 findings.AddRange(SandboxieHarvest.FromBoxFiles(sandbox.HarvestFiles(spec), spec, context));
             }
-            var registryChanges = SandboxieHarvest.FromLoadedHive(sandbox.CaptureBoxRegistry(spec, token), SandboxieHarvest.LoadRootFor(spec));
+            var registrySnapshot = sandbox.CaptureBoxRegistry(spec, token);
+            var registryChanges = SandboxieHarvest.FromLoadedHive(registrySnapshot, SandboxieHarvest.LoadRootFor(spec));
             findings.AddRange(RuntimeFindings.FromRegistryChanges(registryChanges));
+            findings.AddRange(CoverageFindings(registrySnapshot.CoverageIssues.Concat(lifetimeIssues)));
             var merged = staticReport with
             {
                 Findings = findings.GroupBy(f => (f.Kind, f.Subject)).Select(g => g.First()).ToList(),
                 PayloadFolder = spec.FileRootPath,
                 MainExecutable = launch is not null ? Path.GetFileName(launch) : staticReport.MainExecutable,
             };
-            result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null);
+            result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null, LifetimeComplete: lifetimeComplete, CoverageIssues: registrySnapshot.CoverageIssues.Concat(lifetimeIssues).ToArray());
         }
+        catch (Exception error) { primaryFailure = error; throw; }
         finally
         {
-            var warning = TryDeleteTree(workRoot);
-            if (result is not null && warning is not null) result = result with { CleanupWarning = warning };
+            CleanupOutcome cleanup;
+            try { cleanup = await sandbox.ReleaseAsync(spec, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception error) { cleanup = new("Retained", [workRoot], [error.Message]); }
+            // Retain the files if configuration/process cleanup is uncertain; do not delete active box state.
+            cleanup = cleanup.Status == "Removed" ? OperationCleanup.Merge(cleanup, OperationCleanup.DeleteOwnedTree(workRoot))
+                : OperationCleanup.Merge(cleanup, new CleanupOutcome("Retained", [workRoot], []));
+            if (primaryFailure is not null) OperationCleanup.Attach(primaryFailure, cleanup);
+            if (result is not null) result = result with { Cleanup = cleanup, CleanupWarning = cleanup.Warnings.Count == 0 ? null : string.Join("\n", cleanup.Warnings) };
         }
         return result!;
     }
+
+    private static string ResolveOwnedLaunch(string installDirectory, string relative)
+    {
+        var root = Path.GetFullPath(installDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var resolved = Path.GetFullPath(Path.Combine(installDirectory, relative.Replace('/', Path.DirectorySeparatorChar)));
+        InputRules.SafePath(resolved);
+        if (!resolved.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new UserInputException("Choose an audit launch file inside the owned installation folder.");
+        return resolved;
+    }
+
+    private static IEnumerable<AuditFinding> CoverageFindings(IEnumerable<CoverageIssue> issues) =>
+        issues.Select(issue => new AuditFinding(AuditFindingKind.StaticAuditLimited, issue.Path,
+            issue.Area + " observation incomplete: " + issue.Reason, "runtime observation coverage", AuditConfidence.High, HardWarning: true));
 
     private static PalPathContext HostContext() => new(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -240,21 +280,4 @@ public static class RuntimeAuditor
         };
     }
 
-    private static string? TryDeleteTree(string root)
-    {
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            try
-            {
-                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-                return null;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                if (attempt == 2) return "The runtime-audit scratch folder could not be fully removed; left-over files remain at: " + root;
-                Thread.Sleep(200);
-            }
-        }
-        return null;
-    }
 }

@@ -50,6 +50,7 @@ public static class PafLayout
     /// source-supplied copies in a payload.
     /// </summary>
     public const string InstallerCustomPath = "Other/Source/PortableApps.comInstallerCustom.nsh";
+    public const string PluginInstallerCustomPath = "Other/Source/PortableApps.comInstallerPluginCustom.nsh";
 
     /// <summary>Converts an OS path relative to the project root to the forward-slash form used in diagnostics.</summary>
     public static string ToDisplayPath(string relativeOsPath) => relativeOsPath.Replace('\\', '/');

@@ -67,12 +67,13 @@ internal static partial class PalChecks
         check("pal defines ordered XML before compileforce", PortableLauncherGenerator.ConditionalDefines(
             Pal("[Activate]\nXML=true\n[Launch]\nRunAsAdmin=compileforce\n")).SequenceEqual(["XML_ENABLED", "RUNASADMIN_COMPILEFORCE"]));
 
-        // Exact compiler argument array: /O log first, defines in matrix order, script last.
+        // Exact compiler argument array: /NOCONFIG first, then /O log, ordered defines and script last.
         var backend = "C:\\pal";
         var args = PalLaunchArguments.Build(backend, "C:\\stage\\portable", "C:\\stage\\pal.log",
             "My App Portable", "MyAppPortable", "2.2.9", ["XML_ENABLED"]);
         check("pal compiler arguments exact", args.SequenceEqual(new[]
         {
+            "/NOCONFIG",
             "/OC:\\stage\\pal.log",
             "/DPACKAGE=C:\\stage\\portable",
             "/DNamePortable=My App Portable",
@@ -83,6 +84,6 @@ internal static partial class PalChecks
         }));
         var plain = PalLaunchArguments.Build(backend, "pkg", "log", "Name Portable", "AppPortable", "2.2.9", []);
         check("pal compiler arguments without conditional defines",
-            plain.Length == 6 && plain[^1].EndsWith("PortableApps.comLauncher.nsi", StringComparison.Ordinal));
+            plain.Length == 7 && plain[0] == "/NOCONFIG" && plain[^1].EndsWith("PortableApps.comLauncher.nsi", StringComparison.Ordinal));
     }
 }

@@ -161,13 +161,13 @@ internal static class InstallerChecks
         check("installer remove under Data blocked", HasError(Validate("[FilesToRemove]\nRemoveFile1=Data\\settings\\x.txt\n"), "RemoveTargetsData"));
         check("installer remove outside Data allowed", !HasCode(Validate("[DirectoriesToRemove]\nRemoveDirectory1=App\\old\n"), "RemoveTargetsData"));
 
-        // Guard-owned settings cannot be set by a profile.
-        check("installer guard CloseEXE override blocked",
-            HasError(Validate("[CheckRunning]\nCloseEXE=MyApp.exe\n"), "GuardSettingOverride"));
-        check("installer guard source override blocked",
-            HasError(Validate("[Source]\nIncludeInstallerSource=true\n"), "GuardSettingOverride"));
-        check("installer guard main-directory override blocked",
-            HasError(Validate("[MainDirectories]\nRemoveAppDirectory=true\n"), "GuardSettingOverride"));
+        // Guard-owned settings are visibly overridden; merger checks below enforce the actual mandatory values.
+        check("installer guard CloseEXE override disclosed",
+            Validate("[CheckRunning]\nCloseEXE=MyApp.exe\n").Any(d => d.Code == "GuardSettingOverride" && d.Severity == ProfileSeverity.Warning));
+        check("installer guard source override disclosed",
+            Validate("[Source]\nIncludeInstallerSource=true\n").Any(d => d.Code == "GuardSettingOverride" && d.Severity == ProfileSeverity.Warning));
+        check("installer guard main-directory override disclosed",
+            Validate("[MainDirectories]\nRemoveAppDirectory=true\n").Any(d => d.Code == "GuardSettingOverride" && d.Severity == ProfileSeverity.Warning));
 
         // RemoveDataDirectory is not part of the current format.
         check("installer RemoveDataDirectory rejected",
@@ -201,9 +201,9 @@ internal static class InstallerChecks
             klingon.Any(d => d.Code == "UnknownInstallerLanguage" && d.Severity == ProfileSeverity.Warning)
             && !klingon.Any(d => d.Severity == ProfileSeverity.Error));
 
-        // Downloads: blocked by guard order, yet URL/hash correctness is still checked now.
-        var goodDownload = Validate($"[DownloadFiles]\nDownloadURL=https://example.org/app.zip\nDownloadSHA256={Sha}\n");
-        check("installer downloads blocked by guard order", HasError(goodDownload, "GuardOrderBlocked"));
+        // Runtime downloads use the early gate and still require complete integrity metadata.
+        var goodDownload = Validate($"[DownloadFiles]\nDownloadURL=https://example.org/app.zip\nDownloadSHA256={Sha}\nDownloadName=Fixture\nDownloadFilename=app.zip\nAdditionalInstallSize=1\n");
+        check("installer complete downloads expose guarded consumer", HasCode(goodDownload, "GuardedRuntimeDownload") && !goodDownload.Any(d => d.Severity == ProfileSeverity.Error));
         check("installer valid download passes URL and hash checks",
             !HasCode(goodDownload, "DownloadUrlNotHttps") && !HasCode(goodDownload, "DownloadHashInvalid"));
         check("installer http download blocked",
@@ -213,17 +213,16 @@ internal static class InstallerChecks
         check("installer download without hash blocked",
             HasError(Validate("[DownloadFiles]\nDownloadURL=https://example.org/app.zip\n"), "DownloadHashInvalid"));
 
-        // Copy-local and legacy families are blocked while enabled; inert forms are not.
-        check("installer copy-local blocked by guard order",
-            HasError(Validate("[CopyLocalFiles]\nCopyLocalFiles=true\n"), "GuardOrderBlocked"));
+        // Copy-local and legacy consumers are guarded before their actual mutations.
+        check("installer copy-local exposes guarded consumer",
+            HasCode(Validate("[CopyLocalFiles]\nCopyLocalFiles=true\n"), "GuardedLocalCopy"));
         check("installer copy-local disabled is not blocked",
             !HasCode(Validate("[CopyLocalFiles]\nCopyLocalFiles=false\n"), "GuardOrderBlocked"));
-        check("installer legacy versions blocked by guard order",
-            HasError(Validate("[LegacyVersions]\nLegacy32AppIDSuffix=32\n"), "GuardOrderBlocked"));
+        check("installer legacy versions expose guarded consumer",
+            HasCode(Validate("[LegacyVersions]\nLegacy32AppIDSuffix=32\n"), "GuardedLegacyMigration"));
 
-        // Plugin mode is blocked as its own package mode.
-        check("installer plugin mode blocked by guard order",
-            HasError(Validate("", "[Details]\nPluginType=CommonFiles\n"), "GuardOrderBlocked"));
+        check("installer plugin mode exposes guarded consumer",
+            HasCode(Validate("", "[Details]\nPluginType=CommonFiles\n"), "GuardedPluginMode"));
 
         // Metadata identity: the wizard-derived AppID is canonical.
         check("installer metadata AppID conflict blocked",

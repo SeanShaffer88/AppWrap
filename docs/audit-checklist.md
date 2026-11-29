@@ -2,7 +2,7 @@
 
 Status: implementation pending; no release or runtime qualification claimed.
 
-Scope: supplied AppWrap workflow blueprint; independent review of final source, real build/test evidence, and distributable inventory. Review uses `C:/Users/Sean Shaffer/.agents/skills/code-review-and-quality/SKILL.md` (five axes and verify-the-verification) and `C:/Users/Sean Shaffer/.agents/skills/security-and-hardening/SKILL.md` (trust boundaries, input encoding, destructive paths, supply chain).
+Scope: supplied AppWrap workflow blueprint; independent review of final source, real build/test evidence, and distributable inventory. Review uses `%USERPROFILE%/.agents/skills/code-review-and-quality/SKILL.md` (five axes and verify-the-verification) and `%USERPROFILE%/.agents/skills/security-and-hardening/SKILL.md` (trust boundaries, input encoding, destructive paths, supply chain).
 
 ## Trust boundaries and assets
 

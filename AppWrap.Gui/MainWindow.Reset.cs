@@ -15,8 +15,10 @@ public partial class MainWindow
     // Theme and filename style are deliberately kept: they are app
     // preferences persisted in window.json and restored at launch, not
     // per-package state.
-    private void ResetWizard()
+    private async void ResetWizard()
     {
+        if (!await ResolveUnsavedProjectAsync()) return;
+        projectSession = null; idePage = "Guided"; InvalidateReviewedPlan();
         step = 0;
         executables = [];
         source = ""; name = ""; version = "1.0"; executable = ""; output = "";
@@ -44,7 +46,7 @@ public partial class MainWindow
         templateName = ""; templateFolder = "";
         templateSpec = PafLayout.DefaultPafSpecVersion;
         templateAdvanced = false;
-        templateNote = null; templateDiagnostics = null; pendingTemplate = null;
+        templateNote = null; templateDiagnostics = null;
 
         auditPanelOpen = false; auditBusy = false;
         auditFile = ""; auditReport = null; auditNote = null;
@@ -59,10 +61,8 @@ public partial class MainWindow
         outputLocationDisplay = null;
         filenamePreviews.Clear();
 
-        StandardMode.IsChecked = true;
-        PortableMode.IsChecked = false;
-        BothMode.IsChecked = false;
-        PafMode.IsChecked = false;
+        transientAuthoring.RawFields.Clear(); transientAuthoring.Targets = [AppWrap.Core.OutputMode.Standard]; transientAuthoring.OutputPaths.Clear();
+        showingHome = true; pendingWorkflowIntent = null; workflowConflict = null;
         Render();
     }
 }

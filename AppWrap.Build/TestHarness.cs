@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using AppWrap.Core;
 using AppWrap.Core.Pipeline;
 using AppWrap.Core.PortableProfiles;
@@ -15,7 +13,7 @@ public sealed record TestProcessStart(string Executable, string WorkingDirectory
 /// was killed after the timeout (or never produced one); <see cref="TimedOut"/>
 /// distinguishes that from a crash, which keeps its real exit code.
 /// </summary>
-public sealed record TestProcessOutcome(int? ExitCode, bool TimedOut, TimeSpan Duration);
+public sealed record TestProcessOutcome(int? ExitCode, bool TimedOut, TimeSpan Duration, bool LifetimeComplete = true, IReadOnlyList<CoverageIssue>? CoverageIssues = null);
 
 /// <summary>
 /// The launch seam of the test harness. The production implementation is
@@ -30,59 +28,15 @@ public interface ITestProcessRunner
 
 /// <summary>
 /// Launches the packaged app directly (never through a shell), with the
-/// harness's redirected environment. On timeout or cancellation it first asks
-/// the app's window to close, waits briefly, then terminates the whole process
-/// tree — a test run never leaves the tested app running behind it.
+/// harness's redirected environment. A suspended launch joins an owned Windows job
+/// before execution. Final observation waits for all job descendants; timeout and
+/// cancellation terminate only that owned job.
 /// </summary>
 public sealed class ProcessTestRunner : ITestProcessRunner
 {
-    public async Task<TestProcessOutcome> RunAsync(TestProcessStart start, TimeSpan timeout, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var watch = Stopwatch.StartNew();
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo(start.Executable)
-            {
-                WorkingDirectory = start.WorkingDirectory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            },
-        };
-        foreach (var pair in start.Environment) process.StartInfo.Environment[pair.Key] = pair.Value;
-        if (!process.Start()) throw new IOException("The test app could not start.");
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(timeout);
-        try
-        {
-            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            watch.Stop();
-            return new(process.ExitCode, false, watch.Elapsed);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.CloseMainWindow(); }
-            catch (Exception error) when (error is InvalidOperationException or Win32Exception) { }
-            if (!await ExitedWithin(process, TimeSpan.FromSeconds(2)).ConfigureAwait(false))
-            {
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-                catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException) { }
-                await ExitedWithin(process, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            }
-            watch.Stop();
-            if (token.IsCancellationRequested) throw new OperationCanceledException(token);
-            int? exitCode = null;
-            try { if (process.HasExited) exitCode = process.ExitCode; }
-            catch (InvalidOperationException) { }
-            return new(exitCode, true, watch.Elapsed);
-        }
-    }
+    public Task<TestProcessOutcome> RunAsync(TestProcessStart start, TimeSpan timeout, CancellationToken token) =>
+        OwnedProcessLifetime.RunAsync(start, [], timeout, token);
 
-    private static async Task<bool> ExitedWithin(Process process, TimeSpan limit)
-    {
-        try { await process.WaitForExitAsync().WaitAsync(limit).ConfigureAwait(false); return true; }
-        catch (Exception error) when (error is TimeoutException or InvalidOperationException) { return false; }
-    }
 }
 
 /// <summary>
@@ -111,8 +65,8 @@ public sealed record TestRunResult(TestReport Report, string ReportPath, string?
 /// process, snapshots the package copy, the profile and the temp folder,
 /// launches the app's root launcher, snapshots again, and classifies the diff
 /// into a <see cref="TestReport"/> (see WriteClassifier for the rules). The
-/// throwaway tree is deleted in all exit paths — success, failure, timeout,
-/// crash and cancellation; a cleanup failure is reported, never hidden.
+/// owned throwaway tree is cleaned on all exit paths. Uncertain active box state
+/// is retained with recovery paths; cancellation and failures carry cleanup evidence.
 /// </summary>
 public static class TestHarness
 {
@@ -164,6 +118,8 @@ public static class TestHarness
 
         var workRoot = Path.Combine(Path.GetTempPath(), "appwrap-test-" + Guid.NewGuid().ToString("N"));
         TestRunResult? result = null;
+        Exception? primaryFailure = null;
+        SandboxieBoxSpec? ownedBox = null;
         try
         {
             var packageDir = Path.Combine(workRoot, "package");
@@ -216,19 +172,21 @@ public static class TestHarness
                 // The box root lives inside the throwaway tree: harvest and
                 // cleanup are the harness's own, and the watched roots stay
                 // outside the box, so anything observed there escaped.
-                var boxSpec = SandboxieBoxSpec.LeakTest(Path.Combine(workRoot, "box"));
+                var boxSpec = ownedBox = SandboxieBoxSpec.LeakTest(Path.Combine(workRoot, "box"));
                 Directory.CreateDirectory(boxSpec.FileRootPath);
                 var boxed = await sandbox.RunAsync(boxSpec, executable, [], request.Timeout ?? DefaultTimeout, token).ConfigureAwait(false);
-                outcome = new TestProcessOutcome(boxed.ExitCode, boxed.TimedOut, boxed.Duration);
+                outcome = new TestProcessOutcome(boxed.ExitCode, boxed.TimedOut, boxed.Duration, boxed.LifetimeComplete, boxed.CoverageIssues);
             }
             var writes = new List<DetectedWrite>();
             for (var i = 0; i < roots.Length; i++)
                 foreach (var (path, change) in before[i].Diff(TreeSnapshot.Capture(roots[i].Directory, token)))
                     writes.Add(WriteClassifier.Describe(roots[i].Kind, path, change));
             var violations = writes.Where(w => w.Violation).ToList();
-            var registryChanges = registryBefore is null
-                ? null
-                : registryBefore.Diff(registryProvider!.Capture(registryRoots ?? DefaultRegistryRoots, token));
+            var registryAfter = registryBefore is null ? null : registryProvider!.Capture(registryRoots ?? DefaultRegistryRoots, token);
+            var registryChanges = registryBefore?.Diff(registryAfter!);
+            var coverage = (registryBefore?.CoverageIssues ?? []).Concat(registryAfter?.CoverageIssues ?? [])
+                .Concat(outcome.CoverageIssues ?? []).ToList();
+            coverage.Add(new("Filesystem", "Host", "Only package, redirected profile and temp roots were observed; writes elsewhere on the host and effective global sandbox templates were not observed. Isolated execution does not prove confinement."));
             var report = new TestReport(
                 TestReport.CurrentSchemaVersion,
                 request.AppName,
@@ -246,17 +204,55 @@ public static class TestHarness
                 registryChanges is not null,
                 registryChanges,
                 registryChanges?.Where(c => c.Violation).ToList(),
-                sandbox is null ? "host" : "sandboxie");
+                sandbox is null ? "host" : "sandboxie",
+                sandbox is null ? ObservationBoundary.HostObservation : ObservationBoundary.Isolated,
+                coverage, outcome.LifetimeComplete);
+            if ((!outcome.LifetimeComplete || coverage.Count != 0) && report.Verdict == TestVerdict.Pass)
+                report = report with { Verdict = TestVerdict.Incomplete };
             WriteReport(request.ReportPath, report);
             result = new TestRunResult(report, Path.GetFullPath(request.ReportPath), null);
         }
+        catch (Exception error) { primaryFailure = error; throw; }
         finally
         {
-            var cleanupWarning = TryDeleteTree(workRoot);
-            if (result is not null && cleanupWarning is not null) result = result with { CleanupWarning = cleanupWarning };
+            var cleanup = primaryFailure is null ? new CleanupOutcome("Removed", [], [])
+                : OperationCleanup.GetOutcome(primaryFailure) ?? new CleanupOutcome("Removed", [], []);
+            if (ownedBox is not null)
+            {
+                try { cleanup = OperationCleanup.Merge(cleanup, await sandbox!.ReleaseAsync(ownedBox, CancellationToken.None).ConfigureAwait(false)); }
+                catch (Exception error) { cleanup = new("Retained", [ownedBox.FileRootPath], [error.Message]); }
+            }
+            cleanup = cleanup.Status == "Removed" ? OperationCleanup.Merge(cleanup, OperationCleanup.DeleteOwnedTree(workRoot))
+                : OperationCleanup.Merge(cleanup, new CleanupOutcome("Retained", [workRoot], []));
+            if (primaryFailure is not null)
+            {
+                OperationCleanup.Attach(primaryFailure, cleanup);
+                // The selected report path is also the durable partial-operation record.
+                var partial = new TestReport(TestReport.CurrentSchemaVersion, request.AppName, request.Mode,
+                    request.LauncherFileName ?? "Launch was not completed", DateTimeOffset.UtcNow, 0, null, false,
+                    [], [], TestVerdict.Incomplete, ObservationBackend: sandbox is null ? "host" : "sandboxie",
+                    Boundary: sandbox is null ? ObservationBoundary.HostObservation : ObservationBoundary.Isolated,
+                    CoverageIssues: [new("Operation", "Run", primaryFailure is OperationCanceledException ? "Cancelled before complete observation." : "Failed before complete observation: " + primaryFailure.GetType().Name)],
+                    LifetimeComplete: false, Cleanup: cleanup);
+                try { WriteReport(request.ReportPath, partial); }
+                catch (Exception persistenceError) { OperationCleanup.Attach(primaryFailure, new("Incomplete", [], ["Partial report could not be written: " + persistenceError.Message])); }
+            }
+            if (result is not null)
+            {
+                result = result with { Report = ApplyCleanup(result.Report, cleanup), CleanupWarning = cleanup.Warnings.Count == 0 ? null : string.Join("\n", cleanup.Warnings) };
+                try { WriteReport(request.ReportPath, result.Report); }
+                catch (Exception error) { OperationCleanup.Attach(error, cleanup); throw; }
+            }
         }
         return result!;
     }
+
+    internal static TestReport ApplyCleanup(TestReport report, CleanupOutcome cleanup) => report with
+    {
+        Cleanup = cleanup,
+        Verdict = report.Verdict == TestVerdict.Pass && cleanup.Status is not ("Removed" or "KeptByRequest")
+            ? TestVerdict.Incomplete : report.Verdict,
+    };
 
     private static string ResolveLauncher(TestRunRequest request, string packageDir)
     {
@@ -298,21 +294,4 @@ public static class TestHarness
         File.Move(temporary, full, overwrite: true);
     }
 
-    private static string? TryDeleteTree(string root)
-    {
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            try
-            {
-                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-                return null;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                if (attempt == 2) return "The test sandbox could not be fully removed; left-over test files remain at: " + root;
-                Thread.Sleep(200);
-            }
-        }
-        return null;
-    }
 }
