@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$ExtractedPath)
+﻿param([Parameter(Mandatory)][string]$ExtractedPath)
 $ErrorActionPreference='Stop'
 $target=Join-Path $PSScriptRoot '../third_party/portableapps'
 if(Test-Path $target){throw 'Backend destination already exists; preserve it and select a clean checkout.'}
@@ -27,7 +27,10 @@ $init=@'
 	StrCpy $bolPluginInstaller "false"
 	StrCpy $strAppInfoINIFile "$strInstallAppDirectory\App\AppInfo\appinfo.ini"
 	StrCpy $strInstallerINIFile "$strInstallAppDirectory\App\AppInfo\installer.ini"
-	${IfNot} ${FileExists} "$strAppInfoINIFile"
+	${If} ${FileExists} "$strInstallAppDirectory\App\AppInfo\plugininstaller.ini"
+		StrCpy $strAppInfoINIFile "$strInstallAppDirectory\App\AppInfo\plugininstaller.ini"
+		StrCpy $bolPluginInstaller "true"
+	${ElseIfNot} ${FileExists} "$strAppInfoINIFile"
 		SetErrorLevel 2
 		Quit
 	${EndIf}
@@ -40,9 +43,11 @@ $old=@'
 	${EndIf}
 '@
 $new=@'
-	ReadINIStr $R0 $strAppInfoINIFile "Control" "Start"
-	${IfNot} ${FileExists} "$strInstallAppDirectory\$R0"
-		${WriteErrorToLog} "The selected launch file is missing."
+	${If} $bolPluginInstaller != "true"
+		ReadINIStr $R0 $strAppInfoINIFile "Control" "Start"
+		${IfNot} ${FileExists} "$strInstallAppDirectory\$R0"
+			${WriteErrorToLog} "The selected launch file is missing."
+		${EndIf}
 	${EndIf}
 '@
 $modified=$modified.Replace($old.Replace("`n","`r`n"),$new.Replace("`n","`r`n"))
@@ -58,8 +63,12 @@ $end=@'
 '@
 $modified=$modified.Replace('${TBProgress_State} NoProgress', '${TBProgress_State} NoProgress'+"`r`n"+$end)
 if($modified.Contains('${WriteErrorToLog} "No EXE in $strInstallAppDirectory."')){throw 'Root executable patch did not apply.'}
+# Exact NSIS /NOCONFIG switch prevents ambient nsisconf.nsh from entering either compiler route.
+$modified=$modified.Replace('"$EXEDIR\App\nsis\makensis.exe" /O','"$EXEDIR\App\nsis\makensis.exe" /NOCONFIG /O')
+if($modified.Contains('"$EXEDIR\App\nsis\makensis.exe" /O')){throw 'Ambient NSIS configuration suppression patch did not apply.'}
+$modified='; Modified by AppWrap contributors, 2026-11-28: real plugin metadata selection; nested NSIS /NOCONFIG; private build environment and branding recipe compatibility.'+"`r`n"+$modified
 [IO.File]::WriteAllText($source,$modified,[Text.UTF8Encoding]::new($true))
-& (Join-Path $target 'App/nsis/makensis.exe') /V2 $source
+& (Join-Path $target 'App/nsis/makensis.exe') /NOCONFIG /V2 $source
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 $patch=Join-Path $PSScriptRoot '../docs/portable-wizard.patch'
 $diffRoot=Join-Path $env:TEMP ('appwrap-diff-'+[guid]::NewGuid().ToString('N'))

@@ -26,9 +26,9 @@ internal static class Program
         }
         if (selfName.StartsWith("FixtureLeaky", StringComparison.Ordinal))
         {
+            if (!TryGetOwnedFixtureRoaming(out var roaming)) return 4;
             Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "Data"));
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "Data", "settings.ini"), "leaky portable fixture");
-            var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             Directory.CreateDirectory(Path.Combine(roaming, "FixtureApp"));
             File.WriteAllText(Path.Combine(roaming, "FixtureApp", "settings.ini"), "leaked into the profile");
             return 0;
@@ -38,8 +38,45 @@ internal static class Program
         if (args.FirstOrDefault() == "--descendant") { Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, ArgumentList = { "--hold" } }); return 0; }
         if (args.FirstOrDefault() == "--flood") { Console.Write(new string('x', 200000)); Console.Error.Write(new string('y', 200000)); return 0; }
         if (args.FirstOrDefault() == "--fail") return 7;
-        try { Run(args).GetAwaiter().GetResult(); return 0; }
+        try
+        {
+            if (args.FirstOrDefault() == "--verify-icons")
+            {
+                if (args.Length != 3) throw new UserInputException("Usage: AppWrap.Tests --verify-icons <final-executable> <expected.ico>");
+                EmbeddedBrandingChecks.CheckExecutableIcons(args[1], args[2], Check); return 0;
+            }
+            if (args.FirstOrDefault() == "--verify-sidebar")
+            {
+                if (args.Length != 3) throw new UserInputException("Usage: AppWrap.Tests --verify-sidebar <extracted-final-installer> <expected.bmp>");
+                EmbeddedBrandingChecks.CheckExtractedSidebar(args[1], args[2], Check); return 0;
+            }
+            Run(args).GetAwaiter().GetResult(); return 0;
+        }
         catch (Exception ex) { Console.Error.WriteLine(ex); if (ex is BuildFailureException failure) Console.Error.WriteLine(failure.Details); return 1; }
+    }
+    private static bool TryGetOwnedFixtureRoaming(out string roaming)
+    {
+        roaming = "";
+        try
+        {
+            string Required(string name) => Path.GetFullPath(Environment.GetEnvironmentVariable(name) ?? throw new IOException("Missing owned fixture environment: " + name));
+            var profile = Required("USERPROFILE"); var temporary = Required("TEMP"); var local = Required("LOCALAPPDATA"); roaming = Required("APPDATA");
+            var root = Path.GetDirectoryName(profile) ?? throw new IOException("Missing fixture root.");
+            var name = Path.GetFileName(root);
+            bool Same(string left, string right) => Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar).Equals(Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+            if (!name.StartsWith("appwrap-test-", StringComparison.Ordinal) || !Guid.TryParseExact(name[13..], "N", out _)
+                || !Same(profile, Path.Combine(root, "profile")) || !Same(temporary, Path.Combine(root, "temp"))
+                || !Same(Required("TMP"), temporary) || !Same(local, Path.Combine(profile, "AppData", "Local"))
+                || !Same(roaming, Path.Combine(profile, "AppData", "Roaming")) || !Same(AppContext.BaseDirectory, Path.Combine(root, "package")))
+                throw new IOException("Fixture paths must belong to one appwrap-test-GUID sandbox.");
+            foreach (var path in new[] { root, profile, temporary, local, roaming, AppContext.BaseDirectory })
+            { InputRules.SafePath(path); if (!Directory.Exists(path)) throw new IOException("Owned fixture path is missing."); }
+            InputRules.SafePath(Path.Combine(AppContext.BaseDirectory, "Data", "settings.ini"));
+            InputRules.SafePath(Path.Combine(roaming, "FixtureApp", "settings.ini"));
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException or ArgumentException)
+        { Console.Error.WriteLine("Refused leaky fixture write: " + error.Message); return false; }
     }
     private static void Check(string name, bool condition) { if (!condition) throw new Exception("FAIL: " + name); Passed.Add(name); Console.WriteLine("PASS: " + name); }
     private static void Reject(string name, Action action) { try { action(); } catch (UserInputException) { Check(name, true); return; } throw new Exception("FAIL: accepted " + name); }
@@ -57,7 +94,8 @@ internal static class Program
         InputRules.Validate(input);
         NamingChecks.Run(Check, Reject);
         WizardChecks.Run(Check, Reject);
-        await CliChecks.RunAsync(evidence, Check, Reject);
+        WorkflowStartChecks.Run(Check);
+        await CliChecks.RunAsync(evidence, Check, Reject, root);
         ModeDetectorChecks.Run(Check);
         ProjectChecks.Run(evidence, Check, Reject);
         ProjectConfigChecks.Run(evidence, Check, Reject);
@@ -162,6 +200,15 @@ internal static class Program
         ComplianceChecks.Run(input, Check);
         ThemeChecks.Run(root, Check);
         await LongStageChecks.Run(root, evidence, input, Check);
+        await ReliabilityRemediationChecks.RunAsync(evidence, Check);
+        SourcePolicyChecks.Run(evidence, Check);
+        await ProjectPlanningRemediationChecks.RunAsync(evidence, Check);
+        CompilerEvidenceChecks.Run(evidence, Check);
+        await CompilerBoundaryChecks.RunAsync(evidence, Check);
+        await RecipeScratchChecks.RunAsync(evidence, Check);
+        await MultiProjectBatchChecks.RunAsync(root, evidence, Check);
+        await BrandingRemediationChecks.RunAsync(root, evidence, Check);
+        await UpgradeGuardAbiChecks.RunAsync(root, evidence, Check);
         File.WriteAllText(Path.Combine(evidence, "results.json"), JsonSerializer.Serialize(new { passed = Passed.Count, checks = Passed, evidence, installersExecuted = false }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"RESULT: {Passed.Count} checks passed. Evidence: {evidence}");
     }

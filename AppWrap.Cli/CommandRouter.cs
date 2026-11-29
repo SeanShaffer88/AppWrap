@@ -21,6 +21,8 @@ namespace AppWrap.Cli;
 /// </summary>
 public sealed record CliEnvironment(string BaseDirectory, string StateDirectory, string Version, Action<string>? Verbose = null, bool HostedInGui = false)
 {
+    /// <summary>Optional local host observation before an allowed command is routed. Metadata and rejected previews never invoke it.</summary>
+    public Action<string>? OnCommandDispatch { get; init; }
     public static CliEnvironment Default(string version) =>
         new(AppContext.BaseDirectory, Path.Combine(AppContext.BaseDirectory, "Data"), version);
 }
@@ -78,7 +80,7 @@ public sealed class CliResult
 /// returned, never thrown; the existing typed exceptions are mapped onto
 /// the codes (UserInputException → 3, BuildFailureException → 4).
 /// </summary>
-public static class CommandRouter
+public static partial class CommandRouter
 {
     public static async Task<CliResult> ExecuteAsync(CliInvocation invocation, CliEnvironment environment, CancellationToken token)
     {
@@ -131,11 +133,16 @@ public static class CommandRouter
                 return result;
             }
             if (invocation.DryRun && !CliArguments.SupportsDryRun(invocation.CommandKey))
-                throw new CliUsageException("--dry-run is only supported by 'build' and 'project create'.", invocation.CommandKey);
+                throw new CliUsageException("--dry-run is only supported by 'build', 'batch' and 'project create'.", invocation.CommandKey);
+            environment.OnCommandDispatch?.Invoke(invocation.CommandKey);
             return invocation.CommandKey switch
             {
+                "batch" => await BuildBatchAsync(invocation, environment, token).ConfigureAwait(false),
                 "build" => await BuildAsync(invocation, environment, token).ConfigureAwait(false),
+                "recipe build" => await BuildRecipeAsync(invocation, environment, token).ConfigureAwait(false),
+                "recovery inspect" => InspectRecovery(invocation),
                 "project validate" => ProjectValidate(invocation),
+                "project export-sources" => ExportProjectSources(invocation, token),
                 "project info" => ProjectInfo(invocation),
                 "project create" => ProjectCreate(invocation),
                 "config list" => ConfigList(invocation),
@@ -155,184 +162,22 @@ public static class CommandRouter
             result.Lines.AddRange(CliHelp.For(ex.Command ?? invocation.CommandKey));
             return result;
         }
-        catch (UserInputException ex) { result.ExitCode = 3; result.Error = ex.Message; return result; }
+        catch (UserInputException ex) { result.ExitCode = 3; result.Error = ex.Message; result.Data = FailureEvidence(ex); return result; }
         catch (BuildFailureException ex)
         {
             result.ExitCode = 4;
             result.Error = ex.Message;
+            result.Data = FailureEvidence(ex);
             environment.Verbose?.Invoke(ex.Details);
             return result;
         }
-        catch (OperationCanceledException) { result.ExitCode = 4; result.Error = "Cancelled."; return result; }
-        catch (Exception ex) { result.ExitCode = 4; result.Error = ex.Message; return result; }
+        catch (OperationCanceledException ex) { result.ExitCode = 4; result.Error = "Cancelled."; result.Data = FailureEvidence(ex); return result; }
+        catch (Exception ex) { result.ExitCode = 4; result.Error = ex.Message; result.Data = FailureEvidence(ex); return result; }
     }
 
     // ----- build -----------------------------------------------------------
 
-    private static async Task<CliResult> BuildAsync(CliInvocation invocation, CliEnvironment environment, CancellationToken token)
-    {
-        var result = new CliResult { Command = invocation.CommandKey };
-        var options = BuildCommandOptions.FromInvocation(invocation);
-        if (options.Source is null) throw new CliUsageException("build requires --source <folder>.", "build");
-        var source = Path.GetFullPath(options.Source);
-
-        PafProject? project = null;
-        string? projectRoot = null;
-        if (options.Project is not null)
-        {
-            var projectPath = Path.GetFullPath(options.Project);
-            if (File.Exists(projectPath) && !ProjectStore.IsProjectFileName(Path.GetFileName(projectPath)))
-                throw new UserInputException("--project must name appwrap.project.json or the folder containing it.");
-            projectRoot = Directory.Exists(projectPath) ? projectPath : Path.GetDirectoryName(projectPath)
-                ?? throw new CliUsageException("--project must name appwrap.project.json or its folder.", "build");
-            project = ProjectStore.Load(projectRoot)
-                ?? throw new UserInputException("No appwrap.project.json was found at " + projectRoot + ".");
-        }
-        var projectStyle = project is not null && project.UserChoices.TryGetValue("namingStyle", out var saved) ? saved : null;
-        // The project's image properties are stored project-relative (or absolute
-        // for out-of-project files); resolve them against the project root so the
-        // precedence rule — flag > project > none — composes with flag paths.
-        var projectIcon = project?.IconPath is { } iconPath ? ProjectStore.ResolveStoredPath(projectRoot!, iconPath) : null;
-        var projectSidebar = project?.SidebarImagePath is { } sidebarPath ? ProjectStore.ResolveStoredPath(projectRoot!, sidebarPath) : null;
-        var effective = options.WithProjectDefaults(project?.Name, projectStyle, projectIcon, projectSidebar);
-
-        if (effective.Profile is not null && effective.AuditDraft is not null)
-            throw new CliUsageException("Use either --profile or --audit-draft, not both.", "build");
-        PortableProfile? profile = null;
-        if (effective.Profile is not null || effective.AuditDraft is not null)
-        {
-            var (loaded, _) = LoadProfileFile(effective.Profile ?? effective.AuditDraft!);
-            profile = loaded;
-            var diagnostics = PortableProfileValidator.Validate(loaded).Select(FromProfileDiagnostic).ToList();
-            result.Diagnostics.AddRange(diagnostics);
-            if (diagnostics.Any(d => d.Severity == "error"))
-            {
-                result.ExitCode = 3;
-                result.Error = "The portable profile has validation errors; nothing was built.";
-                AddDiagnosticLines(result);
-                return result;
-            }
-        }
-
-        var name = effective.Name ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
-        var version = effective.Version ?? "1.0";
-        var style = effective.Style;
-        var launch = effective.Launch ?? DiscoverLaunch(source);
-        var desktop = DefaultOutputFolder();
-        var outputRoot = effective.Output is not null ? Path.GetFullPath(effective.Output) : desktop;
-
-        AppWrapInput MakeInput(OutputMode mode, string outputPath) => new(
-            source, name, version, launch,
-            effective.StartMenu ?? true, effective.Desktop ?? false,
-            outputPath, mode,
-            mode is OutputMode.PortableApps or OutputMode.PafPackage ? effective.Icon : null,
-            mode == OutputMode.PortableApps ? effective.Sidebar : null,
-            mode == OutputMode.Standard
-                ? StandardInstallerOptions.Normalize(new StandardInstallerOptions(effective.RunAfter ?? true, effective.Startup ?? false, effective.Website is not null, effective.Website))
-                : null,
-            mode is OutputMode.PortableApps or OutputMode.PafPackage ? profile : null);
-
-        var inputs = new List<AppWrapInput>();
-        switch (effective.Mode)
-        {
-            case "installer":
-                inputs.Add(MakeInput(OutputMode.Standard, effective.Output is not null ? outputRoot : Path.Combine(desktop, PackageNaming.GetFileName(name, version, OutputMode.Standard, style))));
-                break;
-            case "portable":
-                inputs.Add(MakeInput(OutputMode.PortableApps, effective.Output is not null ? outputRoot : Path.Combine(desktop, PackageNaming.GetFileName(name, version, OutputMode.PortableApps, style))));
-                break;
-            case "both":
-                inputs.Add(MakeInput(OutputMode.Standard, Path.Combine(outputRoot, PackageNaming.GetFileName(name, version, OutputMode.Standard, style))));
-                inputs.Add(MakeInput(OutputMode.PortableApps, Path.Combine(outputRoot, PackageNaming.GetFileName(name, version, OutputMode.PortableApps, style))));
-                break;
-            case "paf":
-                inputs.Add(MakeInput(OutputMode.PafPackage, Path.Combine(outputRoot, PackageNaming.GetFolderName(name))));
-                break;
-        }
-
-        var outputs = new JsonArray();
-        foreach (var input in inputs)
-            outputs.Add(new JsonObject { ["mode"] = ModeWord(input.Mode), ["path"] = Path.GetFullPath(input.OutputPath) });
-        result.Data = new JsonObject
-        {
-            ["mode"] = effective.Mode, ["name"] = name, ["version"] = version, ["launch"] = launch,
-            ["source"] = source, ["dryRun"] = invocation.DryRun, ["outputs"] = outputs,
-        };
-
-        if (invocation.DryRun)
-        {
-            foreach (var input in inputs) InputRules.Validate(input);
-            result.Lines.Add("Dry run — validated; nothing will be written.");
-            result.Lines.Add($"Source: {source}");
-            result.Lines.Add($"App: {name} {version} · launch: {launch}");
-            foreach (var input in inputs) result.Lines.Add($"{ModeLabel(input.Mode)}: {input.OutputPath}");
-            AddDiagnosticLines(result);
-            return result;
-        }
-
-        foreach (var input in inputs)
-        {
-            if (input.Mode == OutputMode.PafPackage)
-            {
-                if (Directory.Exists(input.OutputPath) && !effective.Overwrite)
-                    throw new UserInputException("The PAF package folder already exists: " + input.OutputPath + ". Pass --overwrite to replace it.");
-            }
-            else if (File.Exists(input.OutputPath) && !effective.Overwrite)
-                throw new UserInputException("The output file already exists: " + input.OutputPath + ". Pass --overwrite to replace it.");
-        }
-
-        var service = new BuildService(environment.BaseDirectory, environment.StateDirectory);
-        var built = new List<(OutputMode Mode, BuildResult Result)>();
-        if (effective.Mode == "both")
-        {
-            IProgress<BatchBuildPhase>? progress = environment.Verbose is null
-                ? null
-                : new SynchronousProgress<BatchBuildPhase>(phase => environment.Verbose("build: " + phase));
-            var batch = await service.BuildBothAsync(inputs[0], inputs[1], token, overwriteExisting: true, progress: progress).ConfigureAwait(false);
-            built.Add((OutputMode.Standard, batch.Standard));
-            built.Add((OutputMode.PortableApps, batch.Portable));
-            if (batch.CleanupWarning is not null) result.Lines.Add("Warning: " + batch.CleanupWarning);
-        }
-        else
-        {
-            var single = await service.BuildAsync(inputs[0], token).ConfigureAwait(false);
-            built.Add((inputs[0].Mode, single));
-            if (single.CleanupWarning is not null) result.Lines.Add("Warning: " + single.CleanupWarning);
-        }
-
-        var builtOutputs = new JsonArray();
-        foreach (var (mode, build) in built)
-        {
-            builtOutputs.Add(new JsonObject
-            {
-                ["mode"] = ModeWord(mode), ["path"] = build.OutputPath, ["sha256"] = build.Sha256, ["bytes"] = build.Bytes,
-            });
-            result.Lines.Add($"Built {ModeLabel(mode)}: {build.OutputPath} ({build.Bytes} bytes, sha256 {build.Sha256})");
-        }
-        result.Data["outputs"] = builtOutputs;
-
-        if (project is not null && projectRoot is not null)
-        {
-            try
-            {
-                project.Name = name;
-                project.UserChoices["namingStyle"] = style.ToString();
-                // The effective image picks are recorded as project properties,
-                // mirroring the wizard; stored project-relative when the file
-                // lives under the project root.
-                project.IconPath = effective.Icon is null ? null : ProjectStore.ToStoredPath(projectRoot, Path.GetFullPath(effective.Icon));
-                project.SidebarImagePath = effective.Sidebar is null ? null : ProjectStore.ToStoredPath(projectRoot, Path.GetFullPath(effective.Sidebar));
-                foreach (var (mode, _) in built) ProjectStore.RecordBuild(projectRoot, project, mode, token);
-                result.Lines.Add("Recorded in project: " + ProjectStore.PathFor(projectRoot));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                result.Lines.Add("Warning: the build was not recorded in the project file (appwrap.project.json): " + ex.Message);
-            }
-        }
-        AddDiagnosticLines(result);
-        return result;
-    }
+    private static Task<CliResult> BuildAsync(CliInvocation invocation, CliEnvironment environment, CancellationToken token) => BuildCanonicalAsync(invocation, environment, token);
 
     private static string DiscoverLaunch(string source)
     {
@@ -368,14 +213,13 @@ public static class CommandRouter
     private static CliResult ProjectValidate(CliInvocation invocation)
     {
         var result = new CliResult { Command = invocation.CommandKey };
-        var root = ResolveProjectRoot(invocation.Positionals[0]);
-        var project = ProjectStore.Load(root);
-        var diagnostics = PafValidator.Validate(root, project).Select(FromPafDiagnostic).ToList();
+        var session = OpenProjectTarget(invocation.Positionals[0]); var root = session.SourceRoot; var project = session.Project;
+        var diagnostics = PafValidator.Validate(root, project, session.CreateSnapshot().Documents.ToDictionary(d => d.RelativePath, d => d.Text, StringComparer.OrdinalIgnoreCase)).Select(FromPafDiagnostic).ToList();
         result.Diagnostics.AddRange(diagnostics);
         result.Data = new JsonObject
         {
             ["root"] = root,
-            ["projectFile"] = project is not null,
+            ["projectFile"] = File.Exists(session.ProjectFilePath),
             ["name"] = project?.Name,
             ["pafSpecVersion"] = project?.PafSpecVersion,
         };
@@ -390,8 +234,8 @@ public static class CommandRouter
     private static CliResult ProjectInfo(CliInvocation invocation)
     {
         var result = new CliResult { Command = invocation.CommandKey };
-        var root = ResolveProjectRoot(invocation.Positionals[0]);
-        var project = ProjectStore.LoadOrInfer(root, out var inferred);
+        var session = OpenProjectTarget(invocation.Positionals[0]); var root = session.SourceRoot; var project = session.Project;
+        var inferred = !File.Exists(session.ProjectFilePath);
         var history = new JsonArray();
         foreach (var record in project.BuildModeHistory)
             history.Add(new JsonObject { ["mode"] = record.Mode, ["completedUtc"] = record.CompletedUtc.ToString("o") });
@@ -414,6 +258,8 @@ public static class CommandRouter
             ["name"] = project.Name,
             ["pafSpecVersion"] = project.PafSpecVersion,
             ["schemaVersion"] = project.SchemaVersion,
+            ["projectFilePath"] = session.ProjectFilePath,
+            ["authoring"] = JsonSerializer.SerializeToNode(project.Authoring),
             ["createdUtc"] = project.CreatedUtc.ToString("o"),
             ["sourceSnapshotHash"] = project.SourceSnapshotHash,
             ["sourceSnapshotTruncated"] = project.SourceSnapshotTruncated,
@@ -423,7 +269,7 @@ public static class CommandRouter
             ["userChoices"] = choices,
         };
         result.Lines.Add("Name: " + project.Name);
-        result.Lines.Add("PAF spec: " + project.PafSpecVersion + " · project schema: " + project.SchemaVersion + (inferred ? " · inferred (no project file yet)" : " · from appwrap.project.json"));
+        result.Lines.Add("PAF spec: " + project.PafSpecVersion + " · project schema: " + project.SchemaVersion + (inferred ? " · inferred (no project file yet)" : " · from " + session.ProjectFilePath));
         result.Lines.Add("Source snapshot: " + (project.SourceSnapshotTruncated ? "truncated (tree beyond snapshot bounds)" : project.SourceSnapshotHash ?? "none"));
         result.Lines.Add("Icon: " + (project.IconPath ?? "(default)"));
         result.Lines.Add("Sidebar image: " + (project.SidebarImagePath ?? "(default)"));
@@ -451,38 +297,39 @@ public static class CommandRouter
                 var plan = ProjectScaffolder.PlanBlank(folder, name);
                 result.Data = new JsonObject
                 {
-                    ["root"] = plan.Root, ["template"] = "blank", ["name"] = plan.Name,
-                    ["appId"] = plan.AppId, ["advancedMode"] = advanced, ["pafSpecVersion"] = plan.SpecVersion,
+                    ["root"] = plan.Root, ["template"] = "blank", ["name"] = plan.Name, ["appId"] = plan.AppId,
+                    ["advancedMode"] = advanced, ["pafSpecVersion"] = plan.SpecVersion,
                     ["projectFile"] = ProjectStore.PathFor(plan.Root), ["dryRun"] = true,
                 };
-                result.Lines.Add($"Would create blank PAF project '{plan.Name}' at {plan.Root} (AppID {plan.AppId}).");
+                result.Lines.Add($"Would create blank PAF project '{plan.Name}' at {plan.Root} (AppID {plan.AppId}); creation plan validated without writing.");
                 return result;
             }
             var scaffold = ProjectScaffolder.CreateBlank(folder, name, advancedMode: advanced);
             result.Diagnostics.AddRange(scaffold.Diagnostics.Select(FromPafDiagnostic));
             result.Data = new JsonObject
             {
-                ["root"] = scaffold.Root, ["template"] = "blank", ["name"] = name,
+                ["root"] = scaffold.Root, ["template"] = "blank", ["name"] = scaffold.Project.Name,
                 ["appId"] = scaffold.AppId, ["advancedMode"] = scaffold.AdvancedMode,
-                ["pafSpecVersion"] = scaffold.Project.PafSpecVersion, ["projectFile"] = ProjectStore.PathFor(scaffold.Root),
-                ["dryRun"] = false,
+                ["pafSpecVersion"] = scaffold.Project.PafSpecVersion, ["projectFile"] = ProjectStore.PathFor(scaffold.Root), ["dryRun"] = false,
             };
-            result.Lines.Add($"Created blank PAF project '{name}' at {scaffold.Root} (AppID {scaffold.AppId}).");
+            result.Lines.Add($"Created blank PAF project '{scaffold.Project.Name}' at {scaffold.Root} (AppID {scaffold.AppId}).");
             AddDiagnosticLines(result);
             if (result.Diagnostics.Any(d => d.Severity == "error")) result.ExitCode = 3;
             return result;
         }
-        var project = ProjectStore.LoadOrInfer(folder, out var inferred, ProjectScaffolder.WrappedBinaryTemplateName);
-        var projectFile = ProjectStore.PathFor(folder);
-        InputRules.SafePath(projectFile);
-        if (!invocation.DryRun) ProjectStore.Save(folder, project);
+        InputRules.SafePath(folder);
+        if (!Directory.Exists(folder)) throw new UserInputException("Choose an application folder that still exists.");
+        var inferred = !File.Exists(ProjectStore.PathFor(folder));
+        var session = ProjectSession.Open(folder);
+        var project = session.Project;
+        if (inferred) project.UserChoices[ProjectScaffolder.TemplateChoiceKey] = ProjectScaffolder.WrappedBinaryTemplateName;
+        if (!invocation.DryRun) session.Save();
         result.Data = new JsonObject
         {
             ["root"] = folder, ["template"] = "wrapped", ["name"] = project.Name, ["inferred"] = inferred,
-            ["pafSpecVersion"] = project.PafSpecVersion, ["projectFile"] = projectFile, ["dryRun"] = invocation.DryRun,
+            ["pafSpecVersion"] = project.PafSpecVersion, ["projectFile"] = session.ProjectFilePath, ["dryRun"] = invocation.DryRun,
         };
-        var status = invocation.DryRun ? "Would record" : "Recorded";
-        result.Lines.Add($"{status} the wrapped-binary project '{project.Name}' at {projectFile}.");
+        result.Lines.Add($"{(invocation.DryRun ? "Would record" : "Recorded")} the wrapped-binary project '{project.Name}' at {session.ProjectFilePath}.");
         return result;
     }
 
@@ -525,7 +372,7 @@ public static class CommandRouter
     private static CliResult ConfigList(CliInvocation invocation)
     {
         var result = new CliResult { Command = invocation.CommandKey };
-        var workspace = ProjectConfigWorkspace.Load(Path.GetFullPath(invocation.Positionals[0]));
+        var workspace = ProjectConfigWorkspace.Open(OpenProjectTarget(invocation.Positionals[0]));
         if (invocation.Positionals.Count == 1)
         {
             var documents = new JsonArray();
@@ -594,7 +441,7 @@ public static class CommandRouter
     private static CliResult ConfigGet(CliInvocation invocation)
     {
         var result = new CliResult { Command = invocation.CommandKey };
-        var workspace = ProjectConfigWorkspace.Load(Path.GetFullPath(invocation.Positionals[0]));
+        var workspace = ProjectConfigWorkspace.Open(OpenProjectTarget(invocation.Positionals[0]));
         if (IsProjectDocument(invocation.Positionals[1]))
         {
             var imageSection = invocation.Positionals[2];
@@ -629,7 +476,7 @@ public static class CommandRouter
     private static CliResult ConfigSet(CliInvocation invocation)
     {
         var result = new CliResult { Command = invocation.CommandKey };
-        var workspace = ProjectConfigWorkspace.Load(Path.GetFullPath(invocation.Positionals[0]));
+        var workspace = ProjectConfigWorkspace.Open(OpenProjectTarget(invocation.Positionals[0]));
         if (IsProjectDocument(invocation.Positionals[1]))
         {
             var imageSection = invocation.Positionals[2];
@@ -818,11 +665,17 @@ public static class CommandRouter
             ["violations"] = violations,
             ["registryObserved"] = report.RegistryObserved,
             ["observationBackend"] = report.ObservationBackend,
+            ["observationBoundary"] = report.Boundary.ToString(),
+            ["lifetimeComplete"] = report.LifetimeComplete,
+            ["coverageIssues"] = JsonSerializer.SerializeToNode(report.CoverageIssues),
+            ["cleanup"] = JsonSerializer.SerializeToNode(report.Cleanup),
             ["registryChanges"] = report.RegistryChangeList.Count,
             ["registryViolations"] = report.RegistryViolationList.Count,
             ["cleanupWarning"] = run.CleanupWarning,
         };
         result.Lines.Add("Verdict: " + report.Verdict);
+        result.Lines.Add("Observation boundary: " + report.Boundary + "; lifetime complete: " + report.LifetimeComplete);
+        foreach (var issue in report.CoverageIssues ?? []) result.Lines.Add("Coverage incomplete: " + issue.Area + ": " + issue.Reason);
         foreach (var write in report.Violations)
             result.Lines.Add($"Violation: {write.Root} {write.Path} ({write.Change}, {write.Category})");
         result.Lines.Add("Report: " + run.ReportPath);
@@ -857,6 +710,7 @@ public static class CommandRouter
         AppWrap.Core.Audit.AuditReport report;
         string? payloadFolder = null;
         string? runtimeBackend = null;
+        RuntimeAuditResult? runtimeOutcome = null;
         if (invocation.Has("runtime"))
         {
             if (extension == ".zip")
@@ -864,22 +718,22 @@ public static class CommandRouter
             var silentArgs = invocation.Value("silent-args")?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             RuntimeAuditResult runtime;
             var sandbox = invocation.Has("sandboxie") ? new SandboxieProvider() : null;
+            if (sandbox is not null && !sandbox.IsAvailable) throw new UserInputException("Sandboxie was explicitly requested but its supported provider is unavailable. No installer was launched. Install/configure it explicitly or select host observation in a separate command.");
             if (sandbox is not null && sandbox.IsAvailable)
             {
                 runtime = await RuntimeAuditor.RunSandboxedAsync(new RuntimeAuditRequest(
                     source, invocation.Value("launch"), silentArgs), sandbox, new WindowsMsiReader(), token).ConfigureAwait(false);
                 runtimeBackend = "sandboxie";
-                result.Lines.Add("Runtime pass backend: Sandboxie (the installer and app ran inside a dedicated box; the host was not touched).");
+                result.Lines.Add("Runtime pass backend: Sandboxie. Results describe this provider's verified observation and coverage; they do not certify the entire host remained unchanged.");
             }
             else
             {
-                if (sandbox is not null)
-                    result.Lines.Add("Sandboxie-Plus is not installed, so the runtime pass ran on the host instead: the installer's registry writes land in the real registry (observing them is the point of the host route).");
                 runtime = await RuntimeAuditor.RunAsync(new RuntimeAuditRequest(
                     source, invocation.Value("launch"), silentArgs), token).ConfigureAwait(false);
                 runtimeBackend = "host";
             }
             report = runtime.Report;
+            runtimeOutcome = runtime;
             result.Lines.Add($"Runtime pass: installer exit {(runtime.InstallerExitCode?.ToString() ?? "unknown")}, app exit {(runtime.AppExitCode?.ToString() ?? "not launched")}{(runtime.AppTimedOut ? " (timed out)" : "")}, {runtime.RegistryChanges.Count} registry change(s).");
             if (runtime.CleanupWarning is not null) result.Lines.Add("Warning: " + runtime.CleanupWarning);
         }
@@ -939,7 +793,12 @@ public static class CommandRouter
             ["payloadFolder"] = payloadFolder ?? report.PayloadFolder, ["mainExecutable"] = report.MainExecutable,
             ["findings"] = findings, ["hardWarnings"] = report.Findings.Count(f => f.HardWarning),
             ["runtimeBackend"] = runtimeBackend,
+            ["runtimeLifetimeComplete"] = runtimeOutcome?.LifetimeComplete,
+            ["runtimeCoverageIssues"] = JsonSerializer.SerializeToNode(runtimeOutcome?.CoverageIssues),
+            ["runtimeCleanup"] = JsonSerializer.SerializeToNode(runtimeOutcome?.Cleanup),
         };
+        if (runtimeOutcome is { } observed && (!observed.LifetimeComplete || observed.CoverageIssues?.Count > 0))
+        { result.ExitCode = 4; result.Error = "The runtime audit produced findings with incomplete lifetime or observation coverage."; }
         result.Lines.Add($"Audited {report.SourceKind} source: {report.Findings.Count} finding(s), {report.Findings.Count(f => f.HardWarning)} hard warning(s).");
 
         if (invocation.Value("report") is { } reportPath)

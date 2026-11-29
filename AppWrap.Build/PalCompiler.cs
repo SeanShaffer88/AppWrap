@@ -33,9 +33,29 @@ public static class PalCompiler
 
     public static async Task<string> CompileAsync(AppWrapInput input, PortableProfile profile, string package, string stage, string baseDirectory, CancellationToken token)
     {
+        if (profile.Engine != EngineLock.Pinned || profile.SchemaVersion != PortableProfile.CurrentSchemaVersion || profile.ExecutionKind != PortableExecutionKind.Pal) throw new UserInputException("PAL compilation requires the declared current profile schema and exact pinned engine lock.");
+        input = input with { Profile = profile };
+        var boundaryErrors = PortableProfileValidator.Validate(profile)
+            .Where(d => d.Severity == ProfileSeverity.Error).Select(d => d.Message)
+            .Concat(AppWrap.Core.BuildPlanning.PortableCompilerInputPolicy.Validate(profile.Metadata?.Serialize() ?? "", profile.Installer.Serialize(), input.PackageKind)
+                .Where(d => d.Severity == AppWrap.Core.BuildPlanning.BuildDiagnosticSeverity.Error).Select(d => d.Message)).ToArray();
+        if (boundaryErrors.Length != 0) throw new UserInputException("PAL compiler inputs are invalid: " + string.Join(" ", boundaryErrors.Take(8)));
+        PortableCompilerInputs.RequireCaptured(input, package);
+        var launcherIni = Path.Combine(package, AppWrap.Core.Projects.PafLayout.LauncherIniPath(PortableLauncherGenerator.AppId(input)));
+        var expectedLauncher = PortableLauncherGenerator.Generate(input, profile with { Launcher = IniDocument.Parse(profile.Launcher.Serialize()) });
+        if (!File.Exists(launcherIni) || PortableCompilerInputs.ReadIni(launcherIni) != expectedLauncher)
+            throw new UserInputException("The PAL compiler's actual launcher configuration differs from the validated profile capture.");
+        var customPath = Path.Combine(package, AppWrap.Core.Projects.PafLayout.LauncherCustomPath); InputRules.SafePath(customPath);
+        if (File.Exists(customPath))
+        {
+            if (new FileInfo(customPath).Length > AppWrap.Core.BuildPlanning.CapturedSourceClosure.MaximumBytes) throw new UserInputException("Captured launcher runtime source exceeds its limit.");
+            var custom = input.AuthoredDocuments?.SingleOrDefault(d => d.RelativePath.Equals(AppWrap.Core.Projects.PafLayout.LauncherCustomPath, StringComparison.OrdinalIgnoreCase)) ?? throw new UserInputException("The PAL compiler consumer has uncaptured launcher source.");
+            if (File.ReadAllText(customPath) != RuntimeSourcePolicy.Resolve(custom, input.RuntimeApprovals ?? [], input.AuthoredDocuments ?? [])) throw new UserInputException("The PAL compiler's launcher source differs from its exact reviewed capture.");
+        }
         var backend = BackendRoot(baseDirectory);
         var compiler = Path.Combine(backend, "App", "NSIS", "makensis.exe");
         var script = Path.Combine(backend, "Other", "Source", "PortableApps.comLauncher.nsi");
+        CompilerPathBudget.RequireActual([script, launcherIni, Path.Combine(package, PortableLauncherGenerator.AppId(input) + ".exe")]);
         if (!File.Exists(compiler) || !File.Exists(script))
             throw new BuildFailureException("A packaging component is missing. Download a complete copy of AppWrap and try again.", "Missing pinned PortableApps.com Launcher backend under: " + backend);
 
@@ -49,7 +69,10 @@ public static class PalCompiler
         var appId = PortableLauncherGenerator.AppId(input);
         var logPath = Path.Combine(stage, "pal-compiler.log");
         var args = BuildArguments(input, profile, package, stage, backend);
-        var result = await ProcessRunner.RunAsync(compiler, args, stage, token).ConfigureAwait(false);
+        CompilerFailureEvidence.Register(stage, script, script);
+        CompilerInvocationEvidence.DeclareFiles(new[] { (script, "EffectivePalSetup"), (Path.Combine(package, AppWrap.Core.Projects.PafLayout.LauncherIniPath(appId)), "EffectiveLauncherConfiguration"), (Path.Combine(package, "App", "AppInfo", "appicon.ico"), "CapturedLauncherIcon") }
+            .Concat(File.Exists(customPath) ? new[] { (customPath, "EffectiveLauncherCustomSource") } : []));
+        var result = await ProcessRunner.RunAsync(compiler, args, stage, token, environment: BuildProcessEnvironment.ForNsis(Path.Combine(backend, "App", "NSIS"), stage)).ConfigureAwait(false);
         var log = await BackendLog.ReadAsync(logPath, token).ConfigureAwait(false);
         var launcher = Path.Combine(package, appId + ".exe");
         if (result.ExitCode != 0 || !File.Exists(launcher) || new FileInfo(launcher).Length <= 10000)

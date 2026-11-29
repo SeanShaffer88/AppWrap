@@ -66,7 +66,7 @@ int wmain(void)
         fwprintf(stderr, L"AppWrap.Cli: installation path is too long.\n");
         return EXIT_NOT_FOUND;
     }
-    wcscat(exePath, L"AppWrap.exe");
+    memcpy(exePath + wcslen(exePath), L"AppWrap.exe", sizeof(L"AppWrap.exe"));
 
     if (GetFileAttributesW(exePath) == INVALID_FILE_ATTRIBUTES)
     {
@@ -85,7 +85,13 @@ int wmain(void)
         fwprintf(stderr, L"AppWrap.Cli: out of memory.\n");
         return EXIT_NOT_FOUND;
     }
-    _snwprintf(commandLine, capacity, L"\"%s\" --cli%s", exePath, tail);
+    int written = swprintf(commandLine, capacity, L"\"%ls\" --cli%ls", exePath, tail);
+    if (written < 0 || (size_t)written >= capacity)
+    {
+        fwprintf(stderr, L"AppWrap.Cli: command line is too long.\n");
+        free(commandLine);
+        return EXIT_NOT_FOUND;
+    }
 
     STARTUPINFOW startup;
     ZeroMemory(&startup, sizeof(startup));

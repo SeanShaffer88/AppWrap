@@ -66,7 +66,7 @@ public static class PortableProfileValidator
                     $"Key '{e.Key}' in [{e.Section}] is deprecated."));
             if (status == CapabilityStatus.Unsupported)
                 result.Add(new ProfileDiagnostic("UnsupportedKey", PathFor(e), ProfileSeverity.Error, status,
-                    $"Key '{e.Key}' in [{e.Section}] is disabled/unsupported in the pinned engine."));
+                    $"Key '{e.Key}' in [{e.Section}] is disabled/unsupported in the pinned engine. Advanced custom launcher source supports explicitly reviewed runtime behavior through real PAL segment hooks; no service installation or elevation is inferred."));
             if (CapabilityCatalog.IsSingleton(e.Section, e.Key) && !seenSingletons.Add(e.Section + "\0" + e.Key))
                 result.Add(new ProfileDiagnostic("DuplicateSingleton", PathFor(e), ProfileSeverity.Error, status,
                     $"Singleton key '{e.Key}' in [{e.Section}] appears more than once."));

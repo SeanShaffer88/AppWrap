@@ -32,7 +32,11 @@ public sealed record DetectedRegistryChange(
 /// </summary>
 public sealed class RegistrySnapshot
 {
-    public RegistrySnapshot(IReadOnlyDictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>> keys) => Keys = keys;
+    public RegistrySnapshot(IReadOnlyDictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>> keys,
+        IReadOnlyList<CoverageIssue>? coverageIssues = null)
+    { Keys = keys; CoverageIssues = coverageIssues ?? []; }
+
+    public IReadOnlyList<CoverageIssue> CoverageIssues { get; }
 
     /// <summary>Values by normalized key path, then by value name ("" is the key's default value).</summary>
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, RegistryValueSnapshot>> Keys { get; }

@@ -8,7 +8,7 @@ internal static class LongStageChecks
     internal static async Task Run(string root, string evidence, AppWrapInput input, Action<string, bool> check)
     {
         var work = Path.GetDirectoryName(Path.GetDirectoryName(evidence))!;
-        var owned = Path.Combine(work, "long-stage-" + Guid.NewGuid().ToString("N")[..8]);
+        var owned = Path.Combine(work, "long-stage-regression-" + Guid.NewGuid().ToString("N")[..8]);
         if (Directory.Exists(owned)) throw new IOException("Long-stage regression requires a new directory.");
         var output = Path.Combine(owned, "pairs"); Directory.CreateDirectory(output);
         var standard = input with { AppName = "AppWrapLifecycle-20261121-9f6a82c1", AppVersion = "1.0.0", OutputPath = Path.Combine(output, "long-name-Setup.exe"), Mode = OutputMode.Standard };

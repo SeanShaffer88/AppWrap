@@ -26,10 +26,7 @@ identically, and failures surface as the same typed errors.
 
 Keep the executables in the distribution folder: the CLI resolves its
 packaging backends from the `third_party` tree beside `AppWrap.exe` and
-stages builds in the `Data` folder beside it. Run from a development tree
-without backends, commands that do not need a backend (validation, config,
-project, dry-run) still work, and builds that need one fail with the
-existing "packaging component is missing" error (exit 4).
+stages builds in the `Data` folder beside it. Read-only project/config/profile commands work without compilers. Build dry-run uses the same complete preflight as actual compilation, so a missing or unfinalized pinned backend is a validation failure (exit 3), with no writes or execution.
 
 ## Global options
 
@@ -38,7 +35,7 @@ Accepted anywhere on the command line, for every command:
 | Option | Meaning |
 | --- | --- |
 | `--json` | Print exactly one JSON object (the envelope below) on stdout. Nothing else is written to stdout. |
-| `--dry-run` | Works with `build` and `project create`: validate and print the plan; write nothing. Other commands reject this option before running. |
+| `--dry-run` | `build`, `batch` and `project create` only: validate and print the plan without writing. Every other executable command rejects this option with usage exit 2 before dispatch. |
 | `--verbose` | Progress lines on stderr. Stdout stays machine-clean, so `--json --verbose` is safe to parse. |
 | `--help` | Help for the command (or the top-level command list). Exit 0. |
 | `--version` | Print `AppWrap <version>`. Exit 0. |
@@ -94,22 +91,22 @@ appwrap build --source <folder> [options]
 
 | Option | Meaning |
 | --- | --- |
-| `--source <folder>` | Application folder to package. Required. |
+| `--source <folder>` | Linked application source. Optional when a complete `--project` already supplies it; required for a `--preset`. |
 | `--mode installer\|portable\|both\|paf` | Output mode. Default `installer` (the wizard default). |
 | `--name <name>` | App name. Default: the `--project` project's name, else the folder name. |
 | `--version <version>` | App version. Default `1.0`. |
 | `--launch <relative exe>` | Launch executable inside the source folder. Default: the folder's sole `.exe`; if there are several, the command fails and lists them. |
 | `--output <path>` | Destination. For `installer`/`portable`: the full package file path. For `both`: a folder; both suggested filenames are written into it. For `paf`: a folder; the package folder (named after the app's AppID) is created inside it. Default: the Desktop folder with the suggested filename/folder. |
 | `--filename-style <style>` | `Name-Version-Setup` (default), `Name_Setup`, or `Name-Setup-Version` (the enum names `NameVersionSetup`, `NameOnly`, `NameSetupVersion` are also accepted). |
-| `--icon <image>` | Launcher icon for portable and PAF packages (ignored for installer, as in the wizard). Default: the `--project` project's `iconPath`, resolved against the project root. |
-| `--sidebar <image>` | Sidebar image for portable packages (never for PAF Package — the official installer has no package-side sidebar; see `docs/PAF-COMPLIANCE.md`). Default: the `--project` project's `sidebarImagePath`. |
+| `--icon <image>` | Shared application/menu/launcher icon selection, captured for every format. `--setup-icon` independently overrides setup executable artwork. |
+| `--sidebar <image>` | Shared sidebar selection. Standard uses its supported artwork property; compiled portable uses private-builder artwork; PAF retains it for the offline AppWrap recipe. |
 | `--start-menu` / `--no-start-menu` | Offer a Start Menu shortcut in the installer. Default on. |
 | `--desktop` / `--no-desktop` | Offer a Desktop shortcut in the installer. Default off. |
 | `--run-after` / `--no-run-after` | Offer to launch the app after install. Default on. |
 | `--startup` | Offer Start with Windows after install. Default off. |
 | `--website <url>` | Developer website offered after install (absolute http/https URL). |
 | `--profile <file>` | Portable profile for portable modes: a `.json` profile as saved by the wizard, or a launcher `.ini` (treated as the profile's launcher document, PAL kind). Imported under the wizard's trust rules — imports never grant trust. A profile with validation errors stops the build with exit 3 before anything is written. |
-| `--project <file-or-folder>` | An existing `appwrap.project.json` (or its folder). Supplies the default name, filename style, icon and sidebar image (explicit flags override all of them) and records each completed build — including the effective image picks — in the project, as the wizard does. |
+| `--project <file-or-folder>` | Complete schema 4 project, including authoring drafts, source linkage, inactive choices and exact output paths; explicit flags override selected choices. Imports grant no source trust. |
 | `--overwrite` | Replace existing output files / PAF package folder. Without it, an existing destination is an error (exit 3) — the CLI's equivalent of the wizard's replace confirmation. |
 
 Human output: one `Built …` line per output with path, size and SHA-256.
@@ -166,19 +163,13 @@ The wizard's New project from template action.
 | `--template blank\|wrapped` | Default `blank`. `blank` scaffolds a minimal valid PAF project (TODO placeholders surface as validator warnings, never errors). `wrapped` records the wrap-a-folder template for an existing app folder: it loads or infers the project, stamps the template origin, and saves `appwrap.project.json`. |
 | `--name <name>` | App name. Default: the folder name. |
 | `--app-id <id>` | Must equal the AppID AppWrap derives from the name (letters/digits + `Portable`); anything else is a usage error naming the derived ID. |
-| `--advanced` | Blank template only: start with Advanced mode on and write the inert custom-code starters, as the wizard does. |
+| `--advanced` | Blank template only: start with Advanced mode on and retain runtime-source starters requiring exact review before building. |
 
-Add `--dry-run --json` to preview the resolved destination and project
-settings without creating folders or saving the project file. For example,
-`appwrap project create C:\Work\MyProject --name "My App" --advanced --dry-run --json`.
-A blank preview checks the destination; it doesn't build or validate a written
-package. For a wrapped project, the command reads or infers project settings
-without saving them.
+Use `--dry-run --json` to preview a validated creation plan without creating folders, writing source drafts or saving a project file. A blank preview checks a new or empty destination, including its nearest existing parent; it does not prove future write access, available capacity or a successful build. A wrapped preview reads the existing canonical project or infers one in memory. Saved identity, template origin, unknown fields and inactive drafts remain unchanged.
 
-Both templates report `root`, `template`, `name`, `projectFile`,
-`pafSpecVersion`, and `dryRun`. Blank projects also report `appId` and
-`advancedMode`; actual creation returns scaffold validation warnings.
-Wrapped projects also report whether the settings were `inferred`.
+Both templates return `root`, `template`, `name`, `projectFile`, `pafSpecVersion` and `dryRun`. Blank projects also return `appId` and `advancedMode`; real creation retains scaffold diagnostics. Wrapped projects also report `inferred`. The project file location follows the current canonical session rather than an assumed side effect of preview. Real creation returns `dryRun=false`.
+
+Example: `appwrap project create C:\Work\MyProject --name "My App" --advanced --dry-run --json`.
 
 ### `config list|get|set` — project configuration
 
@@ -238,7 +229,7 @@ violations.
 | `--timeout <seconds>` | 1–3600. Default 60. On timeout the app is asked to close, then terminated. |
 | `--report <path>` | Default: `Data/TestReports/test-report-<yyyyMMdd-HHmmss>.json` beside the CLI (the GUI's convention). |
 | `--registry` | Also observe the registry (Windows only): the HKCU/HKLM `Software` roots are snapshotted before and after the run; registry violations fail the verdict. The wizard's Test panel always observes the registry. The JSON result gains `registryObserved`, `registryChanges` and `registryViolations`. |
-| `--sandboxie` | Run the app inside a dedicated Sandboxie box instead (pipeline stage 4 leak verification, `docs/PIPELINE.md`): every watched root is outside the box, so a Pass certifies zero writes escaped. Requires Sandboxie-Plus; without it the command exits 4 with a plain explanation — it never silently falls back to the host mode. The result and the report record `observationBackend`. |
+| `--sandboxie` | Explicit provider request for test or audit --runtime. Missing/unverifiable support fails closed; no automatic host fallback or dependency installation. Reports retain boundary, coverage, lifetime and cleanup limitations rather than claiming global host confinement. |
 
 Exit 0 on verdict Pass, 4 on verdict Fail — the report is written either
 way. JSON `result`:
@@ -266,7 +257,7 @@ identified by family with its payload stated as an audit limit.
 | --- | --- |
 | `--runtime` | The explicit second pass (Windows only, `.exe`/`.msi` only): silently install into a scratch folder, launch the installed app once, and merge the observed registry writes into the findings. Never part of a build. |
 | `--engines` | Use the pipeline's prepared extraction engines for the static pass (7-Zip / innoextract / lessMSI under `third_party/engines` beside the CLI; `docs/PIPELINE.md` stage 1): installer payloads are unpacked and inventoried instead of stopping at family identification. Without prepared engines the lines say so and the pass degrades to family identification + the explicit audit limit. |
-| `--sandboxie` | With `--runtime`: profile inside a dedicated Sandboxie box (pipeline stage 2) — the install and launch happen in the box and the box's files + registry hive are harvested, so the host is untouched. Without Sandboxie-Plus the runtime pass falls back to the host route and the result says so. The JSON result gains `runtimeBackend` (`sandboxie` / `host`). |
+| `--sandboxie` | Explicit provider request for test or audit --runtime. Missing/unverifiable support fails closed; no automatic host fallback or dependency installation. Reports retain boundary, coverage, lifetime and cleanup limitations rather than claiming global host confinement. |
 | `--draft <profile.json>` | Synthesize a DRAFT portable profile from the findings and save it in the wizard's profile `.json` shape. The draft is untrusted until reviewed and saved in the profile workspace; if the draft itself has validation errors the command exits 3 (the file is still written). |
 | `--report <path>` | Write the full audit report JSON (`audit-report` shape: source, kind, payload folder, main executable, typed findings with evidence and confidence). |
 | `--launch <file>` | For `--runtime`: the installed app's launch file relative to the install folder. Default: the inventoried main `.exe`. |
@@ -293,7 +284,7 @@ location.
 
 - Discover commands with `AppWrap.Cli.exe --help --json` or inspect one
   with `AppWrap.Cli.exe build --help --json`. The result contains `usage`
-  lines and a `commands` list with each command's name, positional argument
+  lines and a `commands` list with each command's name, `supportsDryRun` capability, positional argument
   counts and option descriptions. This is read-only and uses the same command
   definition as text help.
 
@@ -303,6 +294,63 @@ location.
   say exactly which field); exit 4 means the operation itself failed.
 - `build --dry-run --json` is the safe preflight: it validates everything
   the real build validates and reports the exact destinations.
-- The CLI never executes a packaged app except through the explicit
-  `test` command, and never executes source-folder installers or hooks —
+- The CLI executes packaged apps/vendor installers only through explicit runtime commands; builds do not run them. The
+  `test` and `audit --runtime` routes are separate from building. Authored hooks compile only through the closed captured-source policy —
   the same guarantees as the GUI.
+
+## Complete offline project builds
+
+`build --project <saved.json>` loads the full canonical session, including linked source, Standard/Advanced-independent authoring, expert ISS/Pascal, profile documents, images and inactive drafts. `--preset <saved.json> --source <folder>` uses the same file as an organization preset without importing trust. `--save-project <new.json>` explicitly saves the complete selected project after successful preflight; dry-run never writes it. Custom-named JSON projects live outside the linked application folder; a conventional source-root appwrap.project.json is also supported.
+
+Additional build options:
+
+| Option | Effect |
+| --- | --- |
+| `--source-kind` | RawApplicationFolder or ExistingPafProject; raw sources wrap under App/Payload, existing PAF layout is retained directly |
+| `--launch-kind` | Application, ProfileDefined or DataOnly; no dummy source EXE |
+| `--package-kind` | Application, AppPlugin or CommonFilesPlugin; component metadata uses plugininstaller.ini |
+| `--standard-script` | Exact local ISS draft under the closed compiler-input policy |
+| `--setup-icon` | Independent setup executable icon |
+| `--scratch` | Private per-build local scratch root, optionally on an existing RAM drive; no driver/elevation |
+| `--policy` | Local organization restrictions on formats, roots, size, runtime capabilities and publisher |
+| `--preview` | Add generated source previews to JSON output after successful preflight |
+| `--approve-sources` | Explicit JSON review declarations for this invocation only, as below |
+| `--acknowledge-force-cleanup` | Current-invocation acknowledgement for the exact selected force-cleanup profile |
+
+`--dry-run --json` returns structured diagnostics, snapshotRevision, planHash, exact destinations and reviewRequests with relativePath, UTF-8 sha256, purpose and RuntimeSource scope. It checks local tools/assets and does not execute compilers, applications, installers or downloads. An error prevents building. Existing output replacement needs --overwrite and is bound to the plan's exact current identities; changed destinations require replanning.
+
+For source review, inspect the exact material named in reviewRequests, then pass an explicit JSON array using the same fields. Standard source review hashes the canonical complete profile returned by StandardSetupSourcePolicy.ReviewDocument, including raw ISS, Pascal and structured sections; transitive literal includes each need source-include review. Approvals are not restored from project/profile files. Edit/import revokes them; reverting text does not restore a revoked grant.
+
+```powershell
+appwrap build --project D:\Projects\MyApp.json --dry-run --preview --json
+appwrap build --project D:\Projects\MyApp.json --approve-sources '[{"relativePath":"App/AppInfo/Launcher/Custom.nsh","sha256":"<reviewed-64-hex-digest>","purpose":"launcher","scope":"RuntimeSource"}]' --json
+appwrap project export-sources D:\Projects\MyApp.json --output D:\Exports\MyApp-Authoring
+```
+
+Source export requires a new folder, preserves exact original drafts and their project/profile data, does not copy application binaries and grants no trust. Config commands now bind the canonical project session; Save updates project JSON rather than claiming that every draft was written into the linked source folder.
+
+## Offline PAF recipes and recovery
+
+PAF output retains selected artwork, original authoring documents, modified corresponding source/licenses, exact package/backend inventories and Other/Source/AppWrap/recipe.json. It requires the matching AppWrap patched offline builder; stock official compilation cannot silently omit the early guard.
+
+```powershell
+appwrap recipe build D:\Packages\MyAppPortable\Other\Source\AppWrap\recipe.json --sha256 <independently-reviewed-recipe-digest> --output D:\Packages\MyApp.paf.exe --json
+appwrap recovery inspect D:\Packages\.appwrap-publication-<id>.json --json
+```
+
+Recipe compilation captures the canonical package directly, verifies its exact inventories and owned guard/helper, checks current source reviews, uses a private pinned backend and publishes with reviewed identities. It never wraps an existing PAF under Payload again. Recipe scratch is owned and cleaned, with retained-path evidence on failure. Compiled installers retain source/artwork provenance without advertising their mutated installed tree as a runnable reconstruction recipe.
+
+Publication maps are flushed before output/pending/backup moves. Recovery inspection reads identities and guidance only; it never restores or deletes files. Changed/unknown files are preserved. Process termination/power loss is not an atomic multi-file commit. Cancellation/failure JSON includes attached cleanup and retained project-save paths when available.
+
+Successful builds return local buildRecord paths for redacted receipts: plan/revision IDs, source/tool/asset hashes and output hashes, without source text, usernames or absolute application paths. Runtime test/audit JSON separately reports observation boundary, lifetimeComplete, coverageIssues and cleanup; incomplete coverage is not a clean-machine Pass.
+
+The current remediation is source-implemented pending comprehensive verification after the all-source-complete gate. Prior test/build results describe their original snapshots.
+
+`appwrap batch <manifest.json> --dry-run --json` preflights an ordered multi-project manifest before execution. See [batch builds](batch-builds.md) for the bounded schema, continuation/cancellation behavior and per-item source review map. `--overwrite` reviews only the exact identities pinned in that invocation's plans.
+
+Recipe builds also accept `--scratch <existing-short-local-folder>`. This creates one unique owned child and requires a local non-reparse folder separate from the package, pinned backend and output. Without the flag, the existing Data/RecipeBuilds default is unchanged. The recipe compiler's path forecast still runs before compilation; mandatory reviewed-hash/source validation is unchanged. Cleanup removes only the owned child, and the redacted recipe record includes the selected root path hash, observed creation time and workspace nonce. Public API compatibility is retained through the additive optional `scratchRoot` argument on RecipeBuildService.ExecuteAsync.
+
+
+### Embedded CLI host observation
+
+The additive optional `CliEnvironment.OnCommandDispatch` init property accepts a local `Action<string>` observer. Its default is null and the existing five-parameter constructor remains unchanged. The callback runs once after help/version handling and the unsupported-dry-run gate, immediately before an allowed command is routed. Metadata and rejected previews never invoke it; setting the property performs no initialization or background work. It does not grant source trust or waive validation.

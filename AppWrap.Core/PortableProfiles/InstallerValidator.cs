@@ -4,18 +4,11 @@ namespace AppWrap.Core.PortableProfiles;
 /// P4 validation of a profile's installer (installer.ini) and metadata (appinfo.ini)
 /// documents. Configuration-only: no host access, no downloads, nothing is executed.
 ///
-/// Two structural rules dominate:
-///  * The upgrade guard owns a fixed set of installer settings (the keys written by
-///    <c>UpgradeGuardGenerator.InstallerSettings</c>: [Source] IncludeInstallerSource,
-///    [MainDirectories] RemoveAppDirectory/RemoveOtherDirectory/RemoveDataDirectory
-///    and [CheckRunning] CloseEXE). A profile may not set them at all — the merged
-///    document always keeps the guard's values (see InstallerDocumentMerger).
-///  * The download, copy-local, legacy-version and plugin families can act before
-///    the existing PreInstall guard runs, and the reviewed earlier-safe guard order
-///    (the internal AppWrapPreMutation gate, docs/portable-profiles-contract.md)
-///    does not exist yet. Those families are typed and discoverable, but any
-///    enabling use is blocked with <c>GuardOrderBlocked</c> instead of being
-///    silently enabled or dropped.
+/// Guard-owned values produce visible override diagnostics and remain mandatory.
+/// Actual DownloadFiles/CopyLocalFiles/LegacyVersions/plugin inputs are supported
+/// through the private pinned-template AppWrapPreMutation gate before destination
+/// mutation; HTTPS/hash, data-preservation and conflicting-entry checks still apply.
+/// Executable qualification of the current adapter remains a separate gate.
 /// </summary>
 public static class InstallerValidator
 {
@@ -45,7 +38,6 @@ public static class InstallerValidator
     public static IReadOnlyList<ProfileDiagnostic> ValidateInstaller(PortableProfile profile, string? wizardAppId = null)
     {
         var result = new List<ProfileDiagnostic>();
-        if (profile.ExecutionKind == PortableExecutionKind.PackagingOnly) return result;
 
         var installerDoc = profile.Installer;
         var metadataDoc = profile.Metadata;
@@ -70,6 +62,7 @@ public static class InstallerValidator
         ValidateCopyLocal(result, installerDoc, installer);
         ValidateLegacy(result, installerDoc, installer);
         ValidatePlugin(result, installerDoc, metadataDoc, installer);
+        ValidatePackagePaths(result, installerDoc);
         ValidateMetadata(result, metadataDoc, metadata, wizardAppId);
         return result;
     }
@@ -81,7 +74,7 @@ public static class InstallerValidator
             if (e.Section is null) continue;
             if (GuardOwnedKeys.Any(g => string.Equals(g.Section, e.Section, StringComparison.OrdinalIgnoreCase)
                                       && string.Equals(g.Key, e.Key, StringComparison.OrdinalIgnoreCase)))
-                result.Add(new ProfileDiagnostic("GuardSettingOverride", InstallerPath(e), ProfileSeverity.Error, CapabilityStatus.Expert,
+                result.Add(new ProfileDiagnostic("GuardSettingOverride", InstallerPath(e), ProfileSeverity.Warning, CapabilityStatus.Expert,
                     $"[{e.Section}] {e.Key} is owned by the trusted upgrade guard and cannot be set by a profile; the guard's value always wins."));
         }
     }
@@ -130,6 +123,7 @@ public static class InstallerValidator
         if (!installer.MainDirectories.HasRemoveDataDirectory) return;
         var entry = doc.Entries("MainDirectories")
             .First(e => string.Equals(e.Key, "RemoveDataDirectory", StringComparison.OrdinalIgnoreCase));
+        if (InstallerRules.ParseBool(entry.Value) == false) return; // The owned guard's legacy compatibility setting is inert.
         result.Add(new ProfileDiagnostic("RemovedDataDirectoryNotSupported", InstallerPath(entry), ProfileSeverity.Error, CapabilityStatus.Unsupported,
             "[MainDirectories] RemoveDataDirectory is not part of the current published PortableApps.com Format; it survives only as a source-history leftover and cannot become a user-data wipe switch."));
     }
@@ -183,12 +177,12 @@ public static class InstallerValidator
         var downloads = installer.Downloads;
         if (downloads.EntryCount == 0) return;
 
-        result.Add(new ProfileDiagnostic("GuardOrderBlocked", "Installer/[DownloadFiles]", ProfileSeverity.Error, CapabilityStatus.Expert,
-            "The DownloadFiles family is blocked: downloads can run before the existing upgrade guard, and the reviewed earlier-safe guard order (AppWrapPreMutation) does not exist yet. The settings are kept and shown, but a package using them cannot be built."));
+        result.Add(new ProfileDiagnostic("GuardedRuntimeDownload", "Installer/[DownloadFiles]", ProfileSeverity.Information, CapabilityStatus.Expert,
+            "The generated installer performs these pinned downloads after the AppWrap pre-mutation guard. Building remains offline; use the AppWrap recipe for exported PAF folders."));
 
         foreach (var block in new[] { downloads.Primary, downloads.Secondary })
         {
-            if (block.Url is not null && !block.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            if (block.Url is not null && (!Uri.TryCreate(block.Url, UriKind.Absolute, out var downloadUri) || downloadUri.Scheme != Uri.UriSchemeHttps || downloadUri.Host.Length == 0 || downloadUri.UserInfo.Length != 0))
             {
                 var entry = EntryForDownloadField(doc, block, "URL");
                 result.Add(new ProfileDiagnostic("DownloadUrlNotHttps", entry is null ? "Installer/[DownloadFiles]" : InstallerPath(entry), ProfileSeverity.Error, CapabilityStatus.Expert,
@@ -203,7 +197,13 @@ public static class InstallerValidator
                         $"Download{block.Prefix}SHA256 must be the download's 64-character hexadecimal SHA-256 so the fetched file can be verified before anything runs it."));
                 }
             }
+            if (block.IsEnabled)
+            {
+                if (string.IsNullOrWhiteSpace(block.Name) || string.IsNullOrWhiteSpace(block.Filename)) result.Add(new("DownloadDetailsRequired", "Installer/[DownloadFiles]", ProfileSeverity.Error, CapabilityStatus.Expert, "Enabled downloads require their Name and Filename fields before compilation."));
+                if (block.Filename is { } filename && (filename.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0 || filename is "." or "..")) result.Add(new("DownloadFilenameInvalid", "Installer/[DownloadFiles]", ProfileSeverity.Error, CapabilityStatus.Expert, "Download filename must be a plain filename without directory or wildcard syntax."));
+            }
         }
+        if ((downloads.Primary.IsEnabled || downloads.Secondary.IsEnabled) && (!int.TryParse(downloads.AdditionalInstallSize, out var size) || size < 0)) result.Add(new("DownloadSizeRequired", "Installer/[DownloadFiles]", ProfileSeverity.Error, CapabilityStatus.Expert, "Enabled downloads require a nonnegative AdditionalInstallSize in the backend's documented kilobyte units."));
     }
 
     private static IniEntryNode? EntryForDownloadField(IniDocument doc, DownloadBlock block, string field) =>
@@ -216,23 +216,23 @@ public static class InstallerValidator
     private static void ValidateCopyLocal(List<ProfileDiagnostic> result, IniDocument doc, InstallerDocumentRules installer)
     {
         if (!installer.CopyLocal.IsEnabled) return;
-        result.Add(new ProfileDiagnostic("GuardOrderBlocked", "Installer/[CopyLocalFiles]", ProfileSeverity.Error, CapabilityStatus.Expert,
-            "The CopyLocalFiles family is blocked: copying a local installation can run before the existing upgrade guard, and the reviewed earlier-safe guard order (AppWrapPreMutation) does not exist yet. The settings are kept and shown, but a package using them cannot be built."));
+        result.Add(new ProfileDiagnostic("GuardedLocalCopy", "Installer/[CopyLocalFiles]", ProfileSeverity.Information, CapabilityStatus.Expert,
+            "Local installation copying runs only inside the generated installer after its pre-mutation guard."));
     }
 
     private static void ValidateLegacy(List<ProfileDiagnostic> result, IniDocument doc, InstallerDocumentRules installer)
     {
         if (!installer.Legacy.HasAnyEntry) return;
-        result.Add(new ProfileDiagnostic("GuardOrderBlocked", "Installer/[LegacyVersions]", ProfileSeverity.Error, CapabilityStatus.Expert,
-            "The LegacyVersions family is blocked: legacy migration can rename or remove directories before the existing upgrade guard runs, and the reviewed earlier-safe guard order (AppWrapPreMutation) does not exist yet. The settings are kept and shown, but a package using them cannot be built."));
+        result.Add(new ProfileDiagnostic("GuardedLegacyMigration", "Installer/[LegacyVersions]", ProfileSeverity.Information, CapabilityStatus.Expert,
+            "Pinned legacy migration runs after the pre-mutation guard; prior-version sibling directories are created only when absent."));
     }
 
     private static void ValidatePlugin(List<ProfileDiagnostic> result, IniDocument installerDoc, IniDocument? metadataDoc, InstallerDocumentRules installer)
     {
         var plugin = InstallerRules.ParsePlugin(installerDoc, metadataDoc);
         if (!plugin.IsPluginMode) return;
-        result.Add(new ProfileDiagnostic("GuardOrderBlocked", "Metadata/[Details] PluginType", ProfileSeverity.Error, CapabilityStatus.Expert,
-            "Plugin / common-files package mode is blocked: it is a distinct package mode with its own install and upgrade semantics, not an ordinary app package, and it has no reviewed guard order yet. The declaration is kept and shown, but such a package cannot be built."));
+        result.Add(new ProfileDiagnostic("GuardedPluginMode", "Metadata/[Details] PluginType", ProfileSeverity.Information, CapabilityStatus.Expert,
+            "Plugin/common-files installation uses the pinned destination selected by that backend and the same mandatory pre-mutation guard."));
     }
 
     private static void ValidateMetadata(List<ProfileDiagnostic> result, IniDocument? doc, MetadataDocumentRules metadata, string? wizardAppId)
@@ -264,6 +264,32 @@ public static class InstallerValidator
     }
 
     private static string NormalizePath(string path) => path.Trim().TrimEnd('\\', '/').Replace('/', '\\');
+
+    private static void ValidatePackagePaths(List<ProfileDiagnostic> result, IniDocument document)
+    {
+        foreach (var entry in document.AllEntries)
+        {
+            var section = entry.Section ?? ""; var key = entry.Key;
+            var packagePath = new[] { "DirectoriesToPreserve", "DirectoriesToRemove", "FilesToPreserve", "FilesToRemove" }.Contains(section, StringComparer.OrdinalIgnoreCase)
+                || section.Equals("OptionalComponents", StringComparison.OrdinalIgnoreCase) && (key.StartsWith("OptionalDirectory", StringComparison.OrdinalIgnoreCase) || key.StartsWith("OptionalFile", StringComparison.OrdinalIgnoreCase))
+                || section.Equals("DownloadFiles", StringComparison.OrdinalIgnoreCase) && key.EndsWith("To", StringComparison.OrdinalIgnoreCase)
+                || section.Equals("CopyLocalFiles", StringComparison.OrdinalIgnoreCase) && key.Equals("CopyToDirectory", StringComparison.OrdinalIgnoreCase)
+                || section.Equals("LegacyVersions", StringComparison.OrdinalIgnoreCase) && key.Equals("Legacy32RemoveAppSubDirectory", StringComparison.OrdinalIgnoreCase);
+            if (packagePath)
+            {
+                var value = entry.Value.Replace('/', '\\');
+                if (value == "<ROOT>" && section.Equals("DownloadFiles", StringComparison.OrdinalIgnoreCase)) continue;
+                if (value.Length == 0 || value.StartsWith('\\') || value.Contains(':') || value.Contains('%') || value.Split('\\').Any(p => p is "." or ".."))
+                    result.Add(new("InstallerPathBoundary", InstallerPath(entry), ProfileSeverity.Error, CapabilityStatus.Expert, "This install/upgrade path must stay relative to its declared package root; parent traversal, rooted paths and unresolved variables are refused."));
+                var parts = value.Split('\\'); var fileList = section.Equals("FilesToPreserve", StringComparison.OrdinalIgnoreCase) || section.Equals("FilesToRemove", StringComparison.OrdinalIgnoreCase);
+                if (parts.Take(fileList ? Math.Max(0, parts.Length - 1) : parts.Length).Any(p => p.IndexOfAny(['*', '?']) >= 0))
+                    result.Add(new("InstallerWildcardDirectoryBoundary", InstallerPath(entry), ProfileSeverity.Error, CapabilityStatus.Expert, "Use explicit package directories. Wildcard directory traversal could select user Data or an undeclared destination."));
+            }
+            if (section.Equals("LegacyVersions", StringComparison.OrdinalIgnoreCase) && (key.EndsWith("AppIDSuffix", StringComparison.OrdinalIgnoreCase) || key.EndsWith("CustomLegacyAppID", StringComparison.OrdinalIgnoreCase))
+                && (entry.Value.Length == 0 || entry.Value.Length > 100 || !entry.Value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')))
+                result.Add(new("LegacyIdentityBoundary", InstallerPath(entry), ProfileSeverity.Error, CapabilityStatus.Expert, "Legacy identities/suffixes must be bounded letters, numbers, underscores or hyphens, without path traversal."));
+        }
+    }
 
     private static bool PathsOverlap(string a, string b)
     {

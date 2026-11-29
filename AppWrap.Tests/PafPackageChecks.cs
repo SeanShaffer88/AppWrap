@@ -68,7 +68,7 @@ internal static class PafPackageChecks
         check("paf package carries first-party guard hook and helper", File.Exists(hookPath) && File.Exists(guardInPackage));
         check("paf package guard helper matches staged helper", File.ReadAllBytes(guardInPackage).SequenceEqual(File.ReadAllBytes(Path.Combine(stagePaf, "AppWrap.UpgradeGuard.exe"))));
         var hook = File.ReadAllText(hookPath);
-        check("paf package hook addresses helper package-relatively", hook.Contains(PortableBuild.PafGuardHelperPath, StringComparison.Ordinal) && !hook.Contains(stagePaf, StringComparison.Ordinal));
+        check("paf package hook addresses helper through pinned package-root macro", hook.Contains("${APPWRAP_PACKAGE_ROOT}\\Other\\Source\\AppWrap.UpgradeGuard.exe", StringComparison.Ordinal) && !hook.Contains(stagePaf, StringComparison.Ordinal));
         var installerText = File.ReadAllText(InPackage("App", "AppInfo", "installer.ini"));
         check("paf package keeps guard coupling (NONE only with hook)", installerText.Contains("CloseEXE=NONE", StringComparison.Ordinal) && File.Exists(hookPath));
         var appInfoText = File.ReadAllText(InPackage("App", "AppInfo", "appinfo.ini"));
@@ -79,13 +79,16 @@ internal static class PafPackageChecks
         var diagnostics = PafValidator.Validate(package);
         check("paf package passes PafValidator with zero errors", diagnostics.All(d => d.Severity != PafDiagnosticSeverity.Error));
 
-        // --- Existing portable staging is unchanged ----------------------------
+        // --- Both portable formats use the same captured package-relative guard. ---
         var packageFile = await Stage("stage-file", fixtureInput with { Mode = OutputMode.PortableApps }, paf: false);
         string InFilePackage(params string[] parts) => Path.Combine(new[] { packageFile }.Concat(parts).ToArray());
         check("portable staging appinfo identical to paf staging", File.ReadAllBytes(InFilePackage("App", "AppInfo", "appinfo.ini")).SequenceEqual(File.ReadAllBytes(InPackage("App", "AppInfo", "appinfo.ini"))));
         check("portable staging installer.ini identical to paf staging", File.ReadAllBytes(InFilePackage("App", "AppInfo", "installer.ini")).SequenceEqual(File.ReadAllBytes(InPackage("App", "AppInfo", "installer.ini"))));
-        check("portable staging has no Data placeholder or loose guard helper", !Directory.Exists(InFilePackage("Data")) && !File.Exists(InFilePackage("Other", "Source", "AppWrap.UpgradeGuard.exe")));
-        check("portable staging hook keeps build-machine helper path", File.ReadAllText(InFilePackage("Other", "Source", "PortableApps.comInstallerCustom.nsh")).Contains(Path.Combine(Path.GetDirectoryName(packageFile)!, "AppWrap.UpgradeGuard.exe"), StringComparison.Ordinal));
+        check("portable staging omits empty Data but retains exact owned guard source helper", !Directory.Exists(InFilePackage("Data"))
+            && File.ReadAllBytes(InFilePackage("Other", "Source", "AppWrap.UpgradeGuard.exe")).SequenceEqual(File.ReadAllBytes(guardInPackage)));
+        var compiledHook = File.ReadAllText(InFilePackage("Other", "Source", "PortableApps.comInstallerCustom.nsh"));
+        check("portable staging hook uses package root and no build-machine path", compiledHook.Contains("${APPWRAP_PACKAGE_ROOT}\\Other\\Source\\AppWrap.UpgradeGuard.exe", StringComparison.Ordinal)
+            && !compiledHook.Contains(Path.GetDirectoryName(packageFile)!, StringComparison.Ordinal));
 
         // --- Pal profile staging ------------------------------------------------
         var profile = PortableProfileCodec.FromIniTexts("[Launch]\nProgramExecutable=Payload\\bin\\Demo.exe\n", "", null, null, PortableExecutionKind.Pal);
@@ -94,20 +97,33 @@ internal static class PafPackageChecks
         check("paf package with profile has launcher ini", File.Exists(launcherIni) && File.ReadAllText(launcherIni).Contains("ProgramExecutable=Payload\\bin\\Demo.exe", StringComparison.Ordinal));
         check("paf package with profile passes PafValidator with zero errors", PafValidator.Validate(palPackage).All(d => d.Severity != PafDiagnosticSeverity.Error));
 
-        // --- Payload hook refusal is unchanged ----------------------------------
+        // --- Export-only source is retained; exact review cannot authorize unsafe canonical hooks. ---
         var hooked = Path.Combine(work, "hooked"); Directory.CreateDirectory(Path.Combine(hooked, "Other", "Source"));
         File.Copy(Path.Combine(fixture, "bin", "Demo.exe"), Path.Combine(hooked, "Demo.exe"));
-        File.WriteAllText(Path.Combine(hooked, "Other", "Source", "evil.nsh"), "; source-supplied hook");
+        const string exportOnly = "!error \"export-only fixture must never be compiled\"";
+        File.WriteAllText(Path.Combine(hooked, "Other", "Source", "evil.nsh"), exportOnly);
         var hookedInput = new AppWrapInput(hooked, input.AppName, input.AppVersion, "Demo.exe", true, false, folderOut, OutputMode.PafPackage);
         foreach (var paf in new[] { true, false })
         {
-            var stage = Path.Combine(work, "stage-hook-" + paf); Directory.CreateDirectory(stage);
+            var stage = Path.Combine(work, "stage-export-" + paf); Directory.CreateDirectory(stage);
             var payload = Path.Combine(stage, "payload");
             BuildService.Snapshot(hooked, payload, CancellationToken.None);
+            var exported = await PortableBuild.StagePackageAsync(hookedInput, payload, stage, work, CancellationToken.None, pafPackage: paf, compileLauncher: false);
+            check("noncanonical source is retained as inert payload (pafPackage: " + paf + ")", File.ReadAllText(Path.Combine(exported, "App", "Payload", "Other", "Source", "evil.nsh")) == exportOnly
+                && !File.ReadAllText(Path.Combine(exported, PafLayout.InstallerCustomPath)).Contains("evil.nsh", StringComparison.Ordinal));
+        }
+        const string unsafeHook = "!system \"never-execute-owned-fixture\"";
+        var unsafeDocument = new ProjectDocumentDraft("unsafe-hook", PafLayout.InstallerCustomPath, "nsh", unsafeHook);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(unsafeHook)));
+        var reviewedUnsafe = hookedInput with { AuthoredDocuments = [unsafeDocument], RuntimeApprovals = [new(PafLayout.InstallerCustomPath, hash, "installer")] };
+        foreach (var paf in new[] { true, false })
+        {
+            var stage = Path.Combine(work, "stage-hook-" + paf); Directory.CreateDirectory(stage);
+            var payload = Path.Combine(stage, "payload"); BuildService.Snapshot(hooked, payload, CancellationToken.None);
             var refused = false;
-            try { await PortableBuild.StagePackageAsync(hookedInput, payload, stage, work, CancellationToken.None, pafPackage: paf, compileLauncher: false); }
+            try { await PortableBuild.StagePackageAsync(reviewedUnsafe, payload, stage, work, CancellationToken.None, pafPackage: paf, compileLauncher: false); }
             catch (UserInputException) { refused = true; }
-            check("payload installer hook refused (pafPackage: " + paf + ")", refused);
+            check("canonical compile-time hook refused even with exact review (pafPackage: " + paf + ")", refused);
         }
 
         // --- Folder publication --------------------------------------------------

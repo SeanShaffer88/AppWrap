@@ -55,14 +55,17 @@ public sealed record SourceSnapshot(string? Sha256, bool Truncated, int FileCoun
         foreach (var (relative, full) in files)
         {
             token.ThrowIfCancellationRequested();
-            var info = new FileInfo(full);
-            totalBytes += info.Length;
-            if (totalBytes > maxBytes) return new SourceSnapshot(null, true, 0, 0);
-            string contentHash;
+            long length; string contentHash;
             using (var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read))
-                contentHash = Convert.ToHexString(SHA256.HashData(stream));
+            {
+                length = stream.Length; totalBytes += length;
+                if (totalBytes > maxBytes) return new SourceSnapshot(null, true, 0, 0);
+                using var content = IncrementalHash.CreateHash(HashAlgorithmName.SHA256); var buffer = new byte[81920]; int count;
+                while ((count = stream.Read(buffer)) != 0) { token.ThrowIfCancellationRequested(); content.AppendData(buffer, 0, count); }
+                contentHash = Convert.ToHexString(content.GetHashAndReset());
+            }
             line.Clear();
-            line.Append(relative).Append('\t').Append(info.Length).Append('\t').Append(contentHash).Append('\n');
+            line.Append(relative).Append('\t').Append(length).Append('\t').Append(contentHash).Append('\n');
             hash.AppendData(Encoding.UTF8.GetBytes(line.ToString()));
         }
         return new SourceSnapshot(Convert.ToHexString(hash.GetHashAndReset()), false, files.Count, totalBytes);

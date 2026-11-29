@@ -21,28 +21,35 @@ public static class PortableLauncherGenerator
         var existing = doc.GetValue("Launch", "ProgramExecutable");
         if (existing is null)
         {
-            doc.SetValue("Launch", "ProgramExecutable", @"Payload\" + input.MainExecutable);
+            if (input.LaunchKind == AppWrap.Core.Projects.ProjectLaunchKind.ProfileDefined) throw new UserInputException("A profile-defined target must declare its real [Launch] ProgramExecutable.");
+            doc.SetValue("Launch", "ProgramExecutable", input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.ExistingPafProject ? Path.GetRelativePath("App", input.MainExecutable) : @"Payload\" + input.MainExecutable);
         }
         else
         {
-            ValidateProgramExecutable(existing);
+            ValidateProgramExecutable(existing, input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.ExistingPafProject, input.LaunchKind == AppWrap.Core.Projects.ProjectLaunchKind.ProfileDefined);
         }
         return doc.Serialize();
     }
 
-    private static void ValidateProgramExecutable(string value)
+    private static void ValidateProgramExecutable(string value, bool existingPaf = false, bool profileDefined = false)
     {
         // Same literal-safety rule the other portable generators apply to launch files:
         // the value is data for the PAL compiler, never a shell or preprocessor fragment.
         if (value.Length == 0 || value.Any(char.IsControl) || value.IndexOfAny(['$', '`', '"']) >= 0 || value.Contains("{#", StringComparison.Ordinal))
             throw new UserInputException("Choose a launch file without quote, dollar, or backtick symbols for portable packaging.");
         var normalized = value.Replace('/', '\\');
+        if (profileDefined)
+        {
+            var literalPath = System.Text.RegularExpressions.Regex.Replace(normalized, @"%[A-Za-z][A-Za-z0-9:_-]*%", "RUNTIME", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            if (literalPath.StartsWith('\\') || literalPath.Contains(':') || literalPath.Split('\\').Any(p => p is ".." or ".")) throw new UserInputException("Use a bounded relative or explicit PAL runtime-variable target in ProgramExecutable.");
+            return; // Profile-defined runtime targets are not claimed to exist on the authoring machine.
+        }
         if (normalized.StartsWith('\\') || (normalized.Length >= 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':') || normalized.Contains(':'))
             throw new UserInputException("ProgramExecutable must live under App\\Payload in AppWrap packages: use a path such as Payload\\App.exe, not a rooted or drive path.");
         var segments = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Any(s => s == ".."))
             throw new UserInputException("ProgramExecutable must live under App\\Payload in AppWrap packages: parent-folder steps are not allowed.");
-        if (segments.Length < 2 || !segments[0].Equals("Payload", StringComparison.OrdinalIgnoreCase))
+        if (!existingPaf && (segments.Length < 2 || !segments[0].Equals("Payload", StringComparison.OrdinalIgnoreCase)))
             throw new UserInputException("ProgramExecutable must live under App\\Payload in AppWrap packages: start the path with Payload\\ and name the application file below it.");
         if (!segments[^1].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("ProgramExecutable must name an .exe file under App\\Payload in AppWrap packages.");
@@ -79,6 +86,7 @@ public static class PalLaunchArguments
     {
         var args = new List<string>
         {
+            "/NOCONFIG", // NSIS documented switch: no ambient nsisconf.nsh before our captured script.
             "/O" + logPath,
             "/DPACKAGE=" + package,
             "/DNamePortable=" + namePortable,

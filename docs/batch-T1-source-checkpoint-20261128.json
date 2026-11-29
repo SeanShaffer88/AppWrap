@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "phase": "T1 invalid-item declared-input boundary source freeze",
+  "priorCheckpoint": "docs/batch-source-checkpoint-20261128.json",
+  "review": "docs/audit-remediation-batch.md",
+  "sourceOnly": true,
+  "buildsExecuted": false,
+  "testsExecuted": false,
+  "cliExecuted": false,
+  "guiExecuted": false,
+  "runtimeExecuted": false,
+  "changes": [
+    "Every readable snapshot contributes a bounded normalized DeclaredInputs inventory independently of plan eligibility; declarations do not require files to exist or content to validate.",
+    "Captured plan identities and declared application/sidebar/setup icons, root-relative policy, executable, source documents, profile assets/extensions and canonical standard compiler inputs all protect exact/ancestor/descendant boundaries.",
+    "Unresolvable declarations/profile/include closures produce fatal global BatchInputBoundaryUnresolved; no implicit trust.",
+    "Deferred regression source covers invalid-item missing external image/policy/executable under a PAF folder output plus unresolvable declaration and zero executor calls.",
+    "No existing execution/consent/order/cancellation/cleanup logic or GUI source changed."
+  ],
+  "files": [
+    {
+      "path": "AppWrap.Core/BuildPlanning/MultiProjectBuild.cs",
+      "priorSha256": "EE57155A7B3BF2AEDB582BA4F478813982891C5D46AC2B9B94D5115B55022761",
+      "sha256": "88E5F6A76D19A7DB0C550598196E19A2EC341919FD00B8AB150155E263F0B090",
+      "bytes": 17430
+    },
+    {
+      "path": "AppWrap.Tests/MultiProjectBatchChecks.cs",
+      "priorSha256": "059D3924CD177C68AAC975BDC89078BBC39E90356404E5FB1FDBA2A77B9DFF86",
+      "sha256": "F453E465CFD1BDE09FBB9C94B806A0386373FFA1BF749DD70A3E1DBDA755204D",
+      "bytes": 12613
+    },
+    {
+      "path": "docs/batch-builds.md",
+      "priorSha256": "780823020969E04D4533FC55FB82D7168DFCEEB7CFF7EB8DDB434D2E436B4AC2",
+      "sha256": "058975B3F77A2F0342EB59460C794DDB2ACDE6251D868A7EF25693A99293CD93",
+      "bytes": 5163
+    }
+  ]
+}

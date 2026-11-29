@@ -407,20 +407,15 @@ public sealed class ProfileWorkspaceState
         var label = kind == PortableDocumentKind.Installer ? "Installer" : "Metadata";
         var blocked = BlockedSections(kind, diagnostics);
         var occurrences = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var pluginMode = InstallerRules.ParsePlugin(_profile.Installer, _profile.Metadata).IsPluginMode;
         foreach (var entry in doc.AllEntries)
         {
             if (entry.Section is null) continue;
             var section = entry.Section;
             var occurrence = NextOccurrence(occurrences, entry);
-            var isBlocked = blocked.ContainsKey(section)
-                || (pluginMode
-                    && (string.Equals(entry.Key, "PluginName", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(entry.Key, "PluginType", StringComparison.OrdinalIgnoreCase))
-                    && string.Equals(section, "Details", StringComparison.OrdinalIgnoreCase));
+            var isBlocked = blocked.ContainsKey(section);
             var note = isBlocked
                 ? blocked.TryGetValue(section, out var familyNote) ? familyNote
-                    : diagnostics.FirstOrDefault(d => d.Code == "GuardOrderBlocked")?.Message ?? ""
+                    : "Resolve this family's current validation errors before building."
                 : NoteFor(diagnostics, label, entry, out _);
             var status = kind == PortableDocumentKind.Installer
                 ? string.Equals(section, "Languages", StringComparison.OrdinalIgnoreCase) ? CapabilityStatus.Supported : CapabilityStatus.Expert
@@ -454,7 +449,7 @@ public sealed class ProfileWorkspaceState
         return rows;
     }
 
-    /// <summary>Sections of an installer/metadata document whose enabling entries draw a GuardOrderBlocked error, with that diagnostic's message.</summary>
+    /// <summary>Installer families blocked by their actual current validation errors.</summary>
     private Dictionary<string, string> BlockedSections(PortableDocumentKind kind, IReadOnlyList<ProfileDiagnostic> diagnostics)
     {
         var blocked = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -463,7 +458,7 @@ public sealed class ProfileWorkspaceState
         void Block(string section)
         {
             var diagnostic = diagnostics.FirstOrDefault(d =>
-                d.Code == "GuardOrderBlocked" && d.DocumentPath.Equals($"Installer/[{section}]", StringComparison.OrdinalIgnoreCase));
+                d.Severity == ProfileSeverity.Error && d.DocumentPath.StartsWith($"Installer/[{section}]", StringComparison.OrdinalIgnoreCase));
             if (diagnostic is not null) blocked[section] = diagnostic.Message;
         }
         if (surface.Installer.Downloads.EntryCount > 0) Block("DownloadFiles");

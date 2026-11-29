@@ -12,8 +12,7 @@ public partial class MainWindow
     // Phase 5 "New Project from Template": the blank template scaffolds a
     // minimal valid PAF project (ProjectScaffolder) and loads it into the
     // wizard; the wrapped-binary template is the existing source-selection
-    // flow, reached from here, with the template choice recorded in the
-    // project file when the project is inferred. Scaffolding writes project
+    // flow, reached from here. Scaffolding writes project
     // files only — it never runs a build.
     private bool templateOpen;
     private ProjectTemplateKind templateKind = ProjectTemplateKind.BlankPafApp;
@@ -23,15 +22,21 @@ public partial class MainWindow
     private bool templateAdvanced;
     private string? templateNote;
     private IReadOnlyList<PafDiagnostic>? templateDiagnostics;
-    private string? pendingTemplate;
 
-    private void OpenTemplatePanel()
+    private async void OpenTemplatePanel()
     {
-        templateKind = ProjectTemplateKind.BlankPafApp;
-        templateNote = null;
-        templateDiagnostics = null;
-        templateOpen = true;
-        Render();
+        if (scanning || busy || testBusy || auditBusy) return;
+        try
+        {
+            if (!await ResolveUnsavedProjectAsync()) return;
+            if (closingAfterCancel) { Close(); return; }
+            templateKind = ProjectTemplateKind.BlankPafApp;
+            templateNote = null;
+            templateDiagnostics = null;
+            templateOpen = true;
+            Render();
+        }
+        catch (Exception error) { ShowError(error); }
     }
 
     private void RenderTemplatePanel(StackPanel panel)
@@ -42,21 +47,20 @@ public partial class MainWindow
         Hint.Text = "A template creates the project files only — nothing is built. The blank template makes a minimal PortableApps.com Format skeleton with TODO placeholders to finish; the wrapped-binary template is the usual flow of choosing an existing application folder.";
         NextButton.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Collapsed;
-        Formats.Visibility = Visibility.Collapsed;
 
         panel.Children.Add(Label("Template"));
-        var templates = Identify(new ComboBox { ItemsSource = new[] { "Blank PAF app", "Wrapped binary — wrap an existing folder" }, SelectedIndex = templateKind == ProjectTemplateKind.WrappedBinary ? 1 : 0, FontSize = 13, MinHeight = 36, Margin = new(0, 0, 0, 10) }, "TemplateKind");
+        var templates = Identify(new ComboBox { ItemsSource = new[] { "Blank PAF app", "Wrapped binary — wrap an existing folder" }, SelectedIndex = templateKind == ProjectTemplateKind.WrappedBinary ? 1 : 0, FontSize = 16, MinHeight = 36, Margin = new(0, 0, 0, 10) }, "TemplateKind");
         templates.SelectionChanged += (_, _) => { if (templates.SelectedIndex >= 0) { templateKind = templates.SelectedIndex == 1 ? ProjectTemplateKind.WrappedBinary : ProjectTemplateKind.BlankPafApp; templateNote = null; templateDiagnostics = null; Render(); } };
         panel.Children.Add(templates);
 
         if (templateKind == ProjectTemplateKind.WrappedBinary)
         {
-            var about = new TextBlock { Text = "Choose the folder that contains your app and the files it needs. The wizard continues exactly as when you pick a folder on the first page; the project created for it records that it came from this template.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) };
+            var about = new TextBlock { Text = "Choose the folder that contains your app and the files it needs. The wizard continues exactly as when you pick a folder on the first page.", FontSize = 16, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) };
             about.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             panel.Children.Add(about);
             var bar = new StackPanel { Orientation = Orientation.Horizontal };
             var choose = SmallButton("Choose application folder…", "TemplateChooseFolder");
-            choose.Click += (_, _) => { pendingTemplate = ProjectScaffolder.WrappedBinaryTemplateName; templateOpen = false; BrowseSource(); };
+            choose.Click += (_, _) => { templateOpen = false; BrowseSource(); };
             bar.Children.Add(choose);
             var backFromTemplate = SmallButton("Back", "TemplateBack");
             backFromTemplate.Click += (_, _) => { templateOpen = false; Render(); };
@@ -66,7 +70,7 @@ public partial class MainWindow
         }
 
         panel.Children.Add(Label("App name"));
-        var nameBox = Identify(new TextBox { Text = templateName, MaxLength = 120, FontSize = 13, MinHeight = 36, Margin = new(0, 0, 0, 10) }, "TemplateAppName");
+        var nameBox = Identify(new TextBox { Text = templateName, MaxLength = 120, FontSize = 16, MinHeight = 36, Margin = new(0, 0, 0, 10) }, "TemplateAppName");
         nameBox.TextChanged += (_, _) => templateName = nameBox.Text;
         panel.Children.Add(nameBox);
 
@@ -74,7 +78,7 @@ public partial class MainWindow
         var folderRow = new Grid { Margin = new(0, 0, 0, 10) };
         folderRow.ColumnDefinitions.Add(new());
         folderRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var folderText = Identify(new TextBox { Text = templateFolder, ToolTip = "Type or paste the new project folder, or use Choose folder…", Style = null, BorderThickness = new(0), Background = System.Windows.Media.Brushes.Transparent, FontFamily = MonoFont, IsReadOnly = false, Padding = new(0, 6, 8, 6), FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center }, "TemplateFolder");
+        var folderText = Identify(new TextBox { Text = templateFolder, ToolTip = "Type or paste the new project folder, or use Choose folder…", Style = null, BorderThickness = new(0), Background = System.Windows.Media.Brushes.Transparent, FontFamily = MonoFont, IsReadOnly = false, Padding = new(0, 6, 8, 6), FontSize = 16, VerticalContentAlignment = VerticalAlignment.Center }, "TemplateFolder");
         folderText.SetResourceReference(Control.ForegroundProperty, "Text");
         folderRow.Children.Add(folderText);
         WirePathCommit(folderText, text =>
@@ -83,7 +87,7 @@ public partial class MainWindow
             if (WizardPaths.SamePath(folder, templateFolder)) { Render(); return; }
             templateFolder = folder; templateNote = null; templateDiagnostics = null; Render();
         });
-        var chooseFolder = Identify(new Button { Content = "Choose folder…", Padding = new(12, 6, 12, 6), MinHeight = 40, FontSize = 13 }, "TemplateChooseDestination");
+        var chooseFolder = Identify(new Button { Content = "Choose folder…", Padding = new(12, 6, 12, 6), MinHeight = 40, FontSize = 16 }, "TemplateChooseDestination");
         chooseFolder.Click += (_, _) =>
         {
             var dialog = new OpenFolderDialog { Title = "Choose the new project folder", Multiselect = false };
@@ -95,18 +99,18 @@ public partial class MainWindow
         panel.Children.Add(folderCard);
 
         panel.Children.Add(Label("PAF specification version"));
-        var specBox = Identify(new TextBox { Text = templateSpec, MaxLength = 16, FontSize = 13, MinHeight = 36, Margin = new(0, 0, 0, 4) }, "TemplateSpecVersion");
+        var specBox = Identify(new TextBox { Text = templateSpec, MaxLength = 16, FontSize = 16, MinHeight = 36, Margin = new(0, 0, 0, 4) }, "TemplateSpecVersion");
         specBox.TextChanged += (_, _) => templateSpec = specBox.Text;
         panel.Children.Add(specBox);
-        var specHint = new TextBlock { Text = $"AppWrap's toolchain targets PAF {PafLayout.DefaultPafSpecVersion}; another version is recorded in the project file, and the validator will flag the mismatch.", FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) };
+        var specHint = new TextBlock { Text = $"AppWrap's toolchain targets PAF {PafLayout.DefaultPafSpecVersion}; another version is recorded in the project file, and the validator will flag the mismatch.", FontSize = 16, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 10) };
         specHint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         panel.Children.Add(specHint);
 
-        var advanced = Identify(new CheckBox { Content = "Advanced mode — also scaffold custom code starters", IsChecked = templateAdvanced, FontSize = 12, MinHeight = 24 }, "TemplateAdvancedMode");
+        var advanced = Identify(new CheckBox { Content = "Advanced mode — also scaffold custom code starters", IsChecked = templateAdvanced, FontSize = 16, MinHeight = 24 }, "TemplateAdvancedMode");
         advanced.Checked += (_, _) => templateAdvanced = true;
         advanced.Unchecked += (_, _) => templateAdvanced = false;
         panel.Children.Add(advanced);
-        var advancedHint = new TextBlock { Text = "Advanced mode is saved in the new project file. The starters are comment-only files with headers explaining how each is used; packaging behaviour is unchanged.", FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new(0, 2, 0, 10) };
+        var advancedHint = new TextBlock { Text = "Advanced mode is saved in the new project file. The starters are comment-only files with headers explaining how each is used; packaging behaviour is unchanged.", FontSize = 16, TextWrapping = TextWrapping.Wrap, Margin = new(0, 2, 0, 10) };
         advancedHint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         panel.Children.Add(advancedHint);
 
@@ -121,27 +125,41 @@ public partial class MainWindow
 
         if (templateNote is not null)
         {
-            var note = new TextBlock { Text = templateNote, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 8) };
+            var note = new TextBlock { Text = templateNote, FontSize = 16, TextWrapping = TextWrapping.Wrap, Margin = new(0, 0, 0, 8) };
             note.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             panel.Children.Add(note);
         }
         if (templateDiagnostics is { Count: > 0 } diagnostics)
         {
             var lines = diagnostics.Select(d => $"{d.Severity} · {d.FilePath} · {d.Message}");
-            var box = Identify(new TextBox { Text = string.Join("\n", lines), IsReadOnly = true, FontSize = 12, TextWrapping = TextWrapping.NoWrap, MaxHeight = 120, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto }, "TemplateDiagnostics");
-            panel.Children.Add(box);
+            var all = SmallButton("View All Template Diagnostics…", "TemplateDiagnostics"); all.Click += (_, _) => ShowDocumentDialog("Template Diagnostics", () => string.Join("\n", lines), null); panel.Children.Add(all);
         }
     }
 
-    private void CreateBlankProject()
+    private async void CreateBlankProject()
     {
+        if (scanning || busy || testBusy || auditBusy) return;
         if (string.IsNullOrWhiteSpace(templateName)) { Error.Text = "Enter an app name for the new project."; return; }
         if (string.IsNullOrEmpty(templateFolder)) { Error.Text = "Choose a new, empty folder for the project."; return; }
         try
         {
-            var result = ProjectScaffolder.CreateBlank(templateFolder, templateName, templateSpec, templateAdvanced);
+            // Resolve again at the mutation boundary: the old project may have been
+            // edited after the template panel opened. Cancel creates no new files.
+            if (!await ResolveUnsavedProjectAsync()) return;
+            if (closingAfterCancel) { Close(); return; }
+            var folder = templateFolder; var appName = templateName;
+            var specification = templateSpec; var advanced = templateAdvanced;
+            Scanning(true);
+            var created = await Task.Run(() =>
+            {
+                var scaffold = ProjectScaffolder.CreateBlank(folder, appName, specification, advanced);
+                return (Result: scaffold, Session: ProjectSession.Open(scaffold.Root));
+            });
+            var result = created.Result;
+            projectSession = created.Session;
+            pendingWorkflowIntent = null; workflowConflict = null; showingHome = false;
             source = result.Root;
-            loadedProject = new LoadedProject(result.Project, false);
+            RestoreSessionViews();
             name = result.Project.Name;
             developerWebsite = "";
             executable = "";
@@ -153,5 +171,6 @@ public partial class MainWindow
             Render();
         }
         catch (Exception ex) { Render(); ShowError(ex); }
+        finally { Scanning(false); if (closingAfterCancel) Close(); }
     }
 }

@@ -75,18 +75,19 @@ public sealed class ProjectConfigWorkspace
     public const string AdvancedModeChoiceKey = "advancedMode";
 
     /// <summary>Bound for custom-code files, matching the project file's own size bound.</summary>
-    public const int MaxCustomCodeBytes = ProjectStore.MaxBytes;
+    public const int MaxCustomCodeBytes = 1_000_000;
 
     private readonly Dictionary<ProjectDocumentKind, IniDocument> _documents = new();
     private readonly Dictionary<ProjectDocumentKind, string> _originalTexts = new();
     private readonly Dictionary<ProjectDocumentKind, string> _displayPaths = new();
     private string? _originalIconPath;
     private string? _originalSidebarImagePath;
+    private readonly ProjectSession? _session;
 
     private ProjectConfigWorkspace(string root, PafProject project, bool inferred)
     {
         Root = root;
-        Project = project;
+        _project = project;
         ProjectWasInferred = inferred;
         _originalIconPath = project.IconPath;
         _originalSidebarImagePath = project.SidebarImagePath;
@@ -94,7 +95,14 @@ public sealed class ProjectConfigWorkspace
     }
 
     public string Root { get; }
-    public PafProject Project { get; }
+    private readonly PafProject _project;
+    public PafProject Project => _session?.Project ?? _project;
+    public ProjectSession? Session => _session;
+    private ProjectConfigWorkspace(ProjectSession session) : this(session.SourceRoot, session.Project, !File.Exists(session.ProjectFilePath))
+    {
+        _session = session; Reload();
+    }
+    public static ProjectConfigWorkspace Open(ProjectSession session) => new(session);
 
     /// <summary>True when the project was inferred from a bare folder rather than read from appwrap.project.json.</summary>
     public bool ProjectWasInferred { get; }
@@ -120,9 +128,9 @@ public sealed class ProjectConfigWorkspace
     /// </summary>
     public bool AdvancedMode
     {
-        get => Project.UserChoices.TryGetValue(AdvancedModeChoiceKey, out var value)
+        get => _session != null ? _session.Authoring.Complexity == ComplexityMode.Advanced : Project.UserChoices.TryGetValue(AdvancedModeChoiceKey, out var value)
             && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
-        set => Project.UserChoices[AdvancedModeChoiceKey] = value ? "true" : "false";
+        set { Project.UserChoices[AdvancedModeChoiceKey] = value ? "true" : "false"; if (_session != null) _session.Authoring.Complexity = value ? ComplexityMode.Advanced : ComplexityMode.Standard; }
     }
 
     /// <summary>The AppID declared by the current (in-memory) appinfo document, when one is set.</summary>
@@ -195,9 +203,9 @@ public sealed class ProjectConfigWorkspace
     public string DisplayPathFor(ProjectDocumentKind kind) => _displayPaths[kind];
 
     /// <summary>The parsed document behind an editor tab. The document instance is stable until <see cref="Reload"/>.</summary>
-    public IniDocument DocumentFor(ProjectDocumentKind kind) => _documents[kind];
+    public IniDocument DocumentFor(ProjectDocumentKind kind) => _session == null ? _documents[kind] : IniDocument.Parse(GetDocumentText(kind));
 
-    public string GetDocumentText(ProjectDocumentKind kind) => _documents[kind].Serialize();
+    public string GetDocumentText(ProjectDocumentKind kind) => _session?.Documents.FirstOrDefault(d => d.RelativePath.Equals(_displayPaths[kind], StringComparison.OrdinalIgnoreCase))?.Text ?? _documents[kind].Serialize();
 
     /// <summary>
     /// Replaces a document from edited text, re-parsed through
@@ -205,10 +213,14 @@ public sealed class ProjectConfigWorkspace
     /// retained as raw lines and surface as diagnostics — so an invalid draft is
     /// kept, not silently discarded, until it is corrected.
     /// </summary>
-    public void SetDocumentText(ProjectDocumentKind kind, string text) => _documents[kind] = IniDocument.Parse(text ?? "");
+    public void SetDocumentText(ProjectDocumentKind kind, string text)
+    {
+        _documents[kind] = IniDocument.Parse(text ?? "");
+        if (_session != null) SessionDocument(_displayPaths[kind], "ini").Text = text ?? "";
+    }
 
     public string? GetField(ProjectDocumentKind kind, string section, string key) =>
-        _documents[kind].GetValue(section, key);
+        DocumentFor(kind).GetValue(section, key);
 
     public string? GetField(ConfigField field) => GetField(field.Document, field.Section, field.Key);
 
@@ -219,15 +231,16 @@ public sealed class ProjectConfigWorkspace
     /// </summary>
     public void SetField(ProjectDocumentKind kind, string section, string key, string? value)
     {
-        var document = _documents[kind];
+        var document = DocumentFor(kind);
         if (value is null)
         {
             foreach (var entry in document.Entries(section)
                          .Where(e => string.Equals(e.Key, key, StringComparison.OrdinalIgnoreCase)).ToList())
                 document.RemoveEntry(entry);
-            return;
+            SetDocumentText(kind, document.Serialize()); return;
         }
         document.SetValue(section, key, value);
+        SetDocumentText(kind, document.Serialize());
     }
 
     public void SetField(ConfigField field, string? value) => SetField(field.Document, field.Section, field.Key, value);
@@ -252,7 +265,7 @@ public sealed class ProjectConfigWorkspace
     /// <summary>True when a document's current text differs from what is on disk (or would create its file).</summary>
     public bool IsDirty(ProjectDocumentKind kind) => !string.Equals(GetDocumentText(kind), _originalTexts[kind], StringComparison.Ordinal);
 
-    public bool HasUnsavedChanges => Enum.GetValues<ProjectDocumentKind>().Any(IsDirty) || ImagesDirty;
+    public bool HasUnsavedChanges => (_session?.HasUnsavedChanges ?? false) || Enum.GetValues<ProjectDocumentKind>().Any(IsDirty) || ImagesDirty;
 
     /// <summary>
     /// Runs <see cref="PafValidator"/> over the whole project with the current
@@ -284,6 +297,12 @@ public sealed class ProjectConfigWorkspace
     /// </summary>
     public void Save()
     {
+        if (_session != null)
+        {
+            _session.Save();
+            foreach (var kind in Enum.GetValues<ProjectDocumentKind>()) _originalTexts[kind] = GetDocumentText(kind);
+            _originalIconPath = Project.IconPath; _originalSidebarImagePath = Project.SidebarImagePath; return;
+        }
         foreach (var kind in Enum.GetValues<ProjectDocumentKind>())
         {
             if (!IsDirty(kind)) continue;
@@ -321,6 +340,11 @@ public sealed class ProjectConfigWorkspace
     public CustomCodeDocument ReadCustomCode(CustomCodeKind kind)
     {
         var displayPath = DisplayPathFor(kind);
+        if (_session != null)
+        {
+            var draft = _session.Documents.FirstOrDefault(d => d.RelativePath.Equals(displayPath, StringComparison.OrdinalIgnoreCase));
+            return new(kind, displayPath, draft != null, draft?.Text ?? "", AdvancedMode);
+        }
         var fullPath = FullPath(displayPath);
         var exists = File.Exists(fullPath);
         var text = "";
@@ -348,6 +372,11 @@ public sealed class ProjectConfigWorkspace
         ArgumentNullException.ThrowIfNull(text);
         if (Encoding.UTF8.GetByteCount(text) > MaxCustomCodeBytes)
             throw new UserInputException($"The custom code file ({displayPath}) is too large to save (up to 1 MB).");
+        if (_session != null)
+        {
+            SessionDocument(displayPath, "nsh").Text = text;
+            return new(CustomCodeWriteStatus.Written, displayPath + " draft updated. Save Project to keep it; source files have not been changed.");
+        }
         var fullPath = FullPath(displayPath);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
         WriteAtomically(fullPath, text);
@@ -366,12 +395,15 @@ public sealed class ProjectConfigWorkspace
 
     private IniDocument ReadDocument(string displayPath)
     {
+        var draft = _session?.Documents.FirstOrDefault(d => d.RelativePath.Equals(displayPath, StringComparison.OrdinalIgnoreCase));
+        if (draft != null) return IniDocument.Parse(draft.Text);
         var fullPath = FullPath(displayPath);
         if (!File.Exists(fullPath)) return IniDocument.Parse("");
         if (new FileInfo(fullPath).Length > IniDocument.MaxBytes)
             throw new UserInputException($"The configuration file ({displayPath}) is too large (up to 1 MB).");
         return IniDocument.Parse(File.ReadAllText(fullPath));
     }
+    private ProjectDocumentState SessionDocument(string path, string language) => _session!.Documents.FirstOrDefault(d => d.RelativePath.Equals(path, StringComparison.OrdinalIgnoreCase)) ?? _session.AddDocument(path, path, language);
 
     /// <summary>
     /// The launcher INI the editor binds to, resolved once per load: the AppID's

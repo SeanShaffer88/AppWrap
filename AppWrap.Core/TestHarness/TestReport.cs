@@ -7,7 +7,11 @@ namespace AppWrap.Core.TestHarness;
 public enum TestRunMode { Portable, PafPackage }
 
 /// <summary>The outcome of a test run: Pass only for a clean, complete, portable run.</summary>
-public enum TestVerdict { Pass, Fail }
+public enum TestVerdict { Pass, Fail, Incomplete }
+
+public enum ObservationBoundary { HostObservation, Isolated }
+public sealed record CoverageIssue(string Area, string Path, string Reason);
+public sealed record CleanupOutcome(string Status, IReadOnlyList<string> RetainedPaths, IReadOnlyList<string> Warnings);
 
 /// <summary>The watched root a detected change belongs to.</summary>
 public enum WatchedRootKind { Package, Profile, Temp }
@@ -42,7 +46,8 @@ public sealed record DetectedWrite(WatchedRootKind Root, string Path, WriteChang
 /// also fail the verdict — see WriteClassifier). Observation-backend is
 /// likewise additive: "host" for the ordinary redirected-profile run,
 /// "sandboxie" when the app ran inside a Sandboxie box (stage 4 leak
-/// verification), where the verdict means zero writes escaped the box.
+/// verification). Isolated execution identifies the launch mechanism; limited watched
+/// roots cannot prove zero escaped writes. Coverage and cleanup govern completeness.
 /// </summary>
 public sealed record TestReport(
     int SchemaVersion,
@@ -59,7 +64,11 @@ public sealed record TestReport(
     bool RegistryObserved = false,
     IReadOnlyList<DetectedRegistryChange>? RegistryChanges = null,
     IReadOnlyList<DetectedRegistryChange>? RegistryViolations = null,
-    string? ObservationBackend = null)
+    string? ObservationBackend = null,
+    ObservationBoundary Boundary = ObservationBoundary.HostObservation,
+    IReadOnlyList<CoverageIssue>? CoverageIssues = null,
+    bool LifetimeComplete = true,
+    CleanupOutcome? Cleanup = null)
 {
     /// <summary>Detected registry changes, or an empty list when the registry was not observed.</summary>
     public IReadOnlyList<DetectedRegistryChange> RegistryChangeList => RegistryChanges ?? [];
