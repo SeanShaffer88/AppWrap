@@ -89,10 +89,20 @@
     }
   ],
   "unresolved": [
-    "lessmsi wix.dll 2.0.2110.0 and wixcab.dll historical matching source/license provenance pending"
+    "Exact source revision matching unchanged lessmsi wix.dll 2.0.2110.0 and wixcab.dll bytes remains unverified; available official CVS source and CPL 1.0 are provided"
   ],
+  "sourceAvailability": {
+    "notice": "SOURCE-AVAILABILITY.md",
+    "releaseSourceUrl": "https://github.com/SeanShaffer88/AppWrap/releases/download/v0.3.0-beta.1/AppWrap-0.3.0-beta.1-source.zip",
+    "wixArchiveSha256": "7704D8BBA066EAED184BCA4C8D50D2130DEF5DB8DEF18485E0513F8AFCB56FB9",
+    "wixLicense": "CPL-1.0",
+    "wixModifiedByAppWrap": false,
+    "matchingHistoricalRevisionVerified": false,
+    "availableCvsModules": ["wix", "wix2.0"],
+    "exactRebuildClaimed": false
+  },
   "preparedUtc": "2026-11-29T00:42:34.3396544Z",
-  "scope": "Available matching engine source archives; full redistribution/source completeness pending unresolved historical WiX components",
+  "scope": "Available engine source archives and official historical WiX CVS source/build material, with original licenses and same-release source access; exact historical WiX binary-to-revision mapping remains unverified",
   "schemaVersion": 1,
   "verifiedLicenseBlobs": [
     {
