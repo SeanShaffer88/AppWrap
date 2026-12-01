@@ -1,66 +1,28 @@
 # The four-stage conversion pipeline
 
 AppWrap converts installers and archives into PortableApps format through
-a four-stage pipeline, fronted by a self-bootstrapping installer. The
+a four-stage pipeline with an explicitly optional isolation dependency. The
 audit (`docs/AUDIT.md`) is the pipeline's evidence model; this document
 describes the machinery around it: what is pinned, what runs where, and
 what happens when a piece is missing.
 
 | Stage | What happens | Where it is described |
 | --- | --- | --- |
-| 0 | AppWrap Setup bootstraps Sandboxie-Plus | This document |
+| 0 | Optional, unchecked Sandboxie-Plus setup component | This document |
 | 1 | Ingestion: extraction engines unpack the source | This document + `docs/AUDIT.md` |
 | 2 | Autonomous sandboxed profiling in Sandboxie-Plus | This document + `docs/AUDIT.md` |
 | 3 | Configuration & asset synthesis (draft profile, splash) | `docs/AUDIT.md` + this document |
 | 4 | Compilation (PAL / PAF) + Sandboxie leak verification | `docs/TEST-HARNESS.md` + this document |
 
-## The bootstrap decision (SEAN, 2026-11-25)
+## Offline and isolation boundary
 
-AppWrap's standing rules are zero-cloud and no silent elevation. For
-this feature SEAN explicitly overrode them, scoped to exactly this:
-**AppWrap Setup silently downloads and installs Sandboxie-Plus** (with
-its kernel driver) when it is missing or outdated, so the sandboxed
-profiler has a consistent, isolated environment on any Windows machine
-without relying on Windows Sandbox or OS virtualization features. The
-override is recorded here and in `docs/ROADMAP.md`; it does not extend
-to anything else — AppWrap itself still never phones home, and no other
-component downloads anything at runtime. (The extraction engines below
-are prepared at build time by a maintainer script, like every other
-AppWrap backend; nothing fetches them on a user's machine.)
+AppWrap authoring/building and default AppWrap installation remain offline and require no signing certificate. Generated installers may perform only their explicitly configured runtime downloads. Developer preparation of pinned backends is a separate operation; distribution assembly reads prepared local inputs and never downloads missing dependencies.
 
-## Stage 0 — installer bootstrap
+## Stage 0 — explicit optional dependency setup
 
-During setup, a dedicated section checks for Sandboxie-Plus and acts on
-what it finds. The decision logic is factored into Core
-(`SandboxieBootstrapPlanner`) so the installer script and the profiler
-agree, and it is check-covered:
+Sandboxie-Plus is optional. Default AppWrap Setup does not download or install it. The unchecked component label explains that selecting it downloads an installer and installs a driver with administrator approval. Unattended administrators may explicitly select `/INSTALLSANDBOXIE`; unattended default installation leaves it unselected. Existing installations are detected before a selected bootstrap attempts an upgrade.
 
-- **Detection** uses the official installer's own facts: the Inno Setup
-  uninstall key `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1`
-  (its AppId is "Sandboxie-Plus"), the `SbieSvc` service key under
-  `HKLM\SYSTEM\CurrentControlSet\Services`, and `Start.exe` in the
-  install folder (default `C:\Program Files\Sandboxie-Plus`).
-- **Ready**: service + Start.exe present and the version is at or above
-  the pinned floor (or unreadable — an install AppWrap cannot prove is
-  old is left alone). Nothing is downloaded.
-- **Install / upgrade**: the pinned installer for the host architecture
-  is downloaded from the official sandboxie-plus/Sandboxie GitHub
-  release, its SHA-256 is compared against the pinned value, and it is
-  run with the Inno Setup silent form
-  (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`), which installs the
-  service and the SbieDrv kernel driver. Windows shows its own UAC
-  prompt for the driver install — that prompt belongs to the operating
-  system and cannot be silenced by any installer.
-- **Failure is plain, never fake**: a failed download, a hash mismatch
-  (the download is refused), or a failed install leaves AppWrap fully
-  installed and working; the outcome is written to the install log, to
-  `Data\sandboxie-bootstrap.log` beside AppWrap.exe, and onto the
-  setup's final page. The profiler then uses its host fallback (stage 2)
-  until Sandboxie-Plus exists.
-- **ARM64**: no ARM64 installer hash is pinned yet (see the lock), so
-  on ARM64 hosts the bootstrap does not install automatically; it says
-  so in the log and on the final page instead of installing an
-  unverified download.
+A selected bootstrap uses the pinned architecture-specific official release URL and verifies the recorded SHA-256. The x64 pin's upstream provenance limitation remains stated below; hashes identify bytes and do not prove trust. No ARM64 hash is pinned, so that bootstrap remains refused. Failure leaves AppWrap installed, records the dependency failure locally, and makes requested isolated execution unavailable. There is no implicit host fallback or hidden elevation inside authoring/building.
 
 ### The Sandboxie lock
 
@@ -110,35 +72,19 @@ Wiring (`EnginePlanner` + `StaticAuditor.AuditExeWithEnginesAsync` /
   to the pre-engine behavior — family identification plus an explicit
   static-audit-limited finding. Never an error, never a guess.
 
-CLI: `audit <source> --engines`. The wizard's audit is unchanged (it
-uses the host runtime pass; engines are a CLI/static-pass concern).
+CLI: `audit <source> --engines`. The wizard separately offers isolated execution
+or explicitly acknowledged host observation; unavailable isolation is refused.
+Engine selection remains a distinct static-pass choice.
 
-## Stage 2 — sandboxed profiling
+## Stage 2 — explicitly isolated profiling
 
-When Sandboxie-Plus is present, the runtime pass can profile inside a
-dedicated box instead of on the host (`RuntimeAuditor.RunSandboxedAsync`,
-CLI: `audit <source> --runtime --sandboxie`):
+The isolated runtime route requires installed Sandboxie-Plus and its supported SbieIni tool. It uses a unique owned `AW_<GUID>` box with a scratch file root. Every configuration set, Start reload and selected-setting readback is bounded/checked before launch. A failed readback stops execution. Direct global-INI append is not a fallback.
 
-- A dedicated box (`AppWrapProfile`) is configured from generated
-  Sandboxie.ini settings (`SandboxieBoxConfig`): its file root is a
-  scratch folder the audit owns, auto-recovery is off, and network file
-  access is blocked — profiling needs no network. Configuration is
-  installed through SbieIni.exe when present, else by appending the
-  section to the global Sandboxie.ini.
-- The vendor installer runs in the box (same silent switches, same
-  scratch install target), then the installed app runs in the box once.
-- **Harvest**: files the box holds are mapped back to host paths
-  (the box mirrors drives under `drive\<letter>\…` and the profile
-  under `user\<name>\…`) and then to PAL tokens (`PalPathMapper`:
-  `%APPDATA%`, `%LOCALAPPDATA%`, `%PROGRAMDATA%`, `%PAL:AppDir%`, …),
-  and the box's own registry hive is loaded and normalized
-  (MACHINE→HKLM, USER\<sid>→HKCU). Both halves become findings through
-  the existing classification — one report shape for both backends.
-- **Fallback**: when Sandboxie-Plus is absent, the runtime pass runs
-  the existing host route (real-registry snapshot diff) and the result
-  states which backend observed (`runtimeBackend`: `sandboxie` or
-  `host`). The host route's honest limits in `docs/AUDIT.md` apply to
-  it unchanged.
+Installer and optional app execution use the same owned box. Strict `Start /box:<name> /listpids` count/PID parsing waits for all boxed members under the run deadline; timeout/cancellation terminates only that owned box. Configuration release removes only the recorded owned section, reloads and confirms absence. Unknown release/lifetime status retains scratch paths and diagnostics rather than claiming cleanup.
+
+Harvested files map to host/PAL locations for draft synthesis. Offline boxed-registry decoding is currently unsupported and becomes an explicit hard coverage-limitation finding; no hidden privileged hive load occurs. Selected box settings/membership do not prove all effective global-template behavior or every host write. BlockNetworkFiles is not general network isolation.
+
+An unavailable explicitly requested isolated route is refused. Direct host runtime observation requires its separate explicit acknowledged choice and retains the limits in [AUDIT.md](AUDIT.md).
 
 ## Stage 3 — synthesis extensions
 
@@ -163,33 +109,12 @@ cleanup and repair rules:
   supplied sidebar image otherwise fills), via
   `ImageAssets.WriteSplash`. A supplied sidebar image always wins.
 
-## Stage 4 — compilation & leak verification
+## Stage 4 — compilation and explicit package observation
 
-Compilation is unchanged: PAL launcher compilation and the PAF
-packaging builder, both from the pinned backends (see
-`docs/PAF-COMPLIANCE.md`).
+Compilation is an offline operation over captured validated source/assets and pinned local backends. It never launches a packaged app. Source/runtime approvals cannot authorize compiler-time process execution, external host file reads or network access.
 
-Leak verification is the test harness's Sandboxie mode
-(`TestHarness.RunSandboxieAsync`, CLI: `test <package> --sandboxie`):
-the packaged app runs once inside a clean dedicated box
-(`AppWrapLeakTest`, file root inside the harness's throwaway tree)
-while the harness watches the host-side roots as usual. Every watched
-root is outside the box, so **the verdict certifies zero writes escaped
-the box**; the report records `observationBackend: "sandboxie"` (the
-host mode records `"host"`). If Sandboxie-Plus is not installed, the
-CLI refuses the mode with a plain explanation rather than silently
-running the host mode instead.
+Package observation is a separate action through TestHarness. Both host and isolated modes observe only documented scratch file roots and optional selected registry roots; a clean limited observation is Incomplete, not proof of zero escaped writes. Reports distinguish boundary/backend, coverage loss, tracked lifetime, detected violations, required cleanup status and retained recovery paths. Direct host launches use suspended owned job assignment before resume; isolated runs query boxed process membership separately. Failure/cancellation keeps its primary identity and attempts a durable partial harness report at the selected path. See [TEST-HARNESS.md](TEST-HARNESS.md).
 
 ## Evidence level
 
-**Configuration validated** on a non-Windows host (`PipelineChecks`):
-the locks' shape, bootstrap decisions, engine planning, engine-backed
-audit through a fake runner, path mapping, box config generation,
-harvest classification and hive normalization, the synthesis
-extensions, the splash spec, and the harness's Sandboxie verdict
-through a fake sandbox.
-
-**Unverified** (Windows-only runtime): the Setup bootstrap's actual
-download/install, driving SbieIni/Start.exe, loading the box registry
-hive, the real engine processes, the imaging layer's splash
-rasterization, and all end-to-end behavior on a Windows machine.
+The November28 remediation and targeted fixes have source-review evidence. Earlier fixture checks concern their original snapshots. No updated product build, test, probe, GUI, installer or lifecycle execution has occurred during this implementation phase. Native job ABI/lifetime, actual Sandboxie commands/readback/release, source-policy adverse compiler cases, package installer lifecycle/branding, resource/performance measurements and integrated GUI/CLI behavior remain pending the comprehensive final verification gate. Source inspection does not establish Windows or clean-machine readiness.

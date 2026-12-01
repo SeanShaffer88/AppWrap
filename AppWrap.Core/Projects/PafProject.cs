@@ -19,7 +19,9 @@ public sealed record BuildModeRecord(string Mode, DateTimeOffset CompletedUtc);
 /// </summary>
 public sealed class PafProject
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
+
+    public ProjectAuthoring? Authoring { get; set; }
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public string Name { get; set; } = "";
@@ -65,6 +67,7 @@ public sealed class PafProject
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
     };
 
     /// <summary>Serializes the project at the current schema version.</summary>
@@ -83,16 +86,40 @@ public sealed class PafProject
     public static PafProject FromJson(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
+        if (json.Length > ProjectStore.MaxBytes || System.Text.Encoding.UTF8.GetByteCount(json) > ProjectStore.MaxBytes) throw new UserInputException("The project exceeds the 16 MiB supported authoring size.");
         JsonObject root;
         try { root = JsonNode.Parse(json) as JsonObject ?? throw new JsonException("Root is not an object."); }
         catch (JsonException ex) { throw new UserInputException("The project file (appwrap.project.json) is not valid JSON: " + ex.Message); }
         var migrated = ProjectMigrator.MigrateToCurrent(root);
         try
         {
-            return migrated.Deserialize<PafProject>(JsonOptions)
+            var project = migrated.Deserialize<PafProject>(JsonOptions)
                 ?? throw new UserInputException("The project file (appwrap.project.json) could not be read.");
+            if (project.Name == null || project.BuildModeHistory == null || project.UserChoices == null) throw new UserInputException("The project's name, history and user choices must have their declared text/array/object shapes.");
+            if (project.Authoring is { } authoring)
+            {
+                if (authoring.AppVersion == null || authoring.MainExecutable == null || authoring.Targets == null || authoring.OutputPaths == null || authoring.RawFields == null || authoring.Documents == null || authoring.StandardOptions == null || authoring.StandardSetup == null
+                    || authoring.StandardSetup.Setup == null || authoring.StandardSetup.Sections == null || authoring.StandardSetup.ScriptText == null || authoring.StandardSetup.RuntimePascal == null)
+                    throw new UserInputException("Project authoring collections and standard setup data must have their declared object/array/text shapes.");
+                if (authoring.Documents.Any(d => d == null || string.IsNullOrWhiteSpace(d.Id) || string.IsNullOrWhiteSpace(d.RelativePath) || d.Text == null || d.Language == null))
+                    throw new UserInputException("Every saved document needs a stable identifier, relative path, language and exact text.");
+                RequireDefined(authoring.SourceKind, "authoring.sourceKind");
+                RequireDefined(authoring.Complexity, "authoring.complexity");
+                RequireDefined(authoring.LaunchKind, "authoring.launchKind");
+                RequireDefined(authoring.PackageKind, "authoring.packageKind");
+                RequireDefined(authoring.SelectedOutput, "authoring.selectedOutput");
+                RequireDefined(authoring.PortableExecutionKind, "authoring.portableExecutionKind");
+                foreach (var target in authoring.Targets) RequireDefined(target, "authoring.targets");
+                foreach (var mode in authoring.OutputPaths.Keys) RequireDefined(mode, "authoring.outputPaths key");
+                if (authoring.StandardSetup.Setup.Any(p => p.Value == null) || authoring.StandardSetup.Sections.Any(p => p.Value == null || p.Value.Any(line => line == null))) throw new UserInputException("Standard setup fields and section lines must be text.");
+            }
+            return project;
         }
         catch (JsonException ex) { throw new UserInputException("The project file (appwrap.project.json) has an unexpected shape: " + ex.Message); }
+        static void RequireDefined<T>(T value, string field) where T : struct, Enum
+        {
+            if (!Enum.IsDefined(value)) throw new UserInputException($"The project's {field} has an unsupported typed value ({value}). Choose a supported value in the saved JSON; keep unfinished text in RawFields. The file has not been changed.");
+        }
     }
 }
 
@@ -117,6 +144,7 @@ internal static class ProjectMigrator
             {
                 case 1: Migrate1To2(root); version = 2; break;
                 case 2: Migrate2To3(root); version = 3; break;
+                case 3: version = 4; break; // Nullable authoring preserves legacy inference and unknown fields.
                 default: throw new UserInputException($"No migration exists from project schema version {version}.");
             }
             root["schemaVersion"] = version;

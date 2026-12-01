@@ -6,7 +6,13 @@ public sealed record AppWrapInput(
     string SourceFolder, string AppName, string AppVersion, string MainExecutable,
     bool CreateStartMenuShortcut, bool CreateDesktopShortcut, string OutputPath,
     OutputMode Mode = OutputMode.Standard, string? LauncherIconPath = null, string? SidebarImagePath = null,
-    StandardInstallerOptions? StandardOptions = null, PortableProfiles.PortableProfile? Profile = null);
+    StandardInstallerOptions? StandardOptions = null, PortableProfiles.PortableProfile? Profile = null,
+    Projects.ProjectSourceKind SourceKind = Projects.ProjectSourceKind.RawApplicationFolder,
+    IReadOnlyList<Projects.ProjectDocumentDraft>? AuthoredDocuments = null,
+    Projects.StandardSetupProfile? StandardSetup = null, string? ScratchRoot = null,
+    IReadOnlyList<Projects.TrustApproval>? RuntimeApprovals = null, string? SetupIconPath = null,
+    Projects.ProjectLaunchKind LaunchKind = Projects.ProjectLaunchKind.Application,
+    Projects.PortablePackageKind PackageKind = Projects.PortablePackageKind.Application);
 
 public sealed class UserInputException(string message) : Exception(message);
 
@@ -73,14 +79,31 @@ public static class InputRules
 
     public static void Validate(AppWrapInput input)
     {
-        if (input.Mode == OutputMode.Standard) StandardInstallerOptions.Normalize(input.StandardOptions);
+        if (!Enum.IsDefined(input.Mode) || !Enum.IsDefined(input.SourceKind) || !Enum.IsDefined(input.LaunchKind) || !Enum.IsDefined(input.PackageKind)) throw new UserInputException("Choose declared output, source, launch and package kinds.");
+        if (input.Mode == OutputMode.Standard)
+        {
+            if (input.Profile != null) throw new UserInputException("Portable profiles apply to portable output formats. Keep inactive portable configuration in the project when building a Standard installer.");
+            StandardInstallerOptions.Normalize(input.StandardOptions);
+        }
         PackageNaming.ValidateName(input.AppName); PackageVersion(input.AppVersion);
         SafePath(input.SourceFolder); SafePath(input.OutputPath);
         if (!Directory.Exists(input.SourceFolder)) throw new UserInputException("Choose an application folder that still exists.");
-        if (Path.IsPathRooted(input.MainExecutable) || !IsWithin(Path.Combine(input.SourceFolder, input.MainExecutable), input.SourceFolder) ||
-            !File.Exists(Path.Combine(input.SourceFolder, input.MainExecutable)) || !input.MainExecutable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        if (input.LaunchKind == Projects.ProjectLaunchKind.Application && (Path.IsPathRooted(input.MainExecutable) || !IsWithin(Path.Combine(input.SourceFolder, input.MainExecutable), input.SourceFolder) ||
+            !File.Exists(Path.Combine(input.SourceFolder, input.MainExecutable)) || !input.MainExecutable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)))
             throw new UserInputException("Choose an application file from the selected folder.");
-        SafePath(Path.Combine(input.SourceFolder, input.MainExecutable));
+        if (input.LaunchKind == Projects.ProjectLaunchKind.Application)
+        {
+            SafePath(Path.Combine(input.SourceFolder, input.MainExecutable));
+            if (!input.MainExecutable.Replace('/', '\\').Equals(Path.GetRelativePath(Path.GetFullPath(input.SourceFolder), Path.GetFullPath(Path.Combine(input.SourceFolder, input.MainExecutable))).Replace('/', '\\'), StringComparison.OrdinalIgnoreCase))
+                throw new UserInputException("Choose a normalized application path without current-folder or parent-folder aliases.");
+        }
+        if (input.LaunchKind == Projects.ProjectLaunchKind.ProfileDefined && input.Mode != OutputMode.Standard && input.Profile?.ExecutionKind != PortableProfiles.PortableExecutionKind.Pal)
+            throw new UserInputException("Profile-defined launching requires an actual PAL profile.");
+        if (input.LaunchKind == Projects.ProjectLaunchKind.DataOnly && input.Mode != OutputMode.Standard && input.PackageKind == Projects.PortablePackageKind.Application)
+            throw new UserInputException("Data-only portable output requires an App plugin or CommonFiles component package kind.");
+        if (input.LaunchKind != Projects.ProjectLaunchKind.Application && input.Mode == OutputMode.Standard &&
+            (input.CreateStartMenuShortcut || input.CreateDesktopShortcut || input.StandardOptions?.OfferLaunchAfterInstall == true || input.StandardOptions?.OfferStartWithWindows == true))
+            throw new UserInputException("Data-only or authored launching uses its own runtime actions. Disable generated shortcuts, launch-after-install and startup options.");
         if (IsWithin(input.OutputPath, input.SourceFolder) || string.Equals(Path.GetFullPath(input.OutputPath), Path.GetFullPath(input.SourceFolder), StringComparison.OrdinalIgnoreCase))
             throw new UserInputException("Save your package outside the application folder.");
         if (input.Mode == OutputMode.PafPackage)
@@ -99,7 +122,7 @@ public static class InputRules
             if (!input.OutputPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new UserInputException("Save the package with an .exe file name.");
             if (!Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(input.OutputPath)))) throw new UserInputException("Choose an existing folder for the finished package.");
         }
-        foreach (var image in new[] { input.LauncherIconPath, input.SidebarImagePath })
+        foreach (var image in new[] { input.LauncherIconPath, input.SetupIconPath, input.SidebarImagePath })
             if (!string.IsNullOrEmpty(image)) { SafePath(image); if (!File.Exists(image)) throw new UserInputException("Choose an image that still exists, or skip it."); }
     }
 }

@@ -1,5 +1,6 @@
+param([string]$ToolkitRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../DevTools')))
 $ErrorActionPreference='Stop'
-$helper='C:\Users\Sean Shaffer\Documents\DevTools\Invoke-DevBuild.ps1'
+$helper=Join-Path $ToolkitRoot 'Invoke-DevBuild.ps1'
 & $helper -ProjectPath $PSScriptRoot -Executable 'C:\Program Files\dotnet\dotnet.exe' -ArgumentList @('run','--project','AuditMutation.csproj','--configuration','Release') -TimeoutSeconds 120
 $baselineExit=$LASTEXITCODE
 if($baselineExit -ne 0){throw "Baseline failed: $baselineExit"}

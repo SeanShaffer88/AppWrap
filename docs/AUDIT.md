@@ -25,42 +25,19 @@ driver portable, so a package converted from such a source will still
 touch the host outside the launcher's cleanup. That is stated, never
 hidden.
 
-## Pass 2 — runtime audit (explicit, Windows only)
+## Pass 2 — explicit runtime observation (Windows only)
 
-The runtime pass extends the runtime test harness
-(`docs/TEST-HARNESS.md`), which now observes the registry alongside files:
+Runtime observation is separately requested; static auditing/building never runs vendor installers. The host route requires its own acknowledgement because vendor installers execute on this computer and may change real files/registry outside the requested scratch destination. AppWrap does not uninstall vendor changes afterward. An install target argument is a request to the vendor, not filesystem confinement.
 
-- The harness snapshots the HKCU and HKLM `Software` roots before launch
-  and after exit (read-only, through advapi32 behind
-  `IRegistrySnapshotProvider`) and diffs them into the same report shape:
-  PAL's own backup area under `HKCU\Software\PortableApps.com` is noted,
-  ordinary HKCU writes are **host leakage** violations, and HKLM writes are
-  **machine-wide** violations. The diff/classification logic is pure Core
-  code and check-covered with synthetic snapshots.
-- For a conversion, the runtime auditor runs the vendor installer
-  silently (family silent switches, or the caller's explicit arguments;
-  an unknown family without explicit arguments is refused rather than run
-  interactively) with its install target inside a throwaway scratch tree,
-  inventories the installed folder with the static auditor, launches the
-  installed app once, and merges the registry diff into the audit report
-  as registry findings.
+The host route snapshots selected HKCU/HKLM Software roots, runs the installer with explicit/family silent arguments, inventories the owned install directory, and optionally launches an installed executable constrained to that owned directory. Unknown silent switches are refused. Owned suspended Windows jobs track direct process descendants before final observation; service/broker work beyond the job is outside the completeness claim. Root exit alone does not end observation.
 
-Honest limits: the installer runs on the machine performing the audit —
-its registry writes land in the real registry (observing them is the
-point) and AppWrap does not uninstall it afterwards; only the install
-*files* are confined to the scratch tree, which is deleted afterwards.
-Installers needing administrator rights, a reboot or interaction fail or
-time out, and that outcome is reported.
+The isolated route (`--runtime --sandboxie`) requires an already installed supported Sandboxie-Plus/SbieIni configuration interface. Unique owned boxes are configured with bounded checked commands and exact settings readback. Requested unavailable isolation is refused; there is no sandbox-to-host fallback. Host observation must be chosen and acknowledged separately. AppWrap Setup's optional Sandboxie component is unchecked by default and explicitly names its network/driver/administrator effects; authoring/builds remain offline.
 
-**Sandboxed route (pipeline stage 2).** When Sandboxie-Plus is
-installed (AppWrap Setup bootstraps it — `docs/PIPELINE.md` stage 0),
-the runtime pass can profile inside a dedicated Sandboxie box instead:
-the installer and the app run in the box, and the harvest — box files
-mapped back to host/PAL paths, plus the box's own registry hive —
-becomes the findings through the same classification. Nothing touches
-the real host filesystem or registry on this route. The audit result
-states which backend observed (`runtimeBackend`); without Sandboxie
-the pass falls back to the host route above and says so.
+Box files are harvested and mapped to host/PAL paths. Supported box-membership queries wait for boxed descendants. Effective global sandbox templates and arbitrary other host writes are not comprehensively observed, so this route cannot certify confinement. Offline boxed-registry decoding is currently unsupported and appears as a hard coverage-limitation finding; it is not silently replaced by empty successful registry evidence or privileged HKLM hive loading.
+
+Registry denied reads/enumeration/read errors, depth and aggregate resource limits remain explicit coverage issues. Runtime results carry lifetime completeness, coverage and structured cleanup. Required cleanup failure/uncertainty retains paths and warnings. Exceptions retain their original failure/cancellation identity with secondary cleanup evidence. The package harness attempts partial reports at its selected report path; integrating audit callers must likewise persist their selected operation evidence accurately.
+
+Current remediation is source-reviewed, not Windows runtime-qualified. Native job/cancellation behavior, actual Sandboxie commands/lifetime, adverse cleanup, installer execution and resulting profiles require the later comprehensive verification phase. Previous fixture results do not qualify changed source.
 
 ## Draft profile synthesis
 
@@ -104,8 +81,7 @@ profile only when the user saves it there.
 - **CLI:** `audit <source> [--runtime] [--draft <profile.json>]
   [--report <audit-report.json>]` (see `docs/CLI.md`); `--engines`
   adds the prepared extraction engines to the static pass and
-  `--sandboxie` routes the runtime pass through Sandboxie when
-  available. A reviewed draft builds with `build --profile <file>` or
+  `--sandboxie` requires Sandboxie and refuses unavailable isolation. A reviewed draft builds with `build --profile <file>` or
   `build --audit-draft <file>`.
 
 ## Evidence level

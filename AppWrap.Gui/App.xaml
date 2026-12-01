@@ -21,11 +21,11 @@
 
     <!-- Text inherits the hosting control's foreground, including selected/primary controls. -->
     <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
-    <Style TargetType="Control"><Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="15"/></Style>
+    <Style TargetType="Control"><Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="18"/></Style>
 
     <Style x:Key="AppButton" TargetType="Button">
       <Setter Property="FontFamily" Value="Segoe UI"/>
-      <Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Padding" Value="20,8"/><Setter Property="MinHeight" Value="44"/>
       <Setter Property="Background" Value="{DynamicResource InputSurface}"/><Setter Property="Foreground" Value="{DynamicResource Text}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource Border}"/><Setter Property="Cursor" Value="Hand"/>
@@ -47,7 +47,7 @@
     <Style TargetType="Button" BasedOn="{StaticResource AppButton}"/>
 
     <Style x:Key="AppTextBox" TargetType="TextBox">
-      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="15"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="18"/>
       <Setter Property="Padding" Value="12,8"/><Setter Property="MinHeight" Value="44"/>
       <Setter Property="Background" Value="{DynamicResource InputSurface}"/><Setter Property="Foreground" Value="{DynamicResource Text}"/>
       <Setter Property="CaretBrush" Value="{DynamicResource Text}"/><Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
@@ -56,7 +56,7 @@
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
         <Border x:Name="FocusRing" BorderBrush="Transparent" BorderThickness="2" CornerRadius="6" Padding="1">
           <Border x:Name="InputFace" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
-            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            <ScrollViewer x:Name="PART_ContentHost" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
           </Border>
         </Border>
         <ControlTemplate.Triggers>
@@ -87,12 +87,12 @@
     <Style TargetType="ComboBoxItem" BasedOn="{StaticResource AppComboBoxItem}"/>
 
     <Style x:Key="AppComboBox" TargetType="ComboBox">
-      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="14"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="18"/>
       <Setter Property="Foreground" Value="{DynamicResource Text}"/><Setter Property="Background" Value="{DynamicResource InputSurface}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource Border}"/><Setter Property="MinHeight" Value="40"/>
       <Setter Property="Padding" Value="12,8,36,8"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="IsTextSearchEnabled" Value="True"/><Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
-      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
       <Setter Property="ItemContainerStyle" Value="{StaticResource AppComboBoxItem}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
         <Grid SnapsToDevicePixels="True">
@@ -106,8 +106,8 @@
             </Grid>
           </Border>
           <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
-            <Border Background="{DynamicResource Elevated}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="4" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="300" Margin="0,4,0,0">
-              <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+            <Border Background="{DynamicResource Elevated}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="4" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="600" Margin="0,4,0,0">
+              <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
             </Border>
           </Popup>
         </Grid>
@@ -147,7 +147,7 @@
     <Style TargetType="CheckBox" BasedOn="{StaticResource AppCheckBox}"/>
     <Style TargetType="RadioButton"><Setter Property="Foreground" Value="{DynamicResource Text}"/><Setter Property="Margin" Value="12,0,0,0"/></Style>
     <Style x:Key="FormatChoice" TargetType="RadioButton">
-      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="13"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="Background" Value="Transparent"/>
       <Setter Property="Padding" Value="16,8"/><Setter Property="MinHeight" Value="40"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">

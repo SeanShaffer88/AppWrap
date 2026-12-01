@@ -16,10 +16,16 @@ internal static partial class PalChecks
 
         var profile = Pal("[Launch]\nProgramExecutable=Payload\\bin\\Demo.exe\n");
         var emptyBase = Path.Combine(evidence, "pal-empty-base"); Directory.CreateDirectory(emptyBase);
+        var package = Path.Combine(evidence, "pal-package"); var metadata = Path.Combine(package, "App", "AppInfo"); Directory.CreateDirectory(metadata);
+        File.WriteAllText(Path.Combine(metadata, "appinfo.ini"), AppWrap.Generators.PortableAppsGenerator.Generate(input with { Profile = profile }));
+        File.WriteAllText(Path.Combine(metadata, "installer.ini"), AppWrap.Generators.UpgradeGuardGenerator.InstallerSettings);
+        var launcherIni = Path.Combine(package, AppWrap.Core.Projects.PafLayout.LauncherIniPath(AppWrap.Generators.PortableLauncherGenerator.AppId(input with { Profile = profile })));
+        Directory.CreateDirectory(Path.GetDirectoryName(launcherIni)!);
+        File.WriteAllText(launcherIni, AppWrap.Generators.PortableLauncherGenerator.Generate(input with { Profile = profile }, profile));
         var missingFailed = false;
         try
         {
-            await PalCompiler.CompileAsync(input, profile, Path.Combine(evidence, "pal-package"), evidence, emptyBase, CancellationToken.None);
+            await PalCompiler.CompileAsync(input, profile, package, evidence, emptyBase, CancellationToken.None);
         }
         catch (BuildFailureException) { missingFailed = true; }
         check("pal missing backend is a build failure", missingFailed);

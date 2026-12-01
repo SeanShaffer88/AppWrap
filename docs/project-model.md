@@ -1,256 +1,86 @@
-# AppWrap project model (Phase 1)
+# AppWrap project model
 
-AppWrap now treats a PortableApps project as a persistent, structured thing rather
-than re-deriving everything from the chosen folder on every run. This document is
-the contract for the project file, its schema migrations, the source snapshot, and
-the PAF validator. Implementation: `AppWrap.Core/Projects/`
-(`PafProject`, `ProjectStore`, `ProjectMigrator`, `SourceSnapshot`, `PafValidator`,
-`PafLayout`). The wizard wiring lives in `AppWrap.Gui/MainWindow.Project.cs`.
+This is the current schema 4 source contract. The November 28 remediation awaits comprehensive executable verification; source implementation does not establish compiler, installer, UI or lifecycle success.
 
 ## The project file
 
-`appwrap.project.json` sits at the project root (the folder chosen in the wizard).
-It is human-readable, indented JSON, written atomically (temporary file moved into
-place). Current schema version: **3**.
+PafProject remains the durable root. Schemas 1 → 2 → 3 → 4 migrate forward without removing unknown JSON properties; newer schemas are refused. Projects are bounded to 16 MiB and individual code/INI drafts to 1 MB. Schema 4 adds nullable authoring to the existing name, PAF version, creation date, image paths, source hash, build history and user choices. Older projects infer defaults. Unknown authoring and standard-profile properties also survive saving.
 
-| Field | Type | Meaning |
-|---|---|---|
-| `schemaVersion` | number | Document schema version; migrated forward on load. |
-| `name` | string | Project name (restored into the wizard on reopen). |
-| `pafSpecVersion` | string | PAF specification version the project targets. Default `3.9` — the version the pinned toolchain implements (PortableAppsGenerator emits `[Format] Version=3.9`; Installer backend is 3.9.24, Launcher is 2.2.9). |
-| `createdUtc` | string (ISO 8601) | When the project was created or inferred. |
-| `iconPath` | string \| null | The project's launcher icon (schema v3). Stored project-relative in forward slashes when the file lives inside the project root, absolute when it does not. Null when no icon has been chosen; packaging then generates the default icon set. Restored into the wizard on reopen; the effective pick of each build is recorded back. |
-| `sidebarImagePath` | string \| null | The project's installer sidebar image (schema v3), stored like `iconPath`. Applies to the compiled portable output only — a PAF Package folder never carries a sidebar (see `docs/PAF-COMPLIANCE.md`). |
-| `sourceSnapshotHash` | string \| null | Deterministic SHA-256 of the source tree (see below); null when no snapshot exists or the tree exceeded the snapshot bounds. |
-| `sourceSnapshotTruncated` | bool | True when the last snapshot stopped at the bounds; the hash is null in that case rather than describing a partial walk. |
-| `buildModeHistory` | array of `{mode, completedUtc}` | One entry per completed build (`Standard` / `PortableApps`), appended by the wizard after a successful build. |
-| `userChoices` | object (string → string) | User configuration choices recorded by the wizard (`namingStyle`, `advancedMode`, and the creation-time `template` record). |
+| Authoring state | Stored information |
+| --- | --- |
+| Source | Linked sourceFolder, source kind, launch kind and portable package kind |
+| Presentation | Standard/Advanced complexity mode; switching retains drafts |
+| Application | Version, main executable, shortcuts and naming style |
+| Outputs | Requested targets, selected format and separate saved paths, including inactive formats |
+| Standard setup | Completion options, exact ISS, structured Setup/section entries and runtime Pascal |
+| Portable behavior | Complete profile JSON, execution kind, metadata/launcher/installer drafts and assets |
+| Branding | Application icon, independent setup icon and sidebar choices |
+| Operations | Optional local scratch root and organization policy |
+| Unfinished edits | Raw field values and exact invalid/inactive documents |
 
-Properties AppWrap does not model are **preserved verbatim** through a load/save
-round-trip (JSON extension data), so files written by newer tooling never lose data
-when an older build saves them.
+Root is the project location; SourceRoot is its linked application folder. A source-root appwrap.project.json remains supported. Save As can place custom-named JSON outside the application folder without writing to that program tree. Relative source paths resolve against the project location; images resolve against the linked source. Merely opening or building does not save a project.
 
-### Schema history and migration policy
+## Session and documents
 
-- **v1**: `schemaVersion`, `name`, `pafSpecVersion`, `createdUtc`.
-- **v2**: adds `sourceSnapshotHash`, `sourceSnapshotTruncated`, `buildModeHistory`,
-  `userChoices` — all defaulted empty/null by the v1→v2 migration; nothing a v1 file
-  carried is altered.
-- **v3**: adds `iconPath`, `sidebarImagePath` — both optional and null when absent,
-  so the v2→v3 migration fills nothing in; nothing a v2 file carried is altered.
+ProjectSession.Open(root) or OpenFile(file) owns Project, Authoring, Documents, HasUnsavedChanges, CreateSnapshot, Save, SaveAs and DiscardChanges. Initial inference avoids a full source hash; shared preflight performs the actual bounded inventory.
 
-Migrations are forward-only, one version per step, applied in memory on load and
-persisted on the next save. A file with a schema version newer than the running
-build is **rejected** with an actionable error (never silently downgraded), as are
-malformed JSON and a missing schema version.
+ProjectDocumentState has a unique stable Id, normalized relative path, language, mutable exact Text and IsDirty. Editors update this state; rerendering does not reread drafts from disk. Missing literal includes are discovered with local path, depth/count and size bounds, without granting trust. Validation reports missing or unsupported includes.
 
-### Backwards compatibility
+ProjectConfigWorkspace.Open(session) binds guided fields, raw INI, images and custom code to this state. Save writes project JSON, not source files. The older standalone disk-workspace API remains a compatibility adapter; current authoring uses the session overload.
 
-A folder with no `appwrap.project.json` works exactly as before: the wizard infers
-a project (name and targeted PAF version from an existing
-`App/AppInfo/appinfo.ini` when present, otherwise the folder name and the toolchain
-default) and writes the file on first save — which happens before the first build.
-Inference also picks up the one image with a conventional in-package location: an
-existing `App/AppInfo/appicon.ico` becomes the project's `iconPath`. The sidebar
-image is never inferred — the official installer keeps its sidebar bitmap in its
-own installation, so projects do not conventionally carry one; it is recorded
-only from an explicit pick. Packaging output for folders that never open the
-wizard is unchanged.
+Save Project publishes one flushed JSON containing all drafts. It checks the loaded identity, preserves the previous file during replacement and refuses concurrent external edits. Retained save paths are attached as AppWrap.ProjectSaveRetained. No multi-document file transaction is needed for canonical saving.
 
-## Source snapshot
+ExportAuthoringSources(newDestination) explicitly exports exact drafts and project/profile data into a new folder. It never replaces an existing folder, does not copy binaries and keeps the application linked. This differs from a built PAF folder and its executable offline recipe.
 
-`SourceSnapshot.Compute` hashes the tree deterministically: files in ordinal
-relative-path order, each contributing its forward-slash relative path, byte size,
-and content SHA-256. The walk is bounded by the same limits the build layer
-enforces for source folders (50,000 entries, 40 nested folders, 20 GB — see
-`BuildService.Snapshot`); exceeding a bound yields the truncated marker described
-above. The root `appwrap.project.json` is excluded — it records the hash, so it can
-never be an input to it. Nested files with the same name are ordinary payload and
-are included.
+## Snapshot and shared plan
 
-## Payload safety
+ProjectSnapshot freezes a revision, complete project graph, exact documents and session approvals. Project/Authoring access returns independent graphs. Invalid raw values can be saved; build validation considers active choices.
 
-`BuildService.Snapshot` copies the entire source folder into the build staging
-area, so a root project file would otherwise be swept into every package (under
-`App/Payload` for portable packages, and into the installer payload for standard
-ones). The snapshot therefore skips exactly one entry: a **file at the source root**
-named `appwrap.project.json` (identified by the shared
-`ProjectStore.IsProjectFileName` predicate). Behaviour for folders without a
-project file is untouched, and `ProjectChecks` proves the payload file list is
-identical with and without the root project file present.
+BuildPlanningService.CreatePlanAsync(snapshot, token) is the shared GUI, CLI, dry-run and legacy-build preflight. It performs bounded local reads/hashes only: target/layout/document/code/policy validation, image limits, tool pins, declared local compiler inputs, protected paths and current output identities. It creates no directories and starts no process.
 
-## PafValidator
+BuildPlan contains source/tool/asset identities, exact output identities, diagnostics, scratch selection and PlanHash. Errors prevent building. Existing outputs need explicit identity review. ExecutePlanAsync replans the canonical snapshot, compares PlanHash, captures/verifies inputs and executes only those captures. Mutating an exposed input copy cannot alter execution.
 
-`PafValidator.Validate(root, project?)` checks the folder against the targeted PAF
-specification and returns ordered, structured `PafDiagnostic` values. Every
-diagnostic carries: severity (`Info` / `Warning` / `Error`), a stable code, the
-file path relative to the project root (forward slashes), the INI section and key
-when the diagnostic is about a field, a message, and a remediation hint.
+## Source snapshot and payload safety
 
-Severity policy: files that **exist** are validated field-by-field and broken
-fields are errors (missing `[Details] AppID`, a non-numeric
-`[Version] PackageVersion`, missing `[Control] Start`, a wrong `[Format] Type`,
-INI parse problems, oversized metadata). Canonical files that are **absent** are
-reported at Info/Warning level, because AppWrap generates them during packaging —
-absence is normal for a plain application folder; broken content is not.
+Inventory is bounded to 50,000 entries, 40 levels and 20 GB; reparse paths are rejected. SHA-256 covers ordered relative paths, lengths and content hashes. Only the conventional root appwrap.project.json is excluded as tooling state; nested same-named payload files remain ordinary files.
 
-Coverage: canonical layout presence (`App/`, `Data/`, `Other/`); the project's
-image properties (`iconPath` / `sidebarImagePath` in the project file itself —
-a referenced file that is missing, escapes the project as a relative path, is
-not a picture type the wizard's picker offers, or exceeds the imaging layer's
-32 MB bound is an error naming the exact property); `appinfo.ini`
-(`[Format]`, `[Details]` incl. the PortableApps.com category list, `[Version]`,
-`[Control]`, `[License]` value shape); `installer.ini` parse health plus the
-guard-owned `[CheckRunning] CloseEXE` note; every launcher INI under
-`App/AppInfo/Launcher/` (`[Launch] ProgramExecutable` required, `WaitForProgram`
-shape, INI named after the AppID); custom code (a `Custom.nsh` is informational —
-AppWrap never compiles source-supplied launcher code — while `.nsh`/`.nsi` files
-under `Other/Source` warn, because packaging rejects them); and project-level
-spec-version alignment with the pinned toolchain.
+| Source kind | Staging |
+| --- | --- |
+| RawApplicationFolder | Wraps application content under App/Payload |
+| ExistingPafProject | Retains canonical App, Data, Other, help and existing layout directly; no second Payload wrapper |
 
-## Grounded layout — where the brief and the toolchain disagreed
+Application launch requires an actual selected source EXE. ProfileDefined requires a real PAL target and can describe Java/interpreter/runtime-acquired targets without inventing a source EXE. DataOnly standard setup emits no application launch, icons or startup handlers. Data-only portable output requires actual AppPlugin/CommonFilesPlugin metadata at App/AppInfo/plugininstaller.ini; it cannot masquerade as an ordinary application package.
 
-The expansion brief's example paths were checked against the pinned backends and
-AppWrap's own generators. The toolchain won in three places:
+Components/profile-defined targets without a selected EXE use destination validation only. This does not close an external receiving application or prove its quiescence; the plan explicitly reports that scope.
 
-| Brief path | Actual path | Evidence |
-|---|---|---|
-| `App/AppInfo/Launcher/launcher.ini` | `App/AppInfo/Launcher/<AppID>.ini` | PortableBuild writes `<PackageId>.ini` into `App/AppInfo/Launcher/`; the compiled launcher reads the INI named after its AppID. |
-| `App/AppInfo/Installer/installer.ini` | `App/AppInfo/installer.ini` | PortableBuild writes the merged installer document beside appinfo.ini; the pinned installer's own log/metadata layout (`App/AppInfo/installer.ini`) agrees. |
-| `App/AppInfo/Launcher/Custom.nsh` | `App/AppInfo/Launcher/Custom.nsh` | **Brief correct.** Segments.nsh in the pinned PAL 2.2.9 source includes `${PACKAGE}\App\AppInfo\Launcher\Custom.nsh` (nonfatal) at compile time. (The PAL manual's prose mentions `Other\Source\Custom.nsh`, the pre-2.1 location; the 2.2.9 compiler include is authoritative.) |
-| `App/AppInfo/Installer/PortableApps.comInstallerCustom.nsh` | `Other/Source/PortableApps.comInstallerCustom.nsh` | PortableBuild writes the first-party upgrade-guard hook to `Other/Source/PortableApps.comInstallerCustom.nsh` in generated packages; the upstream mechanism consumes it from `Other\Source` (see docs/portable-upgrade-guard-candidate.md). |
+## Grounded layout and actual consumers
 
-`App/AppInfo/appinfo.ini`, `App/`, `Data/`, and `Other/` matched the brief as-is.
+| Document | Consumer |
+| --- | --- |
+| App/AppInfo/appinfo.ini | Authored application metadata and stable AppID |
+| App/AppInfo/plugininstaller.ini | Plugin/CommonFiles metadata, PluginName and PluginType |
+| App/AppInfo/installer.ini | Authored install/upgrade families merged with visible mandatory guard overrides |
+| App/AppInfo/Launcher/<AppID>.ini | Actual PAL configuration |
+| App/AppInfo/Launcher/Custom.nsh | Pinned PAL 2.2.9 segment source |
+| Other/Source/PortableApps.comInstallerCustom.nsh | Runtime installer hooks composed with the owned guard |
+| Other/Source/PortableApps.comInstallerPluginCustom.nsh | Validated plugin hook variant |
 
-## Phase 2 — configuration editors and Advanced mode
+Pinned source determines the PAL custom path. Older manual prose mentions Other/Source/Custom.nsh; PAL 2.2.9 Segments.nsh actually consumes App/AppInfo/Launcher/Custom.nsh.
 
-Phase 2 surfaces this model in the wizard. Implementation:
-`AppWrap.Core/Projects/ProjectConfigWorkspace.cs` (testable editor state) and
-`AppWrap.Gui/MainWindow.ProjectConfig.cs` (the panel, reached from the first
-wizard step once a folder's project is loaded).
+## Source review and offline compilation
 
-### Editors and the binding model
+Trust is session-only exact relative path + UTF-8 SHA-256 + purpose + RuntimeSource scope. Loading/importing never grants it; edits invalidate it. Force-cleanup acknowledgement is bound to the current profile and is not imported as authority.
 
-The panel has five tabs: **App info** (`App/AppInfo/appinfo.ini`), **Launcher**
-(`App/AppInfo/Launcher/<AppID>.ini`), **Installer** (`App/AppInfo/installer.ini`),
-**Project** and **Custom code**. The Project tab edits the project's own
-properties that are not INI content — the icon and sidebar image paths
-(schema v3) — with the same typed/pasted path entry and the validator's
-diagnostics attached to each field; saving persists them in
-`appwrap.project.json` through the same workspace save as the documents.
-Each INI tab offers guided fields for the keys AppWrap
-itself emits and validates, plus the document's full text. The files on disk,
-parsed through the lossless `IniDocument`, are the single source of truth:
-field edits and text edits mutate the same parsed document, so unknown
-sections, unknown keys, comments and ordering survive every edit, and saving
-writes the changed documents back, refreshes the source snapshot and persists
-the project file. A document that was never edited and does not exist is not
-created — AppWrap still generates it during packaging.
+The closed policy supports actual PAL segment hooks, three pinned installer hooks, runtime Pascal and literal captured includes. Transitive includes need source-include reviews and are expanded before compilation. Unrestricted NSIS/ISPP preprocessing, compile-time process execution, unsafe File/OutFile and uncaptured assets stay preserved export-only with diagnostics. Explicit runtime installer actions remain separate from creator-side offline building.
 
-Field coverage is grounded in the real formats, not the brief's examples:
-appinfo fields follow `PortableAppsGenerator`'s emitted document plus the
-metadata surface `PafValidator`/`InstallerRules` model (`[Format]`, `[Details]`,
-`[License]` as a section of true/false keys, `[Version]`, `[Control]`,
-`[Dependencies]`, `[SpecialPaths]`); launcher fields follow the pinned PAL
-2.2.9 catalogue (`[Launch]`, `[Activate]`, `[Language]`, and `[LiveMode]`
-`CopyApp` — the pinned `RunLocally` segment reads it, while `CopyData` was
-removed by PAL 2.2.9 and is deliberately not offered); installer fields are the
-scalar keys of `InstallerRules` (`[Source]`, `[CheckRunning]`,
-`[MainDirectories]`, `[OptionalComponents]`, `[Languages] ENGLISH`). The
-numbered preserve/remove and optional-payload lists have no scalar fields and
-stay editable through the document text view. Fields the validator treats as
-errors when missing (appinfo `Name`, `AppID`, `PackageVersion`, `Start`;
-launcher `ProgramExecutable`) carry a required marker.
+All NSIS entry points use /NOCONFIG. Private process environments pin NSISDIR, NSISCONFDIR, TEMP/TMP and tool search. The private installer template roots package files/config/artwork and trusted includes explicitly, then changes compiler lookup to its trusted include directory. Package-side source cannot shadow nested backend helpers.
 
-### Validation
+## Templates, policies and evidence
 
-A **Validate all** action — and every save — runs `PafValidator` across the
-whole project. The validator's rules are unchanged; the workspace passes its
-in-memory documents as an overlay, so unsaved edits are validated by exactly
-the rules the saved project will face, and each diagnostic is shown next to
-the field it belongs to (matched by file, section and key) as well as in the
-panel's diagnostics list. Diagnostics never block navigation; packaging keeps
-its own existing gates.
+Blank PAF templates explicitly select ExistingPafProject. Template origin remains historical metadata, separate from complexity/output kind. Offline organization presets are saved project data; policies narrow formats, roots, source size, runtime capabilities and publisher metadata. Policies never grant trust.
 
-### Advanced mode
+Single/paired publication flushes exact destination/pending/backup identity maps before moving files. Handled failures restore originals or report retained paths. Process crash/power loss is not a multi-file atomic transaction. Recovery-map inspection never grants restoration/deletion authority.
 
-Advanced mode is a per-project switch, **off by default** (including for
-inferred projects), persisted in the project file's `userChoices` as
-`advancedMode`, and shown with a warning about what it enables. It unlocks
-direct text editing of the two custom-code files inside the project —
-`App/AppInfo/Launcher/Custom.nsh` and
-`Other/Source/PortableApps.comInstallerCustom.nsh`. With it off, those files
-are read-only in the panel and a programmatic write is refused as a typed
-result (`CustomCodeWriteStatus.RefusedAdvancedModeOff`), leaving the file
-untouched.
+Redacted local build receipts contain plan/revision IDs, source/tool/asset hashes and output identities, omitting source text, absolute application paths and usernames. Compiler, runtime, UI, performance and installer-lifecycle evidence is separate and remains pending until the source-complete gate.
 
-Advanced mode changes **no packaging behaviour**. Editing custom code is a
-project-file edit only: packaging still rejects source-supplied build scripts
-in a payload (the validator's `SourceInstallerHook` warning says so for the
-installer hook), still never compiles source-supplied launcher code, and the
-generated installer still uses only AppWrap's own first-party hook.
-
-## Phase 5 — New Project from Template
-
-The wizard's first page offers **New project from template…**, with two
-templates:
-
-- **Blank PAF app** — `ProjectScaffolder.CreateBlank` scaffolds a minimal,
-  valid PortableApps.com Format skeleton into a folder that must be new or
-  empty (a non-empty destination is refused, never merged into). The tree is
-  staged in a sibling `.appwrap-scaffold-*.tmp` folder and moved into place
-  only when complete, so a failed scaffold leaves nothing behind. It writes
-  the canonical layout (`App/AppInfo/` with `appinfo.ini` and
-  `installer.ini`, `App/AppInfo/Launcher/<AppID>.ini`, `Data/`, `Other/`)
-  plus an `appwrap.project.json` recording the template origin (user choice
-  `template` = `BlankPafApp`), the targeted PAF spec version (3.9 by
-  default; another version can be chosen at scaffold time and is recorded,
-  with the validator flagging the mismatch against the toolchain), and the
-  Advanced mode choice. No build is run.
-- **Wrapped binary** — the pre-existing wrap-a-folder flow, listed in the
-  picker for consistency. It has no separate implementation: choosing it
-  routes to the usual source-folder selection, and the project inferred from
-  that folder records `template` = `WrappedBinary`. The recording happens
-  only at inference — reopening a project never rewrites the template it was
-  created from, and folders chosen outside the template flow record nothing.
-
-### Placeholders and TODO diagnostics
-
-A blank scaffold must be valid immediately, so required fields carry valid
-placeholder values: the AppID is derived from the app name by the generator's
-convention (letters and digits, ending in `Portable`), `PackageVersion` is
-`1.0.0.0`, `[Control] Start` is `<AppID>.exe`, the category is `Utilities`.
-Values that still need the author — publisher, homepage, description,
-display version, and the launcher's `ProgramExecutable` (`TODO.exe`) —
-contain a `TODO` marker. Phase 5 adds one additive validator rule,
-`TodoPlaceholder`: any INI entry value containing `TODO` is reported as a
-**warning** naming the file, section and key, with a hint to replace it
-before publishing. The rule changes no existing severity, and a fresh blank
-scaffold validates with zero errors and only these TODO warnings (plus any
-info the chosen options imply). Scaffolded projects open in the Phase 2
-configuration editors directly — the wizard loads the created project and
-the panel is one click from the first page.
-
-### Custom-code starters and Advanced mode
-
-No `Custom.nsh` or installer custom code is scaffolded unless the new
-project's Advanced mode is on (chosen in the template panel, recorded in the
-project file, off by default). With it on, both starters are written as
-comment-only, inert files whose headers document how each is consumed —
-honestly, including the asymmetry: the launcher's `Custom.nsh` *is* included
-by the PortableApps.com Launcher when a launcher for the project is compiled
-from a portable profile, while a source-supplied
-`Other/Source/PortableApps.comInstallerCustom.nsh` is *not* consumed by
-AppWrap packaging (payloads containing one are rejected, and generated
-packages carry AppWrap's own guard hook at that path), so the installer
-starter is for use with the official installer and the validator's
-`SourceInstallerHook` warning applies to it as to any source hook.
-
-## What Phase 1 deliberately does not do
-
-- Editors and Advanced mode were Phase 2 work; they are described above. In
-  Phase 1 the validator ran from tests and the model API only.
-- No new build outputs: Phase 3 adds the "PAF Package" option. The project model
-  does not change any existing Installer / Portable / Both behaviour.
-- The snapshot hash is a change-detection aid recorded in the project file; it is
-  not a signature and is never used to gate a build.
+A failed Save As restores the original live project location, linked source, policy path and saved-file identity while preserving the original error and recovery paths. Source drafts remain unsaved and available. Build errors preserve bounded effective/generated source and deterministic copied-line origins under the private `Data/CompilerFailures` folder; generated/transformed diagnostics use an effective-file fallback.

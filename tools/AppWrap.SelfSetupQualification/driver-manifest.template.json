@@ -1,0 +1,10 @@
+{
+ "schemaVersion": 1,
+ "publisherSha256": "REPLACE_REVIEWED_TOOLS_PUBLISH_APPWRAP_SHA256",
+ "files": [
+  {"path":"Common.ps1","sha256":"REPLACE_REVIEWED_SOURCE_SHA256"},
+  {"path":"OwnedJob.cs","sha256":"REPLACE_REVIEWED_SOURCE_SHA256"},
+  {"path":"Prepare-ShippingScope.ps1","sha256":"REPLACE_REVIEWED_SOURCE_SHA256"},
+  {"path":"Run-ShippingLifecycle.ps1","sha256":"REPLACE_REVIEWED_SOURCE_SHA256"}
+ ]
+}

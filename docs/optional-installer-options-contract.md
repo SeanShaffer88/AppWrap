@@ -2,7 +2,7 @@
 
 Status: user requested all relevant options be available and clearly optional, and clarified startup/website finish choices apply to standard installers only. Controller approved the revised Standard6/Both8/Portable7 layout after the revised mockup link was shown, plus the narrow silent-upgrade ownership migration below. Scope excludes unrelated publisher/licensing/engine controls. This extends the original simple-wizard requirement; no raw directives, Advanced Mode, project editor or backend names are exposed. No new user approval pause is required.
 
-Mockup: `C:\Users\Sean Shaffer\Documents\Codex\2026-11-21\c\outputs\AppWrap-optional-controls-mockup.html` (self-contained, no remote assets/scripts). It shows Both-mode creator choices and three optional completion choices. It is a visual artifact, not installer execution evidence; actual native setup appearance remains native.
+Mockup: `%USERPROFILE%\Documents\Codex\2026-11-21\c\outputs\AppWrap-optional-controls-mockup.html` (self-contained, no remote assets/scripts). It shows Both-mode creator choices and three optional completion choices. It is a visual artifact, not installer execution evidence; actual native setup appearance remains native.
 
 ## Audit: meaningful knobs and fixed safeguards
 
@@ -74,8 +74,8 @@ Track cleanup through exact `[UninstallDelete] Type: files` entry with an owners
 
 ## Sources and activated skill rules
 
-- `C:\Users\Sean Shaffer\.codex\skills\ui-ux-pro-max\SKILL.md`: visible labels, optional/error clarity, contrast/focus and coherent semantic tokens; `docs/ui-polish-contract.md` remains visual baseline.
-- `C:\Users\Sean Shaffer\.agents\skills\api-and-interface-design\SKILL.md`: additive public input, validation at boundaries, explicit predictable errors.
+- `%USERPROFILE%\.codex\skills\ui-ux-pro-max\SKILL.md`: visible labels, optional/error clarity, contrast/focus and coherent semantic tokens; `docs/ui-polish-contract.md` remains visual baseline.
+- `%USERPROFILE%\.agents\skills\api-and-interface-design\SKILL.md`: additive public input, validation at boundaries, explicit predictable errors.
 - https://jrsoftware.org/inno-setup/documentation/topic_runsection.htm — native postinstall/unchecked/shellexec/skipifsilent behavior.
 - https://jrsoftware.org/inno-setup/documentation/topic_taskssection.htm — stable optional Tasks and unchecked defaults.
 - https://jrsoftware.org/inno-setup/documentation/topic_isxfunc_createshelllink.htm — supported shortcut API and recommendation for exact uninstall cleanup.

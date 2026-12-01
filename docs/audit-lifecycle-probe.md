@@ -4,7 +4,7 @@ Verdict: **approved for the exact owned local lifecycle test scope**, not a life
 
 ## Exact source and binaries
 
-Run root: `C:/Users/Sean Shaffer/Documents/Codex/2026-11-21/c/work/lifecycle-20261121-9f6a82c1`.
+Run root: `%USERPROFILE%/Documents/Codex/2026-11-21/c/work/lifecycle-20261121-9f6a82c1`.
 
 Product: `AppWrapLifecycle-20261121-9f6a82c1`; executable `AwProbe9f6a82c1.exe`.
 
@@ -24,7 +24,7 @@ Independent static Get-DllInfo reads return **exit 0**, valid PE32+ x64, no CLR 
 
 ## Reviewed execution boundaries
 
-Config.h permits writes strictly below the exact run root above or `C:/Users/Sean Shaffer/AppData/Local/Programs/AppWrapLifecycle202611219f6a82c1-54419841B98E`. `weakly_canonical` plus case-insensitive separator-bounded comparison checks executable and write paths. The executable does not call shell commands, launch other processes, access network or write registry. It reads only its selected resource/settings files and records bounded JSON.
+Config.h permits writes strictly below the exact run root above or `%USERPROFILE%/AppData/Local/Programs/AppWrapLifecycle202611219f6a82c1-54419841B98E`. `weakly_canonical` plus case-insensitive separator-bounded comparison checks executable and write paths. The executable does not call shell commands, launch other processes, access network or write registry. It reads only its selected resource/settings files and records bounded JSON.
 
 Arguments are captured with CommandLineToArgvW; `--record` remains subject to the compiled path allowlist, `--exit` permits 0..125, and `--hold` uses an owned Win32 message loop. Normal close/session events record reason and exit. Probe settings are created only if absent; resource checks distinguish v1/v2 and sibling/root resources. The test contract deliberately locates portable settings at package-root Data.
 

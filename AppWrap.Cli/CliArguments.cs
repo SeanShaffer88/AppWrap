@@ -80,18 +80,20 @@ public sealed class CliInvocation
 /// </summary>
 public static class CliArguments
 {
-    private static readonly string[] Roots = ["build", "test", "gui", "project", "config", "profile", "audit"];
+    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery"];
     private static readonly string[] GlobalSwitches = ["json", "dry-run", "verbose", "help", "version"];
 
-    public static bool SupportsDryRun(string command) => command is "build" or "project create";
+    public static bool SupportsDryRun(string command) => command is "build" or "batch" or "project create";
 
     private static CliOptionSpec Value(string name, string description) => new(name, true, description);
     private static CliOptionSpec Flag(string name, string description) => new(name, false, description);
 
     public static IReadOnlyDictionary<string, CliCommandSpec> Commands { get; } = new Dictionary<string, CliCommandSpec>
     {
+        ["batch"] = new("batch", "appwrap batch <manifest.json> [--continue-on-error] [--overwrite] [--dry-run]", "Preflight every project, then build the ordered local manifest.",
+            [Flag("continue-on-error", "Continue independent projects after per-project failures; aggregate partial results remain explicit."), Flag("overwrite", "Review replacement of the exact current preflight output identities."), Value("approve-sources", "Current invocation source approvals as JSON object mapping item IDs to exact review arrays.")], 1, 1, "<manifest.json>"),
         ["build"] = new("build",
-            "appwrap build --source <folder> [options]",
+            "appwrap build --source <folder> [options] [--dry-run]",
             "Package an application folder (the wizard's Build action).",
             [
                 Value("source", "Application folder to package (required)."),
@@ -114,12 +116,29 @@ public static class CliArguments
                 Value("profile", "Portable profile file (.json as saved by the wizard, or a launcher .ini) for portable modes."),
                 Value("audit-draft", "A draft profile saved by 'audit --draft' (reviewed and re-saved in the profile workspace): used as the build's portable profile for portable modes. Equivalent to --profile; the two cannot be combined."),
                 Value("project", "appwrap.project.json (or its folder): supplies default name/filename style and records the build."),
+                Value("preset", "Saved project used as an offline organization preset; --source supplies the linked application folder. No trust is imported."),
+                Value("save-project", "Explicit destination for complete versioned project saving after successful preflight. Dry runs never write it."),
+                Value("scratch", "Optional existing local volume/folder for private per-build scratch, including an already mounted RAM drive."),
+                Value("policy", "Local organization policy JSON; narrows formats, roots, source size and runtime capabilities."),
+                Value("source-kind", "RawApplicationFolder or ExistingPafProject; defaults to validated source layout inference."),
+                Value("launch-kind", "Application, ProfileDefined or DataOnly; never invents a source executable."),
+                Value("package-kind", "Application, AppPlugin or CommonFilesPlugin; plugin output consumes plugininstaller.ini."),
+                Value("standard-script", "Local authored ISS draft; closed captured-source policy applies."),
+                Value("setup-icon", "Independent setup executable icon selection; captured for every output."),
+                Value("approve-sources", "Explicit JSON array of exact relativePath/sha256/purpose/scope approvals for this invocation only. Dry-run reports review hashes."),
+                Flag("acknowledge-force-cleanup", "Explicit current-invocation acknowledgement for selected force-cleanup rules; never imported from a project/profile."),
+                Flag("preview", "Include resolved generated source previews in JSON preflight output."),
                 Flag("overwrite", "Replace existing output files/folders (the wizard asks; the CLI requires this flag)."),
             ], 0, 0, ""),
+        ["recipe build"] = new("recipe build", "appwrap recipe build <recipe.json> --sha256 <reviewed-hash> --output <file> [--overwrite]", "Compile an exported canonical PAF recipe fully offline.",
+            [Value("sha256", "Required independently reviewed SHA-256 of this exact recipe."), Value("output", "Destination .paf.exe file."), Value("scratch", "Existing short local scratch folder without links, separate from source/backend/output. Uses a unique owned child."), Value("approve-sources", "Exact current-invocation runtime source review JSON; saved trust is never imported."), Flag("overwrite", "Explicitly review replacement of the current output identity.")], 1, 1, "<recipe.json>"),
+        ["recovery inspect"] = new("recovery inspect", "appwrap recovery inspect <publication-map.json>", "Read a retained publication map and recovery guidance; makes no changes.", [], 1, 1, "<publication-map.json>"),
         ["project validate"] = new("project validate",
             "appwrap project validate <folder-or-project-file>",
             "Run the PAF validator over a project folder and print field-level diagnostics.",
             [], 1, 1, "<folder-or-project-file>"),
+        ["project export-sources"] = new("project export-sources", "appwrap project export-sources <project-or-folder> --output <new-folder>", "Export exact authored drafts into a new folder while keeping the application linked.",
+            [Value("output", "Required new destination outside the linked application folder; no existing files are replaced.")], 1, 1, "<project-or-folder>"),
         ["project info"] = new("project info",
             "appwrap project info <folder-or-project-file>",
             "Summarize the project stored at (or inferred for) a folder.",
@@ -131,7 +150,7 @@ public static class CliArguments
                 Value("template", "blank (default) scaffolds a new PAF project; wrapped records the wrap-a-folder template for an existing app folder."),
                 Value("name", "App name (default: the folder name)."),
                 Value("app-id", "AppID; must match the ID AppWrap derives from the name."),
-                Flag("advanced", "Start the blank project with Advanced mode on (writes the inert custom-code starters)."),
+                Flag("advanced", "Start the blank project with Advanced mode on (runtime-source starters require exact review before building)."),
             ], 1, 1, "<folder>"),
         ["config list"] = new("config list",
             "appwrap config list <folder> [document]",
@@ -383,7 +402,7 @@ public static class CliHelp
             "",
             "Global options (accepted anywhere):",
             "  --json       Print one JSON object: { ok, command, exitCode, result, diagnostics, error }.",
-            "  --dry-run    For build and project create: validate the plan without writing anything.",
+            $"  --dry-run    For {string.Join(", ", CliArguments.Commands.Keys.Where(CliArguments.SupportsDryRun))}: validate the plan without writing. Other commands reject it.",
             "  --verbose    Progress lines on stderr (stdout stays machine-clean).",
             "  --help       Help for the command (or this text).",
             "  --version    Print the AppWrap version.",
@@ -410,7 +429,8 @@ public static class CliHelp
         }
         if (CliArguments.Notes.TryGetValue(commandKey, out var notes)) { lines.Add(""); lines.AddRange(notes); }
         lines.Add("");
-        lines.Add("Global: --json, --dry-run (build and project create), --verbose, --help, --version. Exit codes: 0 ok · 2 usage · 3 validation · 4 failure.");
+        lines.Add(CliArguments.SupportsDryRun(commandKey) ? "--dry-run validates this command's plan without writing." : "This command rejects --dry-run; it is not a supported preview operation.");
+        lines.Add($"Global: --json, --dry-run ({string.Join(", ", CliArguments.Commands.Keys.Where(CliArguments.SupportsDryRun))}), --verbose, --help, --version. Exit codes: 0 ok · 2 usage · 3 validation · 4 failure.");
         return lines;
     }
 }

@@ -8,10 +8,24 @@ namespace AppWrap.Imaging;
 
 public static class ImageAssets
 {
+    /// <summary>Runs bounded native image work away from the UI on an owned STA thread.</summary>
+    public static Task<T> RunOnStaAsync<T>(Func<T> operation, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try { token.ThrowIfCancellationRequested(); var value = operation(); token.ThrowIfCancellationRequested(); completion.TrySetResult(value); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { completion.TrySetCanceled(token); }
+            catch (Exception error) { completion.TrySetException(error); }
+        }) { IsBackground = true, Name = "AppWrap branding conversion" };
+        thread.SetApartmentState(ApartmentState.STA); thread.Start(); return completion.Task;
+    }
+
     public static BitmapSource Load(string path)
     {
-        if (new FileInfo(path).Length > 32 * 1024 * 1024) throw new IOException("Choose an image smaller than 32 MB.");
         using var stream = File.OpenRead(path);
+        if (stream.Length > 32 * 1024 * 1024) throw new IOException("Choose an image smaller than 32 MB.");
         var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnDemand);
         if (decoder.Frames.Count > 64) throw new IOException("Choose a still image or an icon with at most 64 frames.");
         var frame = decoder.Frames.OrderByDescending(f => f.PixelWidth).First();
@@ -99,9 +113,23 @@ public static class ImageAssets
         return memory.ToArray();
     }
 
+    /// <summary>The exact frozen 164 x 314 BGR24 crop written by WriteSidebar.</summary>
+    public static BitmapSource PreviewSidebar(string sourcePath)
+    {
+        var frame = new FormatConvertedBitmap(Fit(Load(sourcePath), 164, 314, crop: true), PixelFormats.Bgr24, null, 0);
+        frame.Freeze(); return frame;
+    }
+
+    /// <summary>The actual bounded icon render, including aspect-fit margins.</summary>
+    public static BitmapSource PreviewIcon(string? sourcePath, int size = 128)
+    {
+        if (size is < 1 or > 256) throw new ArgumentOutOfRangeException(nameof(size));
+        return Fit(sourcePath == null ? DefaultIcon() : Load(sourcePath), size, size);
+    }
+
     public static void WriteSidebar(string sourcePath, string outputPath)
     {
-        var source = Fit(Load(sourcePath), 164, 314, crop: true);
+        var source = PreviewSidebar(sourcePath);
         var frame = new FormatConvertedBitmap(source, PixelFormats.Bgr24, null, 0);
         var encoder = new BmpBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(frame)); using var file = File.Create(outputPath); encoder.Save(file);
     }

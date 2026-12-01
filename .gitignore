@@ -10,3 +10,25 @@ third_party/portableapps-prepfailed*/
 !third_party/**/README.md
 !third_party/**/provenance.json
 native/UpgradeGuard/*.obj
+cache/branding-preparation/
+outputs/remediation/
+
+# Prepared third-party executable closures remain local pending redistribution review.
+third_party/engines/**
+!third_party/engines/**/
+!third_party/engines/**/*.md
+!third_party/engines/**/*.txt
+!third_party/engines/**/LICENSE
+!third_party/engines/**/LICENSE.*
+!third_party/engines/**/COPYING*
+!third_party/engines/**/provenance.json
+
+# Keep source acquisition receipts reviewable, not third-party source archive payloads.
+third_party/sources/**
+!third_party/sources/**/
+!third_party/sources/**/README.md
+!third_party/sources/**/manifest.json
+
+# Generated intermediates from the original AppWrap CLI shim build.
+native/AppWrapCliShim.obj
+native/AppWrapCliShim.res

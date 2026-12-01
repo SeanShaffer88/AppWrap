@@ -4,23 +4,28 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using AppWrap.Build;
 using AppWrap.Core;
+using AppWrap.Core.Wizard;
 using Microsoft.Win32;
 
 namespace AppWrap.Gui;
 
 public partial class MainWindow
 {
-    private enum BuildSelection { Standard, Portable, Both, PafPackage }
-    private BuildSelection Selection => BothMode.IsChecked == true ? BuildSelection.Both : PafMode.IsChecked == true ? BuildSelection.PafPackage : PortableMode.IsChecked == true ? BuildSelection.Portable : BuildSelection.Standard;
-    private bool IsBoth => Selection == BuildSelection.Both;
-    private bool IsPaf => Selection == BuildSelection.PafPackage;
-    private bool UsesPortable => Selection != BuildSelection.Standard;
+    private IReadOnlyList<OutputMode> ActiveTargets => Authoring.Targets.AsReadOnly();
+    private bool IsBoth => ActiveTargets.Count > 1;
+    private bool IsPaf => ActiveTargets.Count == 1 && ActiveTargets.Contains(OutputMode.PafPackage);
+    private bool UsesPortable => ActiveTargets.Any(t => t != OutputMode.Standard);
+    private string SelectionKey => IsBoth && ActiveTargets.Count == 2 && UsesStandard && ActiveTargets.Contains(OutputMode.PortableApps) ? "Both"
+        : ActiveTargets.Count == 1 ? Mode == OutputMode.PortableApps ? "Portable" : Mode == OutputMode.PafPackage ? "PafPackage" : "Standard"
+        : string.Join("+", ActiveTargets.OrderBy(t => t));
     private bool FolderDestination => IsBoth || IsPaf;
     private string PafFolderName => PackageNaming.GetFolderName(name.Trim());
-    private string PafDestination => Path.Combine(outputFolder, PafFolderName);
+    private string PafDestination => Authoring.OutputPaths.TryGetValue(OutputMode.PafPackage, out var chosen) && !string.IsNullOrWhiteSpace(chosen) ? chosen : Path.Combine(outputFolder, PafFolderName);
     private PackageNamingStyle namingStyle = PackageNamingStyle.NameVersionSetup;
     private string outputFolder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
     private bool destinationChosen;
+    private string OutputDraftKey => "OutputLocationDraft:" + SelectionKey;
+    private string InvalidOutputDraftKey => "Invalid:OutputLocation:" + SelectionKey;
     private TextBox? outputLocationDisplay;
     private readonly List<(OutputMode Mode, TextBlock Text)> filenamePreviews = [];
 
@@ -29,6 +34,18 @@ public partial class MainWindow
     /// <summary>The destination AppWrap suggested at the last render — the baseline the reconciliation rule compares a chosen destination against.</summary>
     private string suggestedOutput = "";
     private string SuggestedDestination() => Path.Combine(outputFolder, GeneratedName(Mode));
+    private string DefaultTargetPath(OutputMode mode, string folder) => Path.Combine(folder, mode == OutputMode.PafPackage ? PafFolderName : GeneratedName(mode));
+    private string EffectiveTargetPath(OutputMode mode) => Authoring.OutputPaths.TryGetValue(mode, out var selected) && !string.IsNullOrWhiteSpace(selected) ? selected : DefaultTargetPath(mode, outputFolder);
+    private void RelocateGeneratedOutputs(string folder)
+    {
+        foreach (var mode in ActiveTargets)
+        {
+            var key = "Workflow.GeneratedOutput." + mode;
+            if (!Authoring.OutputPaths.TryGetValue(mode, out var selected) || Authoring.RawFields.TryGetValue(key, out var generated) && WizardPaths.SamePath(selected, generated))
+            { Authoring.OutputPaths[mode] = DefaultTargetPath(mode, folder); Authoring.RawFields[key] = Authoring.OutputPaths[mode]; }
+        }
+        outputFolder = folder;
+    }
 
     /// <summary>
     /// The destination AppWrap would suggest for the current fields, or
@@ -69,6 +86,15 @@ public partial class MainWindow
             if (Path.GetDirectoryName(Path.GetFullPath(basis)) is { Length: > 0 } folder) outputFolder = folder;
         }
         suggestedOutput = next;
+        foreach (var mode in ActiveTargets)
+        {
+            var key = "Workflow.GeneratedOutput." + mode;
+            if (Authoring.RawFields.TryGetValue(key, out var previous) && Authoring.OutputPaths.TryGetValue(mode, out var chosen) && WizardPaths.SamePath(previous, chosen))
+            {
+                try { var generated = DefaultTargetPath(mode, outputFolder); Authoring.OutputPaths[mode] = generated; Authoring.RawFields[key] = generated; if (mode == Mode && !IsPaf) output = generated; }
+                catch (UserInputException) { /* Keep the last valid suggestion while the name/version is incomplete. */ }
+            }
+        }
     }
 
     /// <summary>
@@ -80,28 +106,30 @@ public partial class MainWindow
     /// </summary>
     private void CommitOutputText(string text)
     {
+        Authoring.RawFields[OutputDraftKey] = text;
         var typed = WizardPaths.NormalizePathText(text);
-        if (typed.Length == 0) { Render(); return; }
+        if (typed.Length == 0) { destinationChosen = false; Authoring.RawFields[InvalidOutputDraftKey] = "Choose a package destination."; InvalidateReviewedPlan(); Render(); return; }
         try
         {
             var full = Path.GetFullPath(Path.IsPathRooted(typed) ? typed : Path.Combine(outputFolder, typed));
             if (FolderDestination)
             {
-                if (WizardPaths.SamePath(full, outputFolder) && destinationChosen) { Render(); return; }
-                outputFolder = full;
+                if (WizardPaths.SamePath(full, outputFolder) && destinationChosen) { Authoring.RawFields.Remove(InvalidOutputDraftKey); Authoring.RawFields.Remove(OutputDraftKey); CommitOutputChoices(); Render(); return; }
+                RelocateGeneratedOutputs(full);
             }
             else
             {
-                if (WizardPaths.SamePath(full, SingleDestination) && destinationChosen) { Render(); return; }
+                if (WizardPaths.SamePath(full, SingleDestination) && destinationChosen) { Authoring.RawFields.Remove(InvalidOutputDraftKey); Authoring.RawFields.Remove(OutputDraftKey); CommitOutputChoices(); Render(); return; }
                 output = full;
+                Authoring.OutputPaths[Mode] = full; Authoring.RawFields.Remove("Workflow.GeneratedOutput." + Mode);
                 if (Path.GetDirectoryName(full) is { Length: > 0 } folder) outputFolder = folder;
             }
-            destinationChosen = true;
+            destinationChosen = true; Authoring.RawFields.Remove(InvalidOutputDraftKey); Authoring.RawFields.Remove(OutputDraftKey); CommitOutputChoices();
             Render();
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            Render();
+            Authoring.RawFields[InvalidOutputDraftKey] = ex.Message;
             ShowError(new UserInputException("That location is not a valid path. Check it and try again."));
         }
     }
@@ -109,100 +137,75 @@ public partial class MainWindow
     private void RenderOutput(StackPanel panel)
     {
         filenamePreviews.Clear();
-        Question.Text = IsBoth ? "Where should we save the packages?" : IsPaf ? "Where should the PAF package folder be created?" : Mode == OutputMode.Standard ? "Where should the installer be saved?" : "Where should the portable package be saved?";
-        Hint.Text = IsBoth ? "One build creates both files from the same app folder." : IsPaf ? "A PAF Package is a folder, not a file: the official PortableApps.com Installer turns it into the final package. AppWrap's own installers remain the default choices." : "Choose a filename style and location, then click Build.";
+        Question.Text = IsBoth ? "Where should we save the outputs?" : IsPaf ? "Where should the portable app folder be created?" : Mode == OutputMode.Standard ? "Where should the installer be saved?" : "Where should the portable package be saved?";
+        Hint.Text = IsBoth ? "Outputs: " + WorkflowStart.Summary(Authoring) + ". Custom paths are retained; choosing a shared folder relocates generated defaults only." : IsPaf ? "Creates a portable app folder with its root launcher, development files and offline package recipe. Test its behavior separately." : "Choose a filename style and location, then review the complete plan before building.";
         if (!IsPaf)
         {
             var namingRow = new Grid { Margin = new(0, 0, 0, 8) };
             namingRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); namingRow.ColumnDefinitions.Add(new());
             var namingLabel = Label("Filename style"); namingLabel.Margin = new(0, 0, 14, 0); namingLabel.VerticalAlignment = VerticalAlignment.Center;
             namingRow.Children.Add(namingLabel);
-            var styles = Identify(new ComboBox { ItemsSource = PackageNaming.Labels, SelectedIndex = (int)namingStyle, FontSize = 13, MinHeight = 38, Height = 40 }, "NamingStyle");
+            var styles = Identify(new ComboBox { ItemsSource = PackageNaming.Labels, SelectedIndex = (int)namingStyle, FontSize = 16, MinHeight = 38, Height = 40 }, "NamingStyle");
             styles.SelectionChanged += (_, _) => { if (styles.SelectedIndex < 0) return; namingStyle = (PackageNamingStyle)styles.SelectedIndex; InvalidateOutputName(); UpdateOutputPreview(); };
             Grid.SetColumn(styles, 1); namingRow.Children.Add(styles); panel.Children.Add(namingRow);
         }
         var location = new Grid(); location.ColumnDefinitions.Add(new()); location.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var value = FolderDestination ? outputFolder : SingleDestination;
+        var value = Authoring.RawFields.TryGetValue(OutputDraftKey, out var locationDraft) ? locationDraft : FolderDestination ? outputFolder : SingleDestination;
         suggestedOutput = TrySuggestedDestination() ?? "";
-        var path = Identify(new TextBox { Text = value, ToolTip = "Type or paste a path, or use the button to browse", Style = null, BorderThickness = new(0), Background = Brushes.Transparent, FontFamily = MonoFont, IsReadOnly = false, Padding = new(0, 6, 8, 6), FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center }, FolderDestination ? "OutputFolder" : "OutputPath");
+        var path = Identify(new TextBox { Text = value, ToolTip = "Type or paste a path, or use the button to browse", Style = null, BorderThickness = new(0), Background = Brushes.Transparent, FontFamily = MonoFont, IsReadOnly = false, Padding = new(0, 6, 8, 6), FontSize = 16, VerticalContentAlignment = VerticalAlignment.Center }, FolderDestination ? "OutputFolder" : "OutputPath");
         path.SetResourceReference(Control.ForegroundProperty, "Text"); location.Children.Add(path);
         WirePathCommit(path, CommitOutputText);
         outputLocationDisplay = path;
-        var choose = Identify(new Button { Content = FolderDestination ? "Choose folder…" : "Save as…", Padding = new(12, 6, 12, 6), MinHeight = 40, FontSize = 13 }, FolderDestination ? "BrowseOutputFolder" : "BrowseOutputPath");
+        var choose = Identify(new Button { Content = FolderDestination ? "Choose folder…" : "Save as…", Padding = new(12, 6, 12, 6), MinHeight = 40, FontSize = 16 }, FolderDestination ? "BrowseOutputFolder" : "BrowseOutputPath");
         choose.Click += (_, _) => BrowseOutput(); Grid.SetColumn(choose, 1); location.Children.Add(choose);
         var locationCard = new Border { Child = location, CornerRadius = new(4), Padding = new(10, 4, 4, 4), BorderThickness = new(1), Margin = new(0, 0, 0, 8) };
         locationCard.SetResourceReference(Border.BackgroundProperty, "InputSurface"); locationCard.SetResourceReference(Border.BorderBrushProperty, "Border"); panel.Children.Add(locationCard);
-        if (IsBoth) { FilenamePreview(panel, "Installer", GeneratedName(OutputMode.Standard), OutputMode.Standard); FilenamePreview(panel, "Portable", GeneratedName(OutputMode.PortableApps), OutputMode.PortableApps); }
-        else if (IsPaf) FilenamePreview(panel, "Folder", PafFolderName, OutputMode.PafPackage);
-        else FilenamePreview(panel, "Filename", Path.GetFileName(SingleDestination), Mode);
+        foreach (var mode in ActiveTargets) FilenamePreview(panel, mode == OutputMode.Standard ? "Setup" : mode == OutputMode.PortableApps ? "Installer" : "Folder", EffectiveTargetPath(mode), mode);
+        var editPaths = SmallButton("Edit Each Output Path…", "EditTargetOutputs"); editPaths.Click += (_, _) => EditTargetOutputPaths(); panel.Children.Add(editPaths);
     }
 
     private void UpdateOutputPreview()
     {
         if (outputLocationDisplay != null) { outputLocationDisplay.Text = FolderDestination ? outputFolder : SingleDestination; outputLocationDisplay.ToolTip = "Type or paste a path, or use the button to browse"; }
         suggestedOutput = TrySuggestedDestination() ?? "";
-        foreach (var preview in filenamePreviews) { preview.Text.Text = IsBoth ? GeneratedName(preview.Mode) : IsPaf ? PafFolderName : Path.GetFileName(SingleDestination); preview.Text.ToolTip = preview.Text.Text; }
+        foreach (var preview in filenamePreviews) { preview.Text.Text = EffectiveTargetPath(preview.Mode); preview.Text.ToolTip = preview.Text.Text; }
+    }
+    private void EditTargetOutputPaths()
+    {
+        var dialog = new Window { Owner = this, Title = "Exact Output Paths", Width = Math.Min(950, SystemParameters.WorkArea.Width), Height = Math.Min(380, SystemParameters.WorkArea.Height), Background = Background, Foreground = Foreground, FontSize = 18, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var panel = new StackPanel { Margin = new(20) }; var selected = ActiveTargets.FirstOrDefault();
+        var targets = Identify(new ComboBox { ItemsSource = ActiveTargets.Select(mode => new { Mode = mode, Label = WorkflowStart.TargetLabel(mode) }).ToArray(), DisplayMemberPath = "Label", SelectedValuePath = "Mode", SelectedValue = selected, FontSize = 18, MinHeight = 40 }, "ExactOutputTarget"); panel.Children.Add(targets);
+        var path = Identify(new TextBox { Text = EffectiveTargetPath(selected), FontSize = 18, MinHeight = 42, Margin = new(0, 10, 0, 10) }, "ExactOutputPath"); panel.Children.Add(path);
+        var status = new TextBlock { FontSize = 16, MaxHeight = 48, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis }; panel.Children.Add(status);
+        var loading = false;
+        void LoadPath() { loading = true; try { path.Text = Authoring.RawFields.TryGetValue("Workflow.OutputDraft." + selected, out var draft) ? draft : EffectiveTargetPath(selected); } finally { loading = false; } }
+        targets.SelectionChanged += (_, _) => { if (targets.SelectedValue is OutputMode mode) { selected = mode; status.Text = ""; LoadPath(); } };
+        path.TextChanged += (_, _) => { if (!loading) { Authoring.RawFields["Workflow.OutputDraft." + selected] = path.Text; InvalidateReviewedPlan(); } };
+        var apply = SmallButton("Apply Exact Path", "ApplyTargetOutputPath"); apply.Click += (_, _) =>
+        {
+            try { var full = Path.GetFullPath(path.Text); InputRules.SafePath(full); Authoring.OutputPaths[selected] = full; Authoring.RawFields.Remove("Workflow.GeneratedOutput." + selected); Authoring.RawFields.Remove("Workflow.OutputDraft." + selected); RestoreOutputForTarget(); destinationChosen = true; InvalidateReviewedPlan(); status.Text = "Exact path applied. Build Plan will validate this destination."; }
+            catch (Exception error) { status.Text = error.Message; ShowError(error); }
+        }; panel.Children.Add(apply);
+        var done = SmallButton("Done — Drafts Kept", "TargetOutputsDone"); done.Click += (_, _) => dialog.Close(); panel.Children.Add(done); dialog.Closed += (_, _) => Render(); dialog.Content = panel; StyleOwnedWindow(dialog); LoadPath(); dialog.ShowDialog();
     }
 
     private void FilenamePreview(StackPanel panel, string label, string value, OutputMode mode)
     {
         var row = new Grid { Margin = new(0, 1, 0, 1) }; row.ColumnDefinitions.Add(new() { Width = new GridLength(76) }); row.ColumnDefinitions.Add(new());
-        var caption = Label(label); caption.FontSize = 12; caption.Margin = new(0); row.Children.Add(caption);
-        var preview = new TextBlock { Text = value, ToolTip = value, FontSize = 13, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+        var caption = Label(label); caption.FontSize = 16; caption.Margin = new(0); row.Children.Add(caption);
+        var preview = new TextBlock { Text = value, ToolTip = value, FontSize = 16, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
         filenamePreviews.Add((mode, preview));
         Grid.SetColumn(preview, 1); row.Children.Add(preview); panel.Children.Add(row);
     }
 
-    private AppWrapInput OutputInput(OutputMode mode, string path) => new(source, name.Trim(), version.Trim(), executable, startMenu, desktop, path, mode, mode is OutputMode.PortableApps or OutputMode.PafPackage ? icon : null, mode == OutputMode.PortableApps ? sidebar : null, mode == OutputMode.Standard ? StandardInstallerOptions.Normalize(CurrentStandardOptions) : null, mode is OutputMode.PortableApps or OutputMode.PafPackage ? profileState.EffectiveProfile : null);
+    private AppWrapInput OutputInput(OutputMode mode, string path) => new(source, name, version, executable, startMenu, desktop, path, mode,
+        icon, sidebar, Authoring.StandardOptions, mode == OutputMode.Standard ? null : profileState.EffectiveProfile,
+        Authoring.SourceKind, projectSession?.Documents.Select(d => new AppWrap.Core.Projects.ProjectDocumentDraft(d.Id, d.RelativePath, d.Language, d.Text)).ToArray(), Authoring.StandardSetup, Authoring.ScratchRoot,
+        null, setupIcon, Authoring.LaunchKind, Authoring.PackageKind);
 
     private async Task<bool> BuildSelectionAsync()
     {
         if (!destinationChosen) throw new UserInputException("Choose a location for your finished package first.");
-        var inputs = IsBoth
-            ? new[] { OutputInput(OutputMode.Standard, Path.Combine(outputFolder, GeneratedName(OutputMode.Standard))), OutputInput(OutputMode.PortableApps, Path.Combine(outputFolder, GeneratedName(OutputMode.PortableApps))) }
-            : IsPaf
-            ? new[] { OutputInput(OutputMode.PafPackage, PafDestination) }
-            : new[] { OutputInput(Mode, SingleDestination) };
-        foreach (var input in inputs) InputRules.Validate(input);
-        var projectWarning = await SaveProjectBeforeBuildAsync();
-        OutputIdentity[] identities = [];
-        if (!IsPaf)
-        {
-            Scanning(true);
-            try { identities = await Task.Run(() => inputs.Select(i => OutputIdentity.Capture(i.OutputPath)).ToArray()); }
-            finally { Scanning(false); }
-        }
-        var targets = IsPaf
-            ? new[] { PafFolderName + (Directory.Exists(PafDestination) ? " — replace existing folder" : " — new folder") }
-            : identities.Select(i => Path.GetFileName(i.Path) + (i.Exists ? " — replace existing file" : " — new file")).ToArray();
-        if (IsPaf ? Directory.Exists(PafDestination) : identities.Any(i => i.Exists))
-        {
-            if (MessageBox.Show(this, "Build these packages?\n\n" + string.Join("\n", targets), "Replace existing packages", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return false;
-        }
-        busy = true; cancellation = new(); Render();
-        try
-        {
-            var service = new BuildService(AppContext.BaseDirectory, StateDirectory);
-            if (IsBoth)
-            {
-                var result = await Task.Run(() => service.BuildBothAsync(inputs[0], inputs[1], cancellation.Token, overwriteExisting: true, expectedOutputs: identities));
-                cleanupWarning = result.CleanupWarning; output = result.Standard.OutputPath + "\n" + result.Portable.OutputPath;
-            }
-            else if (IsPaf)
-            {
-                var result = await Task.Run(() => service.BuildAsync(inputs[0], cancellation.Token));
-                cleanupWarning = result.CleanupWarning; output = result.OutputPath;
-            }
-            else
-            {
-                var result = await Task.Run(() => service.BuildAsync(inputs[0], cancellation.Token, expectedOutput: identities[0]));
-                cleanupWarning = result.CleanupWarning; output = result.OutputPath;
-            }
-            var recordWarning = await RecordProjectBuildAsync(inputs.Select(i => i.Mode));
-            var warnings = new[] { projectWarning, recordWarning, cleanupWarning }.Where(w => !string.IsNullOrEmpty(w)).ToList();
-            cleanupWarning = warnings.Count == 0 ? null : string.Join("\n", warnings);
-            finished = true; return true;
-        }
-        finally { busy = false; cancellation.Dispose(); cancellation = null; }
+        await ReviewPlanAsync(); return false;
     }
 }

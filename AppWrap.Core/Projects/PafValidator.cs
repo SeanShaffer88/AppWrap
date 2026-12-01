@@ -60,92 +60,98 @@ public static class PafValidator
             Add(PafDiagnosticSeverity.Info, "MissingOtherDirectory", PafLayout.OtherDirectory, null, null,
                 "The project has no Other folder.", "Other is optional; it holds source and license material when present.");
 
-        // --- appinfo.ini ------------------------------------------------------
+        var pluginPath = "App/AppInfo/plugininstaller.ini";
+        var pluginMetadata = project?.Authoring?.PackageKind is PortablePackageKind.AppPlugin or PortablePackageKind.CommonFilesPlugin
+            || (!File.Exists(Path.Combine(fullRoot, PafLayout.AppInfoPath)) && (File.Exists(Path.Combine(fullRoot, pluginPath)) || inMemoryDocuments?.ContainsKey(pluginPath) == true));
+        var metadataPath = pluginMetadata ? pluginPath : PafLayout.AppInfoPath;
+
+        // --- appinfo.ini or plugininstaller.ini -------------------------------
         string? appId = null;
-        var appInfo = ReadIni(fullRoot, PafLayout.AppInfoPath, diagnostics, inMemoryDocuments);
-        if (appInfo is null && !File.Exists(Path.Combine(fullRoot, "App", "AppInfo", "appinfo.ini"))
-            && !(inMemoryDocuments?.ContainsKey(PafLayout.AppInfoPath) ?? false))
-            Add(PafDiagnosticSeverity.Warning, "MissingAppInfo", PafLayout.AppInfoPath, null, null,
+        var appInfo = ReadIni(fullRoot, metadataPath, diagnostics, inMemoryDocuments);
+        if (appInfo is null && !File.Exists(Path.Combine(fullRoot, metadataPath))
+            && !(inMemoryDocuments?.ContainsKey(metadataPath) ?? false))
+            Add(PafDiagnosticSeverity.Warning, "MissingAppInfo", metadataPath, null, null,
                 "The project has no appinfo.ini.", "AppWrap generates appinfo.ini from the wizard answers when packaging; add one to control the package metadata directly.");
         if (appInfo is not null)
         {
             var formatType = appInfo.GetValue("Format", "Type");
             if (formatType is null)
-                Add(PafDiagnosticSeverity.Warning, "MissingFormatType", PafLayout.AppInfoPath, "Format", "Type",
+                Add(PafDiagnosticSeverity.Warning, "MissingFormatType", metadataPath, "Format", "Type",
                     "appinfo.ini does not declare its format type.", "Set [Format] Type=PortableApps.comFormat.");
             else if (!string.Equals(formatType, "PortableApps.comFormat", StringComparison.Ordinal))
-                Add(PafDiagnosticSeverity.Error, "WrongFormatType", PafLayout.AppInfoPath, "Format", "Type",
+                Add(PafDiagnosticSeverity.Error, "WrongFormatType", metadataPath, "Format", "Type",
                     $"appinfo.ini declares format type '{formatType}', which the PortableApps.com toolchain does not read.", "Set [Format] Type=PortableApps.comFormat.");
             var formatVersion = appInfo.GetValue("Format", "Version");
             if (formatVersion is not null && project is not null && !string.Equals(formatVersion, project.PafSpecVersion, StringComparison.Ordinal))
-                Add(PafDiagnosticSeverity.Info, "FormatVersionDiffersFromProject", PafLayout.AppInfoPath, "Format", "Version",
+                Add(PafDiagnosticSeverity.Info, "FormatVersionDiffersFromProject", metadataPath, "Format", "Version",
                     $"appinfo.ini targets PAF {formatVersion} but the project targets PAF {project.PafSpecVersion}.", "Align [Format] Version with the project's targeted PAF version, or update the project.");
 
             Require(appInfo, "Details", "Name", "MissingName", "appinfo.ini does not name the application.", "Set [Details] Name to the application's display name.");
+            if (pluginMetadata) Require(appInfo, "Details", "PluginName", "MissingPluginName", "plugininstaller.ini does not name the component.", "Set [Details] PluginName to the actual component name.");
             appId = appInfo.GetValue("Details", "AppID");
             if (string.IsNullOrWhiteSpace(appId))
-                Add(PafDiagnosticSeverity.Error, "MissingAppId", PafLayout.AppInfoPath, "Details", "AppID",
+                Add(PafDiagnosticSeverity.Error, "MissingAppId", metadataPath, "Details", "AppID",
                     "appinfo.ini does not declare an AppID.", "Set [Details] AppID to the package identity (letters and digits, ending in 'Portable' by convention).");
             else if (appId.Any(c => !char.IsAsciiLetterOrDigit(c)))
-                Add(PafDiagnosticSeverity.Warning, "UnusualAppId", PafLayout.AppInfoPath, "Details", "AppID",
+                Add(PafDiagnosticSeverity.Warning, "UnusualAppId", metadataPath, "Details", "AppID",
                     $"AppID '{appId}' contains characters other than letters and digits.", "Use letters and digits only; the launcher and installer derive file names from the AppID.");
             if (string.IsNullOrWhiteSpace(appInfo.GetValue("Details", "Publisher")))
-                Add(PafDiagnosticSeverity.Warning, "MissingPublisher", PafLayout.AppInfoPath, "Details", "Publisher",
+                Add(PafDiagnosticSeverity.Warning, "MissingPublisher", metadataPath, "Details", "Publisher",
                     "appinfo.ini does not name a publisher.", "Set [Details] Publisher to the person or organisation publishing the package.");
             var category = appInfo.GetValue("Details", "Category");
             if (string.IsNullOrWhiteSpace(category))
-                Add(PafDiagnosticSeverity.Warning, "MissingCategory", PafLayout.AppInfoPath, "Details", "Category",
+                Add(PafDiagnosticSeverity.Warning, "MissingCategory", metadataPath, "Details", "Category",
                     "appinfo.ini does not declare a category.", "Set [Details] Category to one of: " + string.Join(", ", Categories) + ".");
             else if (!Categories.Contains(category))
-                Add(PafDiagnosticSeverity.Warning, "UnknownCategory", PafLayout.AppInfoPath, "Details", "Category",
+                Add(PafDiagnosticSeverity.Warning, "UnknownCategory", metadataPath, "Details", "Category",
                     $"Category '{category}' is not a PortableApps.com category.", "Use one of: " + string.Join(", ", Categories) + ".");
             if (string.IsNullOrWhiteSpace(appInfo.GetValue("Details", "Description")))
-                Add(PafDiagnosticSeverity.Warning, "MissingDescription", PafLayout.AppInfoPath, "Details", "Description",
+                Add(PafDiagnosticSeverity.Warning, "MissingDescription", metadataPath, "Details", "Description",
                     "appinfo.ini does not describe the application.", "Set [Details] Description to a one-line summary of what the app does.");
             if (string.IsNullOrWhiteSpace(appInfo.GetValue("Details", "Homepage")))
-                Add(PafDiagnosticSeverity.Info, "MissingHomepage", PafLayout.AppInfoPath, "Details", "Homepage",
+                Add(PafDiagnosticSeverity.Info, "MissingHomepage", metadataPath, "Details", "Homepage",
                     "appinfo.ini does not give a homepage.", "Set [Details] Homepage to the application's website, if it has one.");
 
             var packageVersion = appInfo.GetValue("Version", "PackageVersion");
             if (string.IsNullOrWhiteSpace(packageVersion))
-                Add(PafDiagnosticSeverity.Error, "MissingPackageVersion", PafLayout.AppInfoPath, "Version", "PackageVersion",
+                Add(PafDiagnosticSeverity.Error, "MissingPackageVersion", metadataPath, "Version", "PackageVersion",
                     "appinfo.ini does not declare a package version.", "Set [Version] PackageVersion to a numeric version such as 1.2.0.0.");
             else
             {
                 try { InputRules.PackageVersion(packageVersion); }
                 catch (UserInputException)
                 {
-                    Add(PafDiagnosticSeverity.Error, "InvalidPackageVersion", PafLayout.AppInfoPath, "Version", "PackageVersion",
+                    Add(PafDiagnosticSeverity.Error, "InvalidPackageVersion", metadataPath, "Version", "PackageVersion",
                         $"PackageVersion '{packageVersion}' is not a numeric version.", "Use one to four numbers separated by dots, each from 0 to 65535 (for example 1.2.0.0).");
                 }
             }
             if (string.IsNullOrWhiteSpace(appInfo.GetValue("Version", "DisplayVersion")))
-                Add(PafDiagnosticSeverity.Warning, "MissingDisplayVersion", PafLayout.AppInfoPath, "Version", "DisplayVersion",
+                Add(PafDiagnosticSeverity.Error, "MissingDisplayVersion", metadataPath, "Version", "DisplayVersion",
                     "appinfo.ini does not declare a display version.", "Set [Version] DisplayVersion to the version text shown to users.");
 
             var start = appInfo.GetValue("Control", "Start");
-            if (string.IsNullOrWhiteSpace(start))
-                Add(PafDiagnosticSeverity.Error, "MissingStart", PafLayout.AppInfoPath, "Control", "Start",
+            if (!pluginMetadata && string.IsNullOrWhiteSpace(start))
+                Add(PafDiagnosticSeverity.Error, "MissingStart", metadataPath, "Control", "Start",
                     "appinfo.ini does not say which executable the platform launches.", "Set [Control] Start to the package's launcher executable (usually <AppID>.exe).");
-            else if (!start.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                Add(PafDiagnosticSeverity.Warning, "UnusualStart", PafLayout.AppInfoPath, "Control", "Start",
+            else if (!pluginMetadata && !start!.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                Add(PafDiagnosticSeverity.Warning, "UnusualStart", metadataPath, "Control", "Start",
                     $"[Control] Start is '{start}', which is not an .exe file.", "Point Start at the package's launcher executable.");
-            if (string.IsNullOrWhiteSpace(appInfo.GetValue("Control", "Icons")))
-                Add(PafDiagnosticSeverity.Info, "MissingIcons", PafLayout.AppInfoPath, "Control", "Icons",
+            if (!pluginMetadata && string.IsNullOrWhiteSpace(appInfo.GetValue("Control", "Icons")))
+                Add(PafDiagnosticSeverity.Info, "MissingIcons", metadataPath, "Control", "Icons",
                     "appinfo.ini does not declare how many icons the package exposes.", "Set [Control] Icons=1 for a single launcher.");
 
             foreach (var key in new[] { "Shareable", "OpenSource", "Freeware", "CommercialUse" })
             {
                 var value = appInfo.GetValue("License", key);
                 if (value is not null && value is not ("true" or "false"))
-                    Add(PafDiagnosticSeverity.Warning, "InvalidLicenseValue", PafLayout.AppInfoPath, "License", key,
+                    Add(PafDiagnosticSeverity.Warning, "InvalidLicenseValue", metadataPath, "License", key,
                         $"[License] {key} is '{value}'; the format expects true or false.", $"Set [License] {key} to true or false, or remove the key to leave it unknown.");
             }
 
             void Require(IniDocument doc, string section, string key, string code, string message, string hint)
             {
                 if (string.IsNullOrWhiteSpace(doc.GetValue(section, key)))
-                    Add(PafDiagnosticSeverity.Error, code, PafLayout.AppInfoPath, section, key, message, hint);
+                    Add(PafDiagnosticSeverity.Error, code, metadataPath, section, key, message, hint);
             }
         }
 
@@ -196,7 +202,7 @@ public static class PafValidator
         // --- Custom code ------------------------------------------------------
         if (File.Exists(Path.Combine(fullRoot, "App", "AppInfo", "Launcher", "Custom.nsh")))
             Add(PafDiagnosticSeverity.Info, "CustomLauncherCode", PafLayout.LauncherCustomPath, null, null,
-                "Custom launcher code (Custom.nsh) is present in the project.", "AppWrap never compiles source-supplied launcher code into a package; carry custom behaviour through the portable profile's trusted extensions instead.");
+                "Custom launcher code (Custom.nsh) is present in the project.", "Review its exact current text in this session. The build plan accepts only the closed runtime-source policy; unrestricted compiler source stays export-only.");
         var sourceDir = Path.Combine(fullRoot, "Other", "Source");
         if (Directory.Exists(sourceDir))
         {

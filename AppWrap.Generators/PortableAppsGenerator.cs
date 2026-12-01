@@ -5,9 +5,33 @@ namespace AppWrap.Generators;
 
 public static class PortableAppsGenerator
 {
-    public static string PackageId(AppWrapInput input) => InputRules.SafeId(input.AppName).Replace("-", "", StringComparison.Ordinal) + "Portable";
+    public static string LauncherFileName(AppWrapInput input)
+    {
+        var authored = input.AuthoredDocuments?.FirstOrDefault(d => d.RelativePath.Equals(AppWrap.Core.Projects.PafLayout.AppInfoPath, StringComparison.OrdinalIgnoreCase))?.Text;
+        var start = authored == null ? input.Profile?.Metadata?.GetValue("Control", "Start") : AppWrap.Core.PortableProfiles.IniDocument.Parse(authored).GetValue("Control", "Start");
+        var value = string.IsNullOrWhiteSpace(start) ? PackageId(input) + ".exe" : start;
+        if (value.Length > 120 || value.IndexOfAny(['/', '\\', ':', '$', '`', '"']) >= 0 || !value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) throw new UserInputException("Control.Start must be a plain root launcher .exe filename.");
+        PackageNaming.ValidateName(value); return value;
+    }
+    public static string PackageId(AppWrapInput input)
+    {
+        var authored = input.AuthoredDocuments?.FirstOrDefault(d => d.RelativePath.Equals(input.PackageKind == AppWrap.Core.Projects.PortablePackageKind.Application ? AppWrap.Core.Projects.PafLayout.AppInfoPath : "App/AppInfo/plugininstaller.ini", StringComparison.OrdinalIgnoreCase))?.Text;
+        var id = authored == null ? input.Profile?.Metadata?.GetValue("Details", "AppID") : AppWrap.Core.PortableProfiles.IniDocument.Parse(authored).GetValue("Details", "AppID");
+        if (string.IsNullOrWhiteSpace(id)) return InputRules.SafeId(input.AppName).Replace("-", "", StringComparison.Ordinal) + "Portable";
+        if (id.Length > 100 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')) throw new UserInputException("AppID must contain only letters, numbers, underscores or hyphens.");
+        return id;
+    }
     public static string Generate(AppWrapInput input, string? previousMetadata = null)
     {
+        var authored = input.AuthoredDocuments?.FirstOrDefault(d => d.RelativePath.Equals(input.PackageKind == AppWrap.Core.Projects.PortablePackageKind.Application ? AppWrap.Core.Projects.PafLayout.AppInfoPath : "App/AppInfo/plugininstaller.ini", StringComparison.OrdinalIgnoreCase))?.Text;
+        if (authored != null || input.Profile?.Metadata != null || (input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.ExistingPafProject && previousMetadata != null))
+        {
+            var document = AppWrap.Core.PortableProfiles.IniDocument.Parse(authored ?? input.Profile?.Metadata?.Serialize() ?? previousMetadata!);
+            _ = PackageId(input);
+            if (document.GetValue("Details", "AppID") == null) document.SetValue("Details", "AppID", PackageId(input));
+            if (input.LaunchKind != AppWrap.Core.Projects.ProjectLaunchKind.DataOnly && document.GetValue("Control", "Start") == null) document.SetValue("Control", "Start", PackageId(input) + ".exe");
+            return document.Serialize();
+        }
         static string Safe(string value)
         {
             if (value.Any(char.IsControl) || value.IndexOfAny(['$', '`', '"']) >= 0 || value.Contains("{#", StringComparison.Ordinal))

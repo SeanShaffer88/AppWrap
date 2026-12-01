@@ -48,6 +48,31 @@ public static class ProjectScaffolder
         _ => throw new UserInputException("Unknown project template."),
     };
 
+    /// <summary>A validated creation plan. Reads local paths only; does not establish future write access or capacity.</summary>
+    public static (string Root, string Name, string AppId, string SpecVersion) PlanBlank(
+        string destination, string appName, string? pafSpecVersion = null)
+    {
+        InputRules.Text(appName, "app name");
+        var name = appName.Trim();
+        var spec = string.IsNullOrWhiteSpace(pafSpecVersion) ? PafLayout.DefaultPafSpecVersion : pafSpecVersion.Trim();
+        InputRules.Text(spec, "PAF specification version");
+        var fullDestination = Path.GetFullPath(destination);
+        InputRules.SafePath(fullDestination);
+        if (File.Exists(fullDestination))
+            throw new UserInputException("Choose a new folder for the project; that path is an existing file.");
+        if (Directory.Exists(fullDestination) && Directory.EnumerateFileSystemEntries(fullDestination).Any())
+            throw new UserInputException("The destination folder is not empty. Choose a new, empty folder for the scaffolded project.");
+        var parent = Path.GetDirectoryName(fullDestination)
+            ?? throw new UserInputException("Choose a destination folder with a parent folder.");
+        while (!Directory.Exists(parent))
+        {
+            if (File.Exists(parent)) throw new UserInputException("A file blocks the destination's parent folder.");
+            parent = Path.GetDirectoryName(parent)
+                ?? throw new UserInputException("Choose a destination folder on an available drive.");
+        }
+        return (fullDestination, name, DeriveAppId(name), spec);
+    }
+
     /// <summary>
     /// The AppID a scaffold derives from an app name, following the generator's
     /// convention (letters and digits, ending in "Portable"): a valid,
@@ -111,6 +136,7 @@ public static class ProjectScaffolder
                 Name = name,
                 PafSpecVersion = spec,
                 CreatedUtc = DateTimeOffset.UtcNow,
+                Authoring = new() { SourceKind = ProjectSourceKind.ExistingPafProject, Complexity = advancedMode ? ComplexityMode.Advanced : ComplexityMode.Standard },
             };
             project.UserChoices[TemplateChoiceKey] = BlankTemplateName;
             project.UserChoices[ProjectConfigWorkspace.AdvancedModeChoiceKey] = advancedMode ? "true" : "false";
@@ -205,7 +231,8 @@ public static class ProjectScaffolder
             "; file (App/AppInfo/Launcher/Custom.nsh) at compile time when a launcher",
             "; for this project is compiled from a portable profile, so code placed",
             "; here is live for those builds. AppWrap's basic packaging path does",
-            "; not compile it, and AppWrap does not check custom code. This starter",
+            "; not compile it. AppWrap checks captured runtime source and requires",
+            "; exact current-session review before compilation. This starter",
             "; is intentionally comment-only (inert) until you add your own code."));
         var sourceDir = Path.Combine(root, "Other", "Source");
         Directory.CreateDirectory(sourceDir);
@@ -214,12 +241,12 @@ public static class ProjectScaffolder
             "; Starter created by AppWrap's blank PAF template because this project",
             "; has Advanced mode on. In the official PortableApps.com toolchain this",
             "; file (Other/Source/PortableApps.comInstallerCustom.nsh) is where",
-            "; installer custom code lives. AppWrap's own packaging does NOT consume",
-            "; a source-supplied copy: it rejects payloads that contain one and",
-            "; writes its own first-party upgrade-guard hook to this path in",
-            "; generated packages. Keep this starter for use with the official",
-            "; installer, and remove it from any folder you hand to AppWrap for",
-            "; packaging. This starter is intentionally comment-only (inert)."));
+            "; installer custom code lives. AppWrap's own packaging consumes reviewed",
+            "; captured runtime hooks after its mandatory early upgrade guard.",
+            "; Source imports grant no trust; review each exact edited source and",
+            "; any literal captured includes in this session before compiling.",
+            "; Unrestricted compile-time source remains export-only. This starter",
+            "; is intentionally comment-only (inert)."));
     }
 
     /// <summary>Joins INI lines with CRLF and a trailing CRLF, matching the line endings the generators emit.</summary>

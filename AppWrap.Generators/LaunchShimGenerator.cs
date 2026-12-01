@@ -11,8 +11,11 @@ public static class LaunchShimGenerator
     }
     public static string Generate(AppWrapInput input, string destination, string iconPath)
     {
-        var relative = Literal(input.MainExecutable);
-        var working = Literal(Path.GetDirectoryName(input.MainExecutable) ?? "");
+        var fromApp = input.SourceKind == AppWrap.Core.Projects.ProjectSourceKind.ExistingPafProject;
+        var executable = fromApp ? Path.GetRelativePath("App", input.MainExecutable) : input.MainExecutable;
+        var relative = Literal(executable);
+        var working = Literal(Path.GetDirectoryName(executable) ?? "");
+        var appPath = fromApp ? "App" : "App\\Payload";
         return $$"""
             Unicode true
             Name "AppWrap application launcher"
@@ -24,10 +27,10 @@ public static class LaunchShimGenerator
             !include "FileFunc.nsh"
             !insertmacro GetParameters
             Section
-              SetOutPath "$EXEDIR\App\Payload\{{working}}"
+              SetOutPath "$EXEDIR\{{appPath}}\{{working}}"
               ${GetParameters} $R0
               ClearErrors
-              ExecWait "$\"$EXEDIR\App\Payload\{{relative}}$\" $R0" $R1
+              ExecWait "$\"$EXEDIR\{{appPath}}\{{relative}}$\" $R0" $R1
               IfErrors failed
               SetErrorLevel $R1
               Goto done

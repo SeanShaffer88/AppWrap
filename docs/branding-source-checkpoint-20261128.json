@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "phase": "Source-only branding freeze candidate",
+  "compiled": false,
+  "testsExecuted": false,
+  "runtimeVerified": false,
+  "preparedArchives": "Exact pinned PortableApps 3.9.24 and PAL2.2.9 statically extracted; 7-Zip exit0; full preparation receipts retained",
+  "remainingIntegration": "Controller/core GUI canonical image persistence, standard SetupIconFile/WizardImageFile, mandatory recipe validator/CLI publication+cleanup, once-per-plan capture, regression-source registration",
+  "files": [
+    {
+      "path": "AppWrap.Build/BrandingAssets.cs",
+      "sha256": "399CD3106DCA1794478BC440E82A2F6F48B582BA69087BBCB70A17EC607A7863",
+      "bytes": 8533
+    },
+    {
+      "path": "AppWrap.Build/BrandingRecipe.cs",
+      "sha256": "AE6E7144ECF6F9A668C1A10E87AA363F11DC07AB750B9BAA7D20A6BCA98733A0",
+      "bytes": 17904
+    },
+    {
+      "path": "AppWrap.Imaging/ImageAssets.cs",
+      "sha256": "7A1C3673E4EC6CE7F2146FAF93E43FBE8AE5C5F3D908CA67B376ABA4600B8649",
+      "bytes": 10199
+    },
+    {
+      "path": "AppWrap.Tests/BrandingRemediationChecks.cs",
+      "sha256": "EB444E1DE7880B1DE12AD4AFDEF18389F84A4BCF51D7E093AB13AD2076C23DF2",
+      "bytes": 8006
+    },
+    {
+      "path": "AppWrap.Tests/UpgradeGuardAbiChecks.cs",
+      "sha256": "97B637792395B9FED0B830D8BC98126214E0792101D1E664EA6F2201FCB8D086",
+      "bytes": 2038
+    },
+    {
+      "path": "native/UpgradeGuard/UpgradeGuard.cpp",
+      "sha256": "F9E951879B0C4F88F84BBB0580F427603B13A5232916482ACBF4C4A2207D09A4",
+      "bytes": 9561
+    },
+    {
+      "path": "native/UpgradeGuard/README.md",
+      "sha256": "33332FD2A40946F2132E9177D94734C98D8D90864C0C9D74213706E130064E78",
+      "bytes": 2586
+    },
+    {
+      "path": "native/UpgradeGuard/provenance.json",
+      "sha256": "450E1EAF9D6F4495D305C0DD5A924687FE961042BE3777CFC20FE4F85F2AFF45",
+      "bytes": 1047
+    },
+    {
+      "path": "docs/branding-capture-recipe.md",
+      "sha256": "0D8A409BBC8038B8DD5F4D0E9DEE5A01BBFB1690B2051C297DB2FC70726B4CA1",
+      "bytes": 5602
+    },
+    {
+      "path": "docs/branding-backend-preparation-20261128.json",
+      "sha256": "7DEA6E655772FCF53B4C2E981E13FC6DBF56E4BE18773891F25EE85751757816",
+      "bytes": 1716
+    },
+    {
+      "path": "docs/pal-backend-preparation-20261128.json",
+      "sha256": "ACFB847837761619A02984D5C400FD3B85DB952861E9BBE6D1C2C0649148B39F",
+      "bytes": 1031
+    }
+  ]
+}

@@ -7,5 +7,6 @@ namespace AppWrap.Build;
 /// </summary>
 public sealed class BuildFailureException(string message, string details) : Exception(message)
 {
-    public string Details { get; } = details;
+    public string Details { get; private set; } = details;
+    internal void AppendDetails(string text) => Details += "\n" + text;
 }

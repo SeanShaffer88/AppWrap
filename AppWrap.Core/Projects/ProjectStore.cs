@@ -11,7 +11,7 @@ public static class ProjectStore
     public const string FileName = "appwrap.project.json";
 
     /// <summary>Maximum project file size accepted on load (the file is small by design).</summary>
-    public const int MaxBytes = 1_000_000;
+    public const int MaxBytes = 16 * 1024 * 1024;
 
     /// <summary>True when a file name is the project file name (comparison matches Windows file-name semantics).</summary>
     public static bool IsProjectFileName(string fileName) =>
@@ -102,7 +102,7 @@ public static class ProjectStore
     /// [Details] Name and [Format] Version), otherwise from the folder name and the
     /// toolchain default. A fresh source snapshot is taken when the tree is in bounds.
     /// </summary>
-    public static PafProject Infer(string root, string? template = null, CancellationToken token = default)
+    public static PafProject Infer(string root, string? template = null, CancellationToken token = default, bool captureSnapshot = true)
     {
         var fullRoot = Path.GetFullPath(root);
         InputRules.SafePath(fullRoot);
@@ -118,7 +118,7 @@ public static class ProjectStore
             var existingSpec = document.GetValue("Format", "Version");
             if (!string.IsNullOrWhiteSpace(existingSpec)) spec = existingSpec.Trim();
         }
-        var snapshot = SourceSnapshot.Compute(fullRoot, token);
+        var snapshot = captureSnapshot ? SourceSnapshot.Compute(fullRoot, token) : new SourceSnapshot(null, false, 0, 0);
         var project = new PafProject
         {
             Name = name,
