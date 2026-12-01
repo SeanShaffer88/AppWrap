@@ -138,6 +138,33 @@ internal static class CliChecks
         var profileBad = await CommandRouter.ExecuteAsync(CliArguments.Parse(["profile", "validate", badProfile]), environment, CancellationToken.None);
         check("cli profile invalid is validation failure", profileBad.ExitCode == 3 && profileBad.Diagnostics.Any(d => d.Code == "UnknownSection"));
 
+        // --- Project previews and fail-closed dry-run dispatch -----------------
+        var previewParent = Path.Combine(evidence, "plan-only-parent");
+        var preview = Path.Combine(previewParent, "blank");
+        var blankPlan = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["project", "create", preview, "--name", "Preview App", "--advanced", "--dry-run", "--json"]), environment, CancellationToken.None);
+        check("cli blank template preview is read-only", blankPlan.ExitCode == 0 &&
+            blankPlan.Data!["appId"]!.GetValue<string>() == "PreviewAppPortable" &&
+            blankPlan.Data["advancedMode"]!.GetValue<bool>() &&
+            blankPlan.Data["dryRun"]!.GetValue<bool>() && !Directory.Exists(previewParent));
+        var blocked = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["project", "create", fixture, "--dry-run"]), environment, CancellationToken.None);
+        check("cli blank template preview rejects a non-empty destination", blocked.ExitCode == 3);
+        var wrapped = Path.Combine(evidence, "wrapped-preview");
+        Directory.CreateDirectory(wrapped);
+        var wrappedPlan = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["project", "create", wrapped, "--template", "wrapped", "--dry-run"]), environment, CancellationToken.None);
+        check("cli wrapped template preview is read-only", wrappedPlan.ExitCode == 0 &&
+            wrappedPlan.Data!["inferred"]!.GetValue<bool>() &&
+            wrappedPlan.Data["dryRun"]!.GetValue<bool>() && !File.Exists(ProjectStore.PathFor(wrapped)));
+        var refusedWrite = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["config", "set", fixture, "appinfo", "Details", "Publisher", "must not write", "--dry-run"]), environment, CancellationToken.None);
+        check("cli dry-run cannot silently write a setting", refusedWrite.ExitCode == 2 &&
+            ProjectConfigWorkspace.Load(fixture).GetField(ProjectDocumentKind.AppInfo, "Details", "Publisher") == "CLI Test Publisher");
+        var refusedAudit = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["audit", Path.Combine(evidence, "missing.exe"), "--runtime", "--dry-run"]), environment, CancellationToken.None);
+        check("cli dry-run rejects runtime audit before dispatch", refusedAudit.ExitCode == 2);
+
         // --- Dry-run build writes nothing ------------------------------------
         var source = Path.Combine(evidence, "cli-source");
         Directory.CreateDirectory(source);
@@ -152,6 +179,18 @@ internal static class CliChecks
         var dryBad = await CommandRouter.ExecuteAsync(
             CliArguments.Parse(["build", "--source", source, "--version", "1.x", "--output", outputFile, "--dry-run"]), environment, CancellationToken.None);
         check("cli dry-run invalid input is validation failure", dryBad.ExitCode == 3 && !File.Exists(outputFile));
+
+        var catalog = await CommandRouter.ExecuteAsync(CliArguments.Parse(["--help", "--json"]), environment, CancellationToken.None);
+        check("cli JSON help lists every command", catalog.ExitCode == 0
+            && catalog.Data!["commands"]!.AsArray().Count == CliArguments.Commands.Count
+            && catalog.Data["usage"]!.AsArray().Count > 0);
+        var commandHelp = await CommandRouter.ExecuteAsync(CliArguments.Parse(["build", "--help", "--json"]), environment, CancellationToken.None);
+        var describedBuild = commandHelp.Data!["commands"]!.AsArray().Single()!;
+        check("cli JSON command help lists the options", commandHelp.ExitCode == 0
+            && describedBuild["name"]!.GetValue<string>() == "build"
+            && describedBuild["supportsDryRun"]!.GetValue<bool>()
+            && describedBuild["options"]!.AsArray().Any(option =>
+                option!["name"]!.GetValue<string>() == "--source" && option["takesValue"]!.GetValue<bool>()));
 
         // --- Audit ------------------------------------------------------------
         check("cli parse audit command", CliArguments.Parse(["audit", "setup.msi"]).CommandKey == "audit");

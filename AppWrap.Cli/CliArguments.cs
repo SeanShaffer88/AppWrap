@@ -83,6 +83,8 @@ public static class CliArguments
     private static readonly string[] Roots = ["build", "test", "gui", "project", "config", "profile", "audit"];
     private static readonly string[] GlobalSwitches = ["json", "dry-run", "verbose", "help", "version"];
 
+    public static bool SupportsDryRun(string command) => command is "build" or "project create";
+
     private static CliOptionSpec Value(string name, string description) => new(name, true, description);
     private static CliOptionSpec Flag(string name, string description) => new(name, false, description);
 
@@ -123,7 +125,7 @@ public static class CliArguments
             "Summarize the project stored at (or inferred for) a folder.",
             [], 1, 1, "<folder-or-project-file>"),
         ["project create"] = new("project create",
-            "appwrap project create <folder> [--template blank|wrapped] [--name <name>] [--app-id <id>] [--advanced]",
+            "appwrap project create <folder> [--template blank|wrapped] [--name <name>] [--app-id <id>] [--advanced] [--dry-run]",
             "Create a project from a template (the wizard's New project from template action).",
             [
                 Value("template", "blank (default) scaffolds a new PAF project; wrapped records the wrap-a-folder template for an existing app folder."),
@@ -381,7 +383,7 @@ public static class CliHelp
             "",
             "Global options (accepted anywhere):",
             "  --json       Print one JSON object: { ok, command, exitCode, result, diagnostics, error }.",
-            "  --dry-run    For build: validate and print the plan; write nothing.",
+            "  --dry-run    For build and project create: validate the plan without writing anything.",
             "  --verbose    Progress lines on stderr (stdout stays machine-clean).",
             "  --help       Help for the command (or this text).",
             "  --version    Print the AppWrap version.",
@@ -408,7 +410,7 @@ public static class CliHelp
         }
         if (CliArguments.Notes.TryGetValue(commandKey, out var notes)) { lines.Add(""); lines.AddRange(notes); }
         lines.Add("");
-        lines.Add("Global: --json, --dry-run (build), --verbose, --help, --version. Exit codes: 0 ok · 2 usage · 3 validation · 4 failure.");
+        lines.Add("Global: --json, --dry-run (build and project create), --verbose, --help, --version. Exit codes: 0 ok · 2 usage · 3 validation · 4 failure.");
         return lines;
     }
 }

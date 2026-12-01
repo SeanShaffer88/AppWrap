@@ -38,7 +38,7 @@ Accepted anywhere on the command line, for every command:
 | Option | Meaning |
 | --- | --- |
 | `--json` | Print exactly one JSON object (the envelope below) on stdout. Nothing else is written to stdout. |
-| `--dry-run` | `build` only: validate and print the plan; write nothing. |
+| `--dry-run` | Works with `build` and `project create`: validate and print the plan; write nothing. Other commands reject this option before running. |
 | `--verbose` | Progress lines on stderr. Stdout stays machine-clean, so `--json --verbose` is safe to parse. |
 | `--help` | Help for the command (or the top-level command list). Exit 0. |
 | `--version` | Print `AppWrap <version>`. Exit 0. |
@@ -168,9 +168,17 @@ The wizard's New project from template action.
 | `--app-id <id>` | Must equal the AppID AppWrap derives from the name (letters/digits + `Portable`); anything else is a usage error naming the derived ID. |
 | `--advanced` | Blank template only: start with Advanced mode on and write the inert custom-code starters, as the wizard does. |
 
-JSON `result` (blank): `{ "root", "template": "blank", "name", "appId", "advancedMode" }`,
-plus the fresh project's diagnostics in the envelope. For `wrapped`:
-`{ "root", "template": "wrapped", "name", "inferred" }`.
+Add `--dry-run --json` to preview the resolved destination and project
+settings without creating folders or saving the project file. For example,
+`appwrap project create C:\Work\MyProject --name "My App" --advanced --dry-run --json`.
+A blank preview checks the destination; it doesn't build or validate a written
+package. For a wrapped project, the command reads or infers project settings
+without saving them.
+
+Both templates report `root`, `template`, `name`, `projectFile`,
+`pafSpecVersion`, and `dryRun`. Blank projects also report `appId` and
+`advancedMode`; actual creation returns scaffold validation warnings.
+Wrapped projects also report whether the settings were `inferred`.
 
 ### `config list|get|set` — project configuration
 
@@ -282,6 +290,12 @@ sits beside the CLI, it fails with exit 4 and a message naming the expected
 location.
 
 ## Notes for AI operators
+
+- Discover commands with `AppWrap.Cli.exe --help --json` or inspect one
+  with `AppWrap.Cli.exe build --help --json`. The result contains `usage`
+  lines and a `commands` list with each command's name, positional argument
+  counts and option descriptions. This is read-only and uses the same command
+  definition as text help.
 
 - Prefer `--json` and branch on `exitCode` + `ok`; parse `diagnostics` for
   field-level fixes instead of scraping human text.

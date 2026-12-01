@@ -95,6 +95,34 @@ public static class CommandRouter
             {
                 var help = invocation.CommandKey.Length == 0 ? CliHelp.TopLevel() : CliHelp.For(invocation.CommandKey);
                 result.Lines.AddRange(help);
+                if (invocation.Json && invocation.Help)
+                {
+                    IEnumerable<CliCommandSpec> commands = invocation.CommandKey.Length == 0
+                        ? CliArguments.Commands.Values
+                        : [CliArguments.Commands[invocation.CommandKey]];
+                    result.Data = new JsonObject
+                    {
+                        ["usage"] = JsonSerializer.SerializeToNode(help),
+                        ["commands"] = new JsonArray(commands
+                            .Select(command => (JsonNode)new JsonObject
+                            {
+                                ["name"] = command.Key,
+                                ["usage"] = command.Usage,
+                                ["summary"] = command.Summary,
+                                ["supportsDryRun"] = CliArguments.SupportsDryRun(command.Key),
+                                ["minPositionals"] = command.MinPositionals,
+                                ["maxPositionals"] = command.MaxPositionals,
+                                ["positionalsHint"] = command.PositionalsHint,
+                                ["options"] = new JsonArray(command.Options
+                                    .Select(option => (JsonNode)new JsonObject
+                                    {
+                                        ["name"] = "--" + option.Name,
+                                        ["takesValue"] = option.TakesValue,
+                                        ["description"] = option.Description,
+                                    }).ToArray()),
+                            }).ToArray()),
+                    };
+                }
                 if (invocation.CommandKey.Length == 0 && !invocation.Help)
                 {
                     result.ExitCode = 2;
@@ -102,6 +130,8 @@ public static class CommandRouter
                 }
                 return result;
             }
+            if (invocation.DryRun && !CliArguments.SupportsDryRun(invocation.CommandKey))
+                throw new CliUsageException("--dry-run is only supported by 'build' and 'project create'.", invocation.CommandKey);
             return invocation.CommandKey switch
             {
                 "build" => await BuildAsync(invocation, environment, token).ConfigureAwait(false),
@@ -415,12 +445,27 @@ public static class CommandRouter
             var appId = ProjectScaffolder.DeriveAppId(name);
             if (invocation.Value("app-id") is { } given && !string.Equals(given, appId, StringComparison.Ordinal))
                 throw new CliUsageException($"--app-id must be {appId} for the name '{name}': AppWrap derives the AppID from the app name.", "project create");
-            var scaffold = ProjectScaffolder.CreateBlank(folder, name, advancedMode: invocation.Has("advanced"));
+            var advanced = invocation.Has("advanced");
+            if (invocation.DryRun)
+            {
+                var plan = ProjectScaffolder.PlanBlank(folder, name);
+                result.Data = new JsonObject
+                {
+                    ["root"] = plan.Root, ["template"] = "blank", ["name"] = plan.Name,
+                    ["appId"] = plan.AppId, ["advancedMode"] = advanced, ["pafSpecVersion"] = plan.SpecVersion,
+                    ["projectFile"] = ProjectStore.PathFor(plan.Root), ["dryRun"] = true,
+                };
+                result.Lines.Add($"Would create blank PAF project '{plan.Name}' at {plan.Root} (AppID {plan.AppId}).");
+                return result;
+            }
+            var scaffold = ProjectScaffolder.CreateBlank(folder, name, advancedMode: advanced);
             result.Diagnostics.AddRange(scaffold.Diagnostics.Select(FromPafDiagnostic));
             result.Data = new JsonObject
             {
                 ["root"] = scaffold.Root, ["template"] = "blank", ["name"] = name,
                 ["appId"] = scaffold.AppId, ["advancedMode"] = scaffold.AdvancedMode,
+                ["pafSpecVersion"] = scaffold.Project.PafSpecVersion, ["projectFile"] = ProjectStore.PathFor(scaffold.Root),
+                ["dryRun"] = false,
             };
             result.Lines.Add($"Created blank PAF project '{name}' at {scaffold.Root} (AppID {scaffold.AppId}).");
             AddDiagnosticLines(result);
@@ -428,12 +473,16 @@ public static class CommandRouter
             return result;
         }
         var project = ProjectStore.LoadOrInfer(folder, out var inferred, ProjectScaffolder.WrappedBinaryTemplateName);
-        ProjectStore.Save(folder, project);
+        var projectFile = ProjectStore.PathFor(folder);
+        InputRules.SafePath(projectFile);
+        if (!invocation.DryRun) ProjectStore.Save(folder, project);
         result.Data = new JsonObject
         {
             ["root"] = folder, ["template"] = "wrapped", ["name"] = project.Name, ["inferred"] = inferred,
+            ["pafSpecVersion"] = project.PafSpecVersion, ["projectFile"] = projectFile, ["dryRun"] = invocation.DryRun,
         };
-        result.Lines.Add($"Recorded the wrapped-binary project '{project.Name}' at {ProjectStore.PathFor(folder)}.");
+        var status = invocation.DryRun ? "Would record" : "Recorded";
+        result.Lines.Add($"{status} the wrapped-binary project '{project.Name}' at {projectFile}.");
         return result;
     }
 
