@@ -33,6 +33,8 @@ The host route snapshots selected HKCU/HKLM Software roots, runs the installer w
 
 The isolated route (`--runtime --sandboxie`) requires an already installed supported Sandboxie-Plus/SbieIni configuration interface. Unique owned boxes are configured with bounded checked commands and exact settings readback. Requested unavailable isolation is refused; there is no sandbox-to-host fallback. Host observation must be chosen and acknowledged separately. AppWrap Setup's optional Sandboxie component is unchecked by default and explicitly names its network/driver/administrator effects; authoring/builds remain offline.
 
+For `.zip`, AppWrap safely extracts a fresh payload, lets the user select an executable, and runs it once inside the box. The extracted payload is retained under AppWrap's audit state folder for the next build. A missing Sandboxie install or failed box setup stops the sandboxed audit.
+
 Box files are harvested and mapped to host/PAL paths. Supported box-membership queries wait for boxed descendants. Effective global sandbox templates and arbitrary other host writes are not comprehensively observed, so this route cannot certify confinement. Offline boxed-registry decoding is currently unsupported and appears as a hard coverage-limitation finding; it is not silently replaced by empty successful registry evidence or privileged HKLM hive loading.
 
 Registry denied reads/enumeration/read errors, depth and aggregate resource limits remain explicit coverage issues. Runtime results carry lifetime completeness, coverage and structured cleanup. Required cleanup failure/uncertainty retains paths and warnings. Exceptions retain their original failure/cancellation identity with secondary cleanup evidence. The package harness attempts partial reports at its selected report path; integrating audit callers must likewise persist their selected operation evidence accurately.
@@ -75,22 +77,26 @@ profile only when the user saves it there.
 ## Surfaces
 
 - **Wizard:** step 1 (portable modes) → **Convert a setup or zip…** —
-  choose the source, run the static audit, optionally the runtime audit,
-  read the findings, then **Review draft profile** loads the draft into
-  the profile workspace and points the wizard at the audited payload.
+  choose the source and run the static audit. For a zip, select one of
+  the listed executables before **Run sandbox audit**. Read the findings,
+  then **Review draft profile** loads the draft into the profile
+  workspace and points the wizard at the audited payload.
 - **CLI:** `audit <source> [--runtime] [--draft <profile.json>]
   [--report <audit-report.json>]` (see `docs/CLI.md`); `--engines`
   adds the prepared extraction engines to the static pass and
-  `--sandboxie` requires Sandboxie and refuses unavailable isolation. A reviewed draft builds with `build --profile <file>` or
-  `build --audit-draft <file>`.
+  `--sandboxie` requires Sandboxie and refuses unavailable isolation. Zip runtime
+  auditing requires `--sandboxie`; use `--launch <relative-exe>` when
+  the zip does not have one obvious main executable. A reviewed draft
+  builds with `build --profile <file>` or `build --audit-draft <file>`.
 
 ## Evidence level
 
 **Configuration validated**: finding classification, .reg parsing, MSI
 fixture parsing, registry snapshot diffing and draft synthesis are
 check-covered on a non-Windows host (`AuditChecks`, `CliChecks`), as
-are the pipeline's engine planning, path mapping, box harvest and
-synthesis extensions (`PipelineChecks`, `docs/PIPELINE.md`).
+are the pipeline's engine planning, path mapping, zip runtime flow
+through a fake Sandboxie provider, registry failure handling, box
+harvest and synthesis extensions (`PipelineChecks`, `docs/PIPELINE.md`).
 The real `msi.dll` reader, the advapi32 registry provider, silent
 installs, the Sandboxie provider and all Windows runtime behavior are
 **Unverified**.

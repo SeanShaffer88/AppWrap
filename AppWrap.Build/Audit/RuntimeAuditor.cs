@@ -12,7 +12,8 @@ public sealed record RuntimeAuditRequest(
     IReadOnlyList<string>? SilentArguments = null,
     IReadOnlyList<string>? RegistryRoots = null,
     TimeSpan? InstallerTimeout = null,
-    TimeSpan? AppTimeout = null);
+    TimeSpan? AppTimeout = null,
+    string? PayloadOutputDirectory = null);
 
 public sealed record RuntimeAuditResult(
     AuditReport Report,
@@ -138,17 +139,18 @@ public static class RuntimeAuditor
     }
 
     /// <summary>
-    /// The sandboxed route (pipeline stage 2): the same install + launch
-    /// observation, but the vendor installer and the installed app run
+    /// The sandboxed route (pipeline stage 2): setup installers and their
+    /// installed apps, or a selected executable from a portable zip, run
     /// inside a dedicated Sandboxie box whose file root is a scratch
     /// folder, so nothing they write touches the real host filesystem or
     /// registry. The harvest — box files mapped back to host/PAL paths,
     /// and any supported registry observations — becomes the findings, through
-    /// the same classification as the host route. Unavailable isolation is refused.
-    /// Coverage limitations are explicit findings. The
-    /// install target inside the box is still a scratch path, so the
-    /// installer's own silent switches behave exactly as on the host
-    /// route. Windows-only at runtime; Unverified.
+    /// the same classification as the host route. A missing provider or failed
+    /// hive capture is an error, never a host fallback. Coverage limitations
+    /// are explicit findings. Zip payloads are retained at the requested
+    /// output folder. The install target inside the box is still a scratch
+    /// path, so the installer's own silent switches behave exactly as on
+    /// the host route. Windows-only at runtime; Unverified.
     /// </summary>
     public static async Task<RuntimeAuditResult> RunSandboxedAsync(RuntimeAuditRequest request,
         ISandboxProvider sandbox, IMsiReader msiReader, CancellationToken token)
@@ -156,64 +158,105 @@ public static class RuntimeAuditor
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(sandbox);
         if (!sandbox.IsAvailable)
-            throw new BuildFailureException("Sandboxie-Plus is not installed, so the sandboxed profiling route cannot run. No host fallback was attempted.", "Sandboxed runtime audit requested without Sandboxie.");
+            throw new BuildFailureException("Sandboxie-Plus is not installed; the sandboxed audit was not run. AppWrap will not fall back to running the source on the host.", "Sandboxed runtime audit requested without Sandboxie.");
         InputRules.SafePath(request.SourcePath);
-        if (!File.Exists(request.SourcePath)) throw new UserInputException("Choose an installer file that still exists.");
+        if (!File.Exists(request.SourcePath)) throw new UserInputException("Choose an installer file or portable zip that still exists.");
         var extension = Path.GetExtension(request.SourcePath).ToLowerInvariant();
-        if (extension is not (".exe" or ".msi")) throw new UserInputException("The runtime audit takes a setup .exe or .msi file.");
+        var isZip = extension == ".zip";
+        if (extension is not (".exe" or ".msi" or ".zip"))
+            throw new UserInputException("The sandboxed runtime audit takes a setup .exe/.msi or a portable .zip file.");
+        var payloadOutputDirectory = isZip
+            ? Path.GetFullPath(request.PayloadOutputDirectory ?? throw new UserInputException("Choose a folder where AppWrap can keep the extracted zip payload."))
+            : null;
+        if (payloadOutputDirectory is not null)
+        {
+            InputRules.SafePath(payloadOutputDirectory);
+            if (Directory.Exists(payloadOutputDirectory) || File.Exists(payloadOutputDirectory))
+                throw new UserInputException("Choose a new, empty location for the extracted zip payload.");
+        }
 
-        var staticReport = extension == ".msi"
-            ? StaticAuditor.AuditMsi(request.SourcePath, msiReader)
-            : StaticAuditor.AuditExe(request.SourcePath);
         var workRoot = Path.Combine(Path.GetTempPath(), "appwrap-audit-box-" + Guid.NewGuid().ToString("N"));
         var installDir = Path.Combine(workRoot, "install");
         Directory.CreateDirectory(installDir);
         var spec = SandboxieBoxSpec.Profiling(Path.Combine(workRoot, "box"));
         Directory.CreateDirectory(spec.FileRootPath);
+        var extractedPayload = payloadOutputDirectory;
+        var preservePayload = false;
         RuntimeAuditResult? result = null;
         Exception? primaryFailure = null;
         try
         {
-            var (executable, arguments) = InstallCommand(request, installDir);
-            var installer = await sandbox.RunAsync(spec, executable, arguments, request.InstallerTimeout ?? DefaultInstallerTimeout, token).ConfigureAwait(false);
-            if (installer.TimedOut) throw new TimeoutException("The isolated installer and its boxed descendants exceeded the audit timeout.");
-            token.ThrowIfCancellationRequested();
+            AuditReport staticReport;
+            SandboxRunOutcome? installer = null;
+            if (isZip)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(extractedPayload!)!);
+                staticReport = StaticAuditor.AuditZip(request.SourcePath, extractedPayload!, token);
+            }
+            else
+            {
+                staticReport = extension == ".msi"
+                    ? StaticAuditor.AuditMsi(request.SourcePath, msiReader)
+                    : StaticAuditor.AuditExe(request.SourcePath);
+                var (executable, arguments) = InstallCommand(request, installDir);
+                installer = await sandbox.RunAsync(spec, executable, arguments, request.InstallerTimeout ?? DefaultInstallerTimeout, token).ConfigureAwait(false);
+                if (installer.TimedOut) throw new TimeoutException("The isolated installer and its boxed descendants exceeded the audit timeout.");
+                token.ThrowIfCancellationRequested();
+                if (installer.ExitCode is not (0 or 3010))
+                    throw new BuildFailureException("The installer did not finish successfully inside Sandboxie; AppWrap stopped the audit.", $"Sandboxed installer exit code: {installer.ExitCode?.ToString() ?? "unknown"}.");
+            }
 
-            var context = HostContext();
+            var context = HostContext() with { AppDirectory = isZip ? extractedPayload : installDir };
             var boxFiles = sandbox.HarvestFiles(spec);
             var findings = new List<AuditFinding>(staticReport.Findings);
             findings.AddRange(SandboxieHarvest.FromBoxFiles(boxFiles, spec, context));
 
             int? appExitCode = null;
             var appTimedOut = false;
-            var lifetimeComplete = installer.LifetimeComplete;
-            var lifetimeIssues = new List<CoverageIssue>(installer.CoverageIssues ?? []);
-            var launch = request.LaunchExecutable;
-            if (launch is null)
+            var lifetimeComplete = installer?.LifetimeComplete ?? true;
+            var lifetimeIssues = new List<CoverageIssue>(installer?.CoverageIssues ?? []);
+            string? launch;
+            string? executablePath;
+            string? workingDirectory = null;
+            if (isZip)
             {
-                // The installed app's host path, mirrored back from the box:
-                // the executable the harvest saw under the install folder.
-                var installPrefix = installDir.Replace('/', '\\').TrimEnd('\\') + "\\";
-                var candidates = boxFiles
-                    .Select(f => PalPathMapper.BoxPathToHostPath(f, context))
-                    .Where(p => p is not null && p.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase)
-                        && p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                    .Where(p => !Path.GetFileName(p!).StartsWith("unins", StringComparison.OrdinalIgnoreCase)
-                        && !Path.GetFileName(p!).Contains("updat", StringComparison.OrdinalIgnoreCase)
-                        && !Path.GetFileName(p!).Contains("helper", StringComparison.OrdinalIgnoreCase))
-                    .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
-                launch = candidates.Length == 1 ? candidates[0] : null;
-                if (candidates.Length > 1) findings.Add(new AuditFinding(AuditFindingKind.StaticAuditLimited, "Main executable",
-                    "Several installed applications remain plausible; choose the launch executable explicitly. No shortest-path guess was run.",
-                    "isolated audit launch selection", AuditConfidence.High, HardWarning: true));
+                launch = request.LaunchExecutable ?? staticReport.MainExecutable;
+                if (string.IsNullOrWhiteSpace(launch))
+                    throw new UserInputException("AppWrap could not choose one main executable in this zip. Select an executable with --launch and run the sandboxed audit again.");
+                executablePath = ResolveZipExecutable(extractedPayload!, launch);
+                workingDirectory = extractedPayload;
             }
             else
             {
-                launch = ResolveOwnedLaunch(installDir, launch);
+                launch = request.LaunchExecutable;
+                if (launch is null)
+                {
+                    // The installed app's host path, mirrored back from the box:
+                    // the executable the harvest saw under the install folder.
+                    var installPrefix = installDir.Replace('/', '\\').TrimEnd('\\') + "\\";
+                    var candidates = boxFiles
+                        .Select(f => PalPathMapper.BoxPathToHostPath(f, context))
+                        .Where(p => p is not null && p.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase)
+                            && p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        .Where(p => !Path.GetFileName(p!).StartsWith("unins", StringComparison.OrdinalIgnoreCase)
+                            && !Path.GetFileName(p!).Contains("updat", StringComparison.OrdinalIgnoreCase)
+                            && !Path.GetFileName(p!).Contains("helper", StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+                    executablePath = candidates.Length == 1 ? candidates[0] : null;
+                    launch = executablePath;
+                    if (candidates.Length > 1) findings.Add(new AuditFinding(AuditFindingKind.StaticAuditLimited, "Main executable",
+                        "Several installed applications remain plausible; choose the launch executable explicitly. No shortest-path guess was run.",
+                        "isolated audit launch selection", AuditConfidence.High, HardWarning: true));
+                }
+                else
+                {
+                    executablePath = ResolveOwnedLaunch(installDir, launch);
+                    launch = executablePath;
+                }
             }
-            if (launch is not null)
+            if (executablePath is not null)
             {
-                var app = await sandbox.RunAsync(spec, launch, [], request.AppTimeout ?? DefaultAppTimeout, token).ConfigureAwait(false);
+                var app = await sandbox.RunAsync(spec, executablePath, [], request.AppTimeout ?? DefaultAppTimeout, token, workingDirectory).ConfigureAwait(false);
                 appExitCode = app.ExitCode;
                 appTimedOut = app.TimedOut;
                 lifetimeComplete &= app.LifetimeComplete;
@@ -225,14 +268,16 @@ public static class RuntimeAuditor
             var registryChanges = SandboxieHarvest.FromLoadedHive(registrySnapshot, SandboxieHarvest.LoadRootFor(spec));
             findings.AddRange(RuntimeFindings.FromRegistryChanges(registryChanges));
             findings.AddRange(CoverageFindings(registrySnapshot.CoverageIssues.Concat(lifetimeIssues)));
-            findings.Add(TemporaryPayloadFinding());
+            if (!isZip) findings.Add(TemporaryPayloadFinding());
             var merged = staticReport with
             {
                 Findings = findings.GroupBy(f => (f.Kind, f.Subject)).Select(g => g.First()).ToList(),
-                PayloadFolder = null,
-                MainExecutable = launch is not null ? Path.GetFileName(launch) : staticReport.MainExecutable,
+                PayloadFolder = isZip ? payloadOutputDirectory : null,
+                MainExecutable = isZip ? (launch ?? staticReport.MainExecutable) : (launch is not null ? Path.GetFileName(launch) : staticReport.MainExecutable),
             };
-            result = new RuntimeAuditResult(merged, registryChanges, installDir, installer.ExitCode, appExitCode, appTimedOut, null, LifetimeComplete: lifetimeComplete, CoverageIssues: registrySnapshot.CoverageIssues.Concat(lifetimeIssues).ToArray());
+            result = new RuntimeAuditResult(merged, registryChanges, isZip ? payloadOutputDirectory! : installDir,
+                installer?.ExitCode, appExitCode, appTimedOut, null, LifetimeComplete: lifetimeComplete, CoverageIssues: registrySnapshot.CoverageIssues.Concat(lifetimeIssues).ToArray());
+            preservePayload = isZip;
         }
         catch (Exception error) { primaryFailure = error; throw; }
         finally
@@ -243,11 +288,23 @@ public static class RuntimeAuditor
             // Retain the files if configuration/process cleanup is uncertain; do not delete active box state.
             cleanup = cleanup.Status == "Removed" ? OperationCleanup.Merge(cleanup, OperationCleanup.DeleteOwnedTree(workRoot))
                 : OperationCleanup.Merge(cleanup, new CleanupOutcome("Retained", [workRoot], []));
+            if (isZip && !preservePayload && extractedPayload is not null)
+                cleanup = OperationCleanup.Merge(cleanup, OperationCleanup.DeleteOwnedTree(extractedPayload));
             if (primaryFailure is not null) OperationCleanup.Attach(primaryFailure, cleanup);
             if (result is not null) result = result with { Cleanup = cleanup, CleanupWarning = cleanup.Warnings.Count == 0 ? null : string.Join("\n", cleanup.Warnings) };
         }
         return result!;
     }
+
+    private static string ResolveZipExecutable(string payloadDirectory, string relativePath)
+    {
+        var fullRoot = Path.GetFullPath(payloadDirectory);
+        var fullPath = Path.GetFullPath(Path.Combine(fullRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!InputRules.IsWithin(fullPath, fullRoot) || !File.Exists(fullPath))
+            throw new UserInputException("Choose an executable inside the extracted zip payload.");
+        return fullPath;
+    }
+
 
     private static AuditFinding TemporaryPayloadFinding() => new(AuditFindingKind.StaticAuditLimited, "Temporary payload",
         "This observation-only audit does not export its temporary installation. Use automatic portable conversion to retain a project and recovered payload before cleanup.",

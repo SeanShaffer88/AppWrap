@@ -79,6 +79,25 @@ public sealed partial class SandboxieProvider : ISandboxNativeLaunchProvider
         lease ??= await OpenCaptureAsync(spec, new(), token).ConfigureAwait(false);
         return await RunCapturedAsync(lease, executable, arguments, new Dictionary<string, string>(), timeout, token).ConfigureAwait(false);
     }
+    /// <summary>
+    /// The working-directory run (a zip app's extracted payload folder):
+    /// the boxed launch starts from that folder instead of the Sandboxie
+    /// install folder, through the same owned capture lease.
+    /// </summary>
+    public async Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token, string? workingDirectory)
+    {
+        if (workingDirectory is not null)
+        {
+            InputRules.SafePath(workingDirectory);
+            if (!Path.IsPathFullyQualified(workingDirectory) || !Directory.Exists(workingDirectory))
+                throw new UserInputException("Choose an existing working folder for the sandboxed run.");
+        }
+        SandboxCaptureLease? lease;
+        lock (captures) lease = captures.Values.SingleOrDefault(state => state.Spec == spec)?.Lease;
+        lease ??= await OpenCaptureAsync(spec, new(), token).ConfigureAwait(false);
+        return await RunCapturedCoreAsync(lease, executable, arguments, new Dictionary<string, string>(), timeout, token,
+            SandboxCaptureRunPurpose.Installer, null, workingDirectory).ConfigureAwait(false);
+    }
     public async Task<CleanupOutcome> ReleaseAsync(SandboxieBoxSpec spec, CancellationToken token)
     {
         SandboxCaptureLease? lease;
@@ -137,4 +156,18 @@ public sealed partial class SandboxieProvider : ISandboxNativeLaunchProvider
         null => "", byte[] bytes => Convert.ToHexString(bytes), string[] strings => string.Join("\0", strings),
         _ => Convert.ToString(data, System.Globalization.CultureInfo.InvariantCulture) ?? ""
     };
+    /// <summary>
+    /// The fail-closed exit check for a checked sandbox control step: a
+    /// timeout or a nonzero exit stops the audit instead of letting the
+    /// step's absence masquerade as a clean result.
+    /// </summary>
+    internal static void EnsureSuccessfulExit(string operation, int? exitCode, bool timedOut)
+    {
+        if (timedOut)
+            throw new BuildFailureException($"AppWrap couldn't {operation} before the timeout; the Sandboxie audit stopped instead of claiming a clean result.",
+                $"{operation} exceeded 30 seconds.");
+        if (exitCode is not 0)
+            throw new BuildFailureException($"AppWrap couldn't {operation}; the Sandboxie audit stopped instead of claiming a clean result.",
+                $"{operation} exited with code {exitCode?.ToString() ?? "unknown"}.");
+    }
 }
