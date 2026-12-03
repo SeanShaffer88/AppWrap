@@ -117,7 +117,7 @@ public partial class MainWindow : Window
         BackButton.Visibility = !showingHome && !busy && !finished ? Visibility.Visible : Visibility.Collapsed;
         NextButton.Visibility = busy || finished ? Visibility.Collapsed : Visibility.Visible;
         NextButton.Content = step == TotalSteps - 1 ? "Review Complete Plan" : "Next";
-        CancelButton.Content = planningCancellation != null ? "Cancel Plan" : testBusy ? "Cancel Test" : auditBusy ? "Cancel Audit" : finished ? "Close" : busy ? "Cancel Build" : "Exit";
+        CancelButton.Content = planningCancellation != null ? "Cancel Plan" : testBusy ? "Cancel Test" : auditBusy ? (portabilizationLegacyAudit ? "Cancel Audit" : "Cancel") : finished ? "Close" : busy ? "Cancel Build" : "Exit";
         StepLabel.Text = finished ? IsPaf ? "PORTABLE APP FOLDER COMPILED — BEHAVIOR NOT TESTED" : "COMPILED — RUNTIME NOT TESTED" : busy ? "BUILDING YOUR PACKAGE" : $"STEP {step + 1} OF {TotalSteps}";
         StepTopic.Text = finished || busy ? "" : WorkflowStart.StepTitle(CurrentStep);
         var workspaceActive = !showingHome && CurrentStep == WorkflowStep.PortableSettings && configurePortable && !busy && !finished;
@@ -125,7 +125,9 @@ public partial class MainWindow : Window
         QuestionBlock.Visibility = workspaceActive ? Visibility.Collapsed : Visibility.Visible;
         Steps.Visibility = Visibility.Visible; Steps.Maximum = TotalSteps; Steps.Value = step + 1; Steps.IsIndeterminate = busy;
         NextButton.IsDefault = !showingHome;
+        RefreshTaskDeskShell();
         var panel = Panel();
+        if (taskDeskUtility != null && !busy && !finished) { RenderDeskUtility(panel); return; }
         if (showingHome && !busy && !finished && !templateOpen && !auditPanelOpen && !testPanelOpen && !configOpen) { RenderHome(panel); return; }
         if (idePage != "Guided" && !busy && !finished) { RenderIdePage(panel); return; }
         if (auditPanelOpen) { RenderAuditPanel(panel); return; }
@@ -258,6 +260,7 @@ public partial class MainWindow : Window
     }
     private async void NextClick(object sender, RoutedEventArgs e)
     {
+        if (auditPanelOpen && !portabilizationLegacyAudit) { PortabilizationPrimaryAction(); return; }
         if (NavigationBusy || finished || showingHome) return;
         try
         {

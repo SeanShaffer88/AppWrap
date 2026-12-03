@@ -63,24 +63,19 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) Sean Shaffer. MIT License."
 !insertmacro VersionCompare
 
 ; --- Sandboxie-Plus bootstrap pin (pipeline stage 0) ---------------------
-; These values mirror the ONE lock: SandboxieLock.Pinned in
-; AppWrap.Core/Pipeline/PipelineLocks.cs, documented in docs/PIPELINE.md.
-; Keep all three in sync. The x64 SHA-256 is the value independent mirrors
-; compute for the file served from the official release; the Sandboxie
-; project publishes no hash AppWrap can cite, so the lock marks it
-; Unverified — the bootstrap still refuses a download that does not match
-; it. No ARM64 hash is pinned, so on ARM64 hosts the bootstrap does NOT
-; install automatically (it says so in the log and on the final page).
-!define SBIE_VERSION "1.18.8"
-!define SBIE_URL_X64 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.18.8/Sandboxie-Plus-x64-v1.18.8.exe"
-!define SBIE_URL_ARM64 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.18.8/Sandboxie-Plus-ARM64-v1.18.8.exe"
-!define SBIE_SHA256_X64 "f27078ff74a07906fd51476079e1a7a8f5e20c8bb75a9d2ae86169d47179ae76"
+; These values mirror SandboxieLock.Pinned and the exact supported 1.19.1/core 5.74.1 adapter.
+; The x64 SHA256 matches the official release asset; no ARM64 adapter/hash is qualified.
+; This download is optional setup runtime work, never authoring/building.
+!define SBIE_VERSION "1.19.1"
+!define SBIE_URL_X64 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-x64-v1.19.1.exe"
+!define SBIE_URL_ARM64 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-ARM64-v1.19.1.exe"
+!define SBIE_SHA256_X64 "443b528766f4e6448632fd94afa7df5d9e1c52e13940db79139d4070da3aa384"
 !define SBIE_SILENT_ARGS "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"
 
 Var SandboxieNote
 
-!define MUI_ICON "..\AppWrap.Gui\Assets\AppWrap.ico"
-!define MUI_UNICON "..\AppWrap.Gui\Assets\AppWrap.ico"
+!define MUI_ICON "../AppWrap.Gui/Assets/AppWrap.ico"
+!define MUI_UNICON "../AppWrap.Gui/Assets/AppWrap.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\AppWrap.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open AppWrap"
 
@@ -229,6 +224,14 @@ Function AppWrapFinishShow
   ${EndIf}
 FunctionEnd
 
+Function .onInit
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "PROCESSOR_ARCHITECTURE"
+  ${If} $0 != "AMD64"
+    MessageBox MB_ICONSTOP "AppWrap supports Windows 11 x64 only. This installer requires x64 Windows."
+    Abort
+  ${EndIf}
+FunctionEnd
+
 ; Writes one line to the install log (DetailPrint) and to
 ; $INSTDIR\Data\sandboxie-bootstrap.log. Expects the line in $SandboxieNote
 ; when it should also land on the final page; this function takes the line
@@ -269,47 +272,166 @@ FunctionEnd
 Function BootstrapSandboxie
   ; Detection: the official installer's uninstall key (AppId
   ; "Sandboxie-Plus"), the SbieSvc service key, and Start.exe on disk.
+  ; Both uninstall views, service and driver keys must be positively absent before download.
+  ; Missing key (2/3) is absence; denied/unknown detection preserves existing state.
+  StrCpy $6 "absent"
+  StrCpy $9 -1
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1", i 0, i 0x20119, *p .r8) i .r9'
+  ${If} $9 == 0
+    ${If} $6 != "unknown"
+      StrCpy $6 "present"
+    ${EndIf}
+    StrCpy $9 -1
+    System::Call 'advapi32::RegCloseKey(p r8) i .r9'
+    ${If} $9 != 0
+      StrCpy $6 "unknown"
+    ${EndIf}
+  ${ElseIf} $9 != 2
+  ${AndIf} $9 != 3
+    StrCpy $6 "unknown"
+  ${EndIf}
+  StrCpy $9 -1
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1", i 0, i 0x20219, *p .r8) i .r9'
+  ${If} $9 == 0
+    ${If} $6 != "unknown"
+      StrCpy $6 "present"
+    ${EndIf}
+    StrCpy $9 -1
+    System::Call 'advapi32::RegCloseKey(p r8) i .r9'
+    ${If} $9 != 0
+      StrCpy $6 "unknown"
+    ${EndIf}
+  ${ElseIf} $9 != 2
+  ${AndIf} $9 != 3
+    StrCpy $6 "unknown"
+  ${EndIf}
+  StrCpy $9 -1
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "SYSTEM\CurrentControlSet\Services\SbieSvc", i 0, i 0x20019, *p .r8) i .r9'
+  ${If} $9 == 0
+    ${If} $6 != "unknown"
+      StrCpy $6 "present"
+    ${EndIf}
+    StrCpy $9 -1
+    System::Call 'advapi32::RegCloseKey(p r8) i .r9'
+    ${If} $9 != 0
+      StrCpy $6 "unknown"
+    ${EndIf}
+  ${ElseIf} $9 != 2
+  ${AndIf} $9 != 3
+    StrCpy $6 "unknown"
+  ${EndIf}
+  ; Driver-only state is existing state too; Services is shared across registry views.
+  StrCpy $R4 "unknown"
+  StrCpy $9 -1
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000002, w "SYSTEM\CurrentControlSet\Services\SbieDrv", i 0, i 0x20019, *p .r8) i .r9'
+  ${If} $9 == 0
+    StrCpy $R4 "present"
+    ${If} $6 != "unknown"
+      StrCpy $6 "present"
+    ${EndIf}
+    StrCpy $9 -1
+    System::Call 'advapi32::RegCloseKey(p r8) i .r9'
+    ${If} $9 != 0
+      StrCpy $6 "unknown"
+    ${EndIf}
+  ${ElseIf} $9 == 2
+  ${OrIf} $9 == 3
+    StrCpy $R4 "absent"
+  ${Else}
+    StrCpy $6 "unknown"
+  ${EndIf}
+  SetRegView 64
   ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1" "DisplayVersion"
   ReadRegStr $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1" "Inno Setup: App Path"
+  ${If} $0 == ""
+    SetRegView 32
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1" "DisplayVersion"
+    ReadRegStr $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1" "Inno Setup: App Path"
+  ${EndIf}
+  ; The AppWrap installer namespace uses the default32 view elsewhere.
+  SetRegView 32
   ReadRegStr $2 HKLM "SYSTEM\CurrentControlSet\Services\SbieSvc" "ImagePath"
   ${If} $1 == ""
     StrCpy $1 "$PROGRAMFILES64\Sandboxie-Plus"
   ${EndIf}
-  StrCpy $4 "absent" ; start.exe state
-  ${If} ${FileExists} "$1\Start.exe"
-    StrCpy $4 "present"
+  ; Fixed selected directory and launcher observations. Only errors2/3 mean absent.
+  ; Reparse points, wrong object types and any other error stay unknown.
+  StrCpy $5 "unknown"
+  StrCpy $8 -1
+  System::Call 'kernel32::GetFileAttributesW(w r1) i .r8 ?e'
+  Pop $7
+  ${If} $8 == -1
+    ${If} $7 == 2
+    ${OrIf} $7 == 3
+      StrCpy $5 "absent"
+    ${EndIf}
+  ${Else}
+    IntOp $7 $8 & 0x410
+    ${If} $7 == 0x10
+      StrCpy $5 "present"
+    ${EndIf}
+  ${EndIf}
+  ${If} $5 == "unknown"
+    StrCpy $6 "unknown"
+  ${EndIf}
+  StrCpy $4 "unknown"
+  StrCpy $8 -1
+  System::Call 'kernel32::GetFileAttributesW(w "$1\Start.exe") i .r8 ?e'
+  Pop $7
+  ${If} $8 == -1
+    ${If} $7 == 2
+    ${OrIf} $7 == 3
+      StrCpy $4 "absent"
+    ${EndIf}
+  ${Else}
+    IntOp $7 $8 & 0x410
+    ${If} $7 == 0
+      StrCpy $4 "present"
+    ${EndIf}
+  ${EndIf}
+  ${If} $4 == "unknown"
+    StrCpy $6 "unknown"
   ${EndIf}
 
+  ; An existing installation is never upgraded, downgraded or repaired silently.
+  ; Even an explicit component selection leaves unsupported/partial state intact.
   ${If} $2 != ""
   ${AndIf} $4 == "present"
-    ${If} $0 == ""
-      StrCpy $SandboxieNote "Sandboxie-Plus is installed (version unreadable; left as-is). Sandboxed profiling is available."
-      StrCpy $0 "$SandboxieNote"
-      Call SbieLog
-      Return
-    ${EndIf}
-    ${VersionCompare} "$0" "${SBIE_VERSION}" $R0
-    ${If} $R0 != 2
-      StrCpy $SandboxieNote "Sandboxie-Plus $0 is installed and meets the pinned minimum ${SBIE_VERSION}. Sandboxed profiling is available."
-      StrCpy $0 "$SandboxieNote"
-      Call SbieLog
-      Return
-    ${EndIf}
-    StrCpy $0 "Sandboxie-Plus $0 is older than the pinned ${SBIE_VERSION}; upgrading it for sandboxed profiling."
-    Call SbieLog
-  ${Else}
-    StrCpy $0 "Sandboxie-Plus is not installed; installing the pinned ${SBIE_VERSION} for sandboxed profiling."
-    Call SbieLog
-  ${EndIf}
-
-  ; Architecture: Sandboxie must match the host, not this installer.
-  ReadRegStr $3 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "PROCESSOR_ARCHITECTURE"
-  ${If} $3 == "ARM64"
-    StrCpy $SandboxieNote "Sandboxie-Plus was NOT installed automatically: no ARM64 installer hash is pinned yet. AppWrap works without it; install Sandboxie-Plus ${SBIE_VERSION} (ARM64) manually to enable sandboxed profiling."
+  ${AndIf} $5 == "present"
+  ${AndIf} $R4 == "present"
+  ${AndIf} $0 == "${SBIE_VERSION}"
+  ${AndIf} $6 != "unknown"
+    StrCpy $SandboxieNote "Sandboxie-Plus ${SBIE_VERSION} is present and was left unchanged. AppWrap checks its exact core files, signatures, services and policy before isolated execution; presence alone is not readiness."
     StrCpy $0 "$SandboxieNote"
     Call SbieLog
     Return
   ${EndIf}
+  ${If} $2 != ""
+  ${OrIf} $4 != "absent"
+  ${OrIf} $0 != ""
+  ${OrIf} $5 != "absent"
+  ${OrIf} $6 != "absent"
+    StrCpy $SandboxieNote "An existing Sandboxie installation is unsupported, partial or has an unreadable version. It was left unchanged. Automatic analysis needs Sandboxie-Plus ${SBIE_VERSION}/core 5.74.1 x64; review and perform compatible setup manually. AppWrap authoring and offline builds still work."
+    StrCpy $0 "$SandboxieNote"
+    Call SbieLog
+    Return
+  ${EndIf}
+
+  ; The supported download is x64 only. Missing/denied/unrecognized architecture
+  ; is not permission to choose x64. No environment or global settings are changed.
+  StrCpy $3 "unknown"
+  ClearErrors
+  ReadRegStr $3 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "PROCESSOR_ARCHITECTURE"
+  IfErrors aw_sbie_architecture_unsupported
+  StrCmp $3 "AMD64" aw_sbie_architecture_supported
+aw_sbie_architecture_unsupported:
+  StrCpy $SandboxieNote "Sandboxie-Plus was NOT downloaded or installed: host architecture is unreadable or is not supported AMD64/x64. Existing state is unchanged. Automatic analysis currently supports x64 only; AppWrap authoring and offline builds still work."
+  StrCpy $0 "$SandboxieNote"
+  Call SbieLog
+  Return
+aw_sbie_architecture_supported:
+  StrCpy $0 "Sandboxie-Plus is absent; the explicitly selected component will download and install pinned ${SBIE_VERSION} (driver administrator approval may be required)."
+  Call SbieLog
 
   ; Download + verify + silent-install via a small PowerShell script
   ; (PowerShell ships with every supported Windows). Exit codes:
@@ -343,7 +465,7 @@ Function BootstrapSandboxie
   ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\sbie-bootstrap.ps1"' $R1
   IfErrors aw_sbie_interpreter_failed
   ${If} $R1 == 0
-    StrCpy $SandboxieNote "Sandboxie-Plus ${SBIE_VERSION} was installed for sandboxed profiling (download verified against its pinned SHA-256)."
+    StrCpy $SandboxieNote "Sandboxie-Plus ${SBIE_VERSION} installer completed after the verified download. AppWrap still verifies the exact core files, services and effective policy before isolated execution."
   ${ElseIf} $R1 == 10
     StrCpy $SandboxieNote "Sandboxie-Plus was NOT installed: the download from the official release failed. AppWrap works without it; sandboxed profiling is unavailable until Sandboxie-Plus is installed."
   ${ElseIf} $R1 == 11
@@ -443,7 +565,7 @@ aw_install_memory_done:
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AppWrap" "NoRepair" 1
 SectionEnd
 
-Section /o "Optional Sandboxie-Plus (download, driver, administrator approval)" SecSandboxie
+Section /o "Optional Sandboxie-Plus (missing only; download/driver/admin)" SecSandboxie
 
   ; Explicit optional component. AppWrap's default installation and all builds stay offline.
   ; Selecting this component authorizes a network download and the vendor's driver/admin setup.

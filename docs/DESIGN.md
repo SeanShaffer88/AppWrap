@@ -1,22 +1,12 @@
-# Design conformance — FluentGruv
+# Task Desk visual direction
 
-AppWrap's wizard conforms to **FluentGruv v1.3.0**, SEAN's design system
-(Gruvbox + bespoke red Fluent language):
-<https://github.com/SeanShaffer88/FluentGruv>. Token values are taken from
-that repo's `tokens.json` (machine-readable companion to `TOKENS.md`);
-geometry, focus, disabled-state and typography rules come from `TOKENS.md`
-§§2–4 and `SPEC.md`. Nothing is approximated silently: every mapping that
-is not 1:1 is listed below.
+The user-selected Task Desk concept is AppWrap's current layout: graphite and mint, a narrow Home/Projects/Tools/Activity rail, three compact task choices, source/output rows, an Inspect/Isolate/Capture/Configure/Validate strip and a live inspector. Standard mode keeps Metadata/File Data/Registry Data/Options; Advanced uses compact horizontal tasks and Metadata/File Data/Registry Data/Launcher/Build Options. The shared coordinator and canonical project editors remain authoritative. Windows setup output is EXE; no MSI authoring capability is implied by illustrative reference text.
 
-## Themes
+Body controls use18DIP, with secondary text at least16DIP. Minimum window1080x600, startup maximized and existing horizontal resize safety remain. At compact sizes the right inspector becomes a paged Inspector view, preserving usable fields without visible scrollbars. Advanced rule forms, large text and options are paged. Cancel remains directly beside Appearance in the left footer. Rule/preview text is actual draft data; no count, size, preserved setting or validation success is fabricated.
 
-`AppWrap.Gui/ThemeCatalog.cs` carries seven palettes. **FluentGruv** (dark)
-is the default theme for fresh installs and the design AppWrap is judged
-against; **FluentGruv Light** is the same token set with the spec's light
-values. The other five (AppWrap, Catppuccin Mocha, Nord, Gruvbox Light,
-OLED Black) remain selectable in the Appearance list — user choice is kept,
-and a saved choice from an older version still restores. Windows
-high-contrast mode still overrides everything with system colors.
+## Themes and retained FluentGruv mapping
+
+`ThemeCatalog.cs` carries eight selectable palettes. Task Desk graphite/mint is the fresh-install default; existing valid saved themes still restore. FluentGruv dark/light retain the exact v1.3.0 tokens previously sourced from <https://github.com/SeanShaffer88/FluentGruv>. Their mapping below remains the alternate-theme contract; it is not a claim that the new Task Desk palette equals FluentGruv. AppWrap, Catppuccin Mocha, Nord, Gruvbox Light and OLED Black remain available. High contrast overrides palettes with native system colors. Geometry/focus/disabled-state safeguards are retained.
 
 ## Token mapping (FluentGruv token → AppWrap resource)
 

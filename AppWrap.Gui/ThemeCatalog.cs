@@ -21,7 +21,7 @@ internal static class ThemeCatalog
         string Canvas, string Elevated, string TextSecondary, string BorderStrong,
         string AccentSubtle, string AccentPressed, string Success, string Warning);
 
-    // FluentGruv v1.3.0, tokens.json themes.dark — the default theme.
+    // FluentGruv v1.3.0, tokens.json themes.dark — retained alternate theme.
     // Field-to-token map: Surface=bg.surface, Text=fg.primary, Muted=fg.muted,
     // Accent=accent.primary, AccentText=fg.inverse, InputSurface=bg.sunken,
     // Border=border.subtle, Error=status.danger, StepAccent=accent.primary
@@ -46,6 +46,8 @@ internal static class ThemeCatalog
 
     private static readonly IReadOnlyDictionary<string, Palette> Palettes = new Dictionary<string, Palette>
     {
+        ["Task Desk"] = new("#202426", "#F2F5F3", "#ADBAB6", "#7EF0CF", "#10221C", "#24292A", "#465151", "#FFB5AF", "#7EF0CF",
+            "#181B1C", "#2B3231", "#CAD6D1", "#6D8178", "#203C33", "#48CBA5", "#7EF0CF", "#EFCF87"),
         ["FluentGruv"] = FluentGruvDark,
         ["FluentGruv Light"] = FluentGruvLight,
         ["AppWrap"] = new("#202226", "#F2F2F3", "#BEC2CB", "#76172A", "#FFFFFF", "#181A1D", "#747A86", "#FFD0D8", "#D3ABB4",
@@ -60,7 +62,7 @@ internal static class ThemeCatalog
             "#000000", "#121212", "#C4C4C4", "#FFFFFF", "#121212", "#FFFFFF", "#FFFFFF", "#FFB8C6")
     };
 
-    public const string DefaultName = "FluentGruv";
+    public const string DefaultName = "Task Desk";
 
     public static IReadOnlyList<string> Names { get; } = Palettes.Keys.ToArray();
 

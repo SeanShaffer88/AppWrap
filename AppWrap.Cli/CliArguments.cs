@@ -80,16 +80,32 @@ public sealed class CliInvocation
 /// </summary>
 public static class CliArguments
 {
-    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery"];
+    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery", "portabilize"];
     private static readonly string[] GlobalSwitches = ["json", "dry-run", "verbose", "help", "version"];
 
-    public static bool SupportsDryRun(string command) => command is "build" or "batch" or "project create";
+    public static bool SupportsDryRun(string command) => command is "build" or "batch" or "project create" or "portabilize";
 
     private static CliOptionSpec Value(string name, string description) => new(name, true, description);
     private static CliOptionSpec Flag(string name, string description) => new(name, false, description);
 
     public static IReadOnlyDictionary<string, CliCommandSpec> Commands { get; } = new Dictionary<string, CliCommandSpec>
     {
+        ["portabilize"] = new("portabilize", "appwrap portabilize <source> --output <new-folder> [--execute-isolated | --dry-run] [options]",
+            "Inspect, isolate, capture settings, build and validate a portable app through one offline workflow.",
+            [Value("output", "Required new destination folder; existing outputs are never replaced."),
+                Flag("execute-isolated", "Authorize the displayed input and bounded stages in owned isolated boxes; never permits host fallback."),
+                Value("target", "paf (default: portable app folder) or portable (compiled PortableApps.com installer)."),
+                Value("launch", "Optional exact relative launch executable; unresolved choices are reported once."),
+                Value("recipe", "Optional bounded local recipe JSON. No shell script, URL or imported execution trust."),
+                Value("installer-arguments", "Optional documented installer argument vector as a JSON string array; executed only inside the owned box."),
+                Value("install-timeout", "Installer stage limit in seconds (default 300)."), Value("exercise-timeout", "Exercise stage limit in seconds (default 30)."),
+                Value("total-timeout", "Total workflow limit in seconds (default 1200)."), Value("max-capture-mb", "Maximum owned capture bytes in MiB (default 8192)."),
+                Value("max-source-mb", "Maximum local source bytes in MiB (default 4096)."), Value("max-files", "Maximum captured files (default 50000)."),
+                Value("max-registry-keys", "Maximum captured registry keys (default 10000)."), Value("max-registry-values", "Maximum captured registry values (default 100000)."),
+                Value("max-depth", "Maximum captured path depth (default 32)."), Value("source-sha256", "Optional expected source SHA-256; a mismatch blocks execution."),
+                Flag("keep-scratch", "Keep private recovery evidence even after a successful workflow."),
+                Value("name", "Optional explicit app-name override; unknown optional metadata is not invented."),
+                Value("app-version", "Optional explicit application version override."), Value("publisher", "Optional explicit publisher override.")], 1, 1, "<setup-or-archive>"),
         ["batch"] = new("batch", "appwrap batch <manifest.json> [--continue-on-error] [--overwrite] [--dry-run]", "Preflight every project, then build the ordered local manifest.",
             [Flag("continue-on-error", "Continue independent projects after per-project failures; aggregate partial results remain explicit."), Flag("overwrite", "Review replacement of the exact current preflight output identities."), Value("approve-sources", "Current invocation source approvals as JSON object mapping item IDs to exact review arrays.")], 1, 1, "<manifest.json>"),
         ["build"] = new("build",
@@ -183,12 +199,12 @@ public static class CliArguments
             "appwrap audit <source> [--runtime] [--sandboxie] [--engines] [--draft <profile.json>] [--report <audit-report.json>]",
             "Audit a setup .exe/.msi or portable .zip for conversion to a PortableApps.com package: where it stores data and which registry entries it creates.",
             [
-                Flag("runtime", "Also run the runtime pass (Windows only): silently install into a scratch folder, launch the app once, and diff the registry. Explicit action only — never part of a build."),
-                Flag("sandboxie", "With --runtime: profile inside a dedicated Sandboxie-Plus box instead of on the host, so the installer's writes never touch the real filesystem or registry. Falls back to the host pass (and says so) when Sandboxie-Plus is not installed."),
+                Flag("runtime", "Also run the runtime pass (Windows only): silently install a setup into scratch, launch the app once, and observe file/registry changes. Explicit action only — never part of a build."),
+                Flag("sandboxie", "With --runtime: require Sandboxie-Plus and profile inside a dedicated box. Never falls back to host execution. Required for zip runtime audits."),
                 Flag("engines", "Static pass only: use the prepared extraction engines beside AppWrap (7-Zip for NSIS/wrappers, innoextract for Inno Setup, lessMSI to complement an .msi) to unpack the payload before inventory. Without a prepared engine the audit states its limits, exactly as without this flag."),
                 Value("draft", "Also synthesize a DRAFT portable profile from the findings and save it as a wizard profile .json (untrusted until reviewed and saved in the profile workspace)."),
                 Value("report", "Write the audit report JSON to this path (default: print findings only)."),
-                Value("launch", "For --runtime: the installed app's launch file, relative to the install folder (default: the inventoried main .exe)."),
+                Value("launch", "For --runtime: the installed app's launch file, or a zip executable relative to its payload folder (default: one inventoried main .exe)."),
                 Value("silent-args", "For --runtime with an .exe: the installer's silent arguments as one string, when AppWrap does not know its family's switches."),
                 Value("msi-fixture", "Read MSI tables from this recorded fixture JSON instead of msi.dll (for non-Windows hosts and checks)."),
             ], 1, 1, "<source>"),
@@ -216,14 +232,15 @@ public static class CliArguments
             "observationBackend is \"sandboxie\": the verdict then certifies zero writes escaped the box.",
         ],
         ["audit"] = [
-            "The static pass never executes the source: a zip is inventoried, an .msi's tables are read,",
+            "The static pass never executes the source: a zip is safely extracted and inventoried, an .msi's tables are read,",
             "an .exe is identified by family (its payload is a stated audit limit, not a guess).",
             "With --engines, prepared extraction engines (third_party\\engines beside AppWrap) unpack",
             "NSIS/Inno/MSI payloads first; a missing or failing engine degrades to the same stated limit.",
             "The runtime pass is the explicit second step, exactly like the test harness: it runs the",
             "vendor installer silently into a scratch folder and the installed app once, on Windows.",
-            "With --sandboxie the runtime pass profiles inside a Sandboxie-Plus box instead, and the",
-            "result's runtimeBackend says which backend actually observed (\"sandboxie\" or \"host\").",
+            "Zip runtime auditing requires --sandboxie and runs the chosen payload executable in a box.",
+            "With --sandboxie, missing Sandboxie or a failed registry-hive load stops the audit; there",
+            "is no host fallback. Without it, setup runtime audits explicitly use the host route.",
             "A synthesized draft profile is never trusted automatically: review it in the profile",
             "workspace (or with 'profile validate') and save it before 'build --profile' uses it.",
         ],

@@ -35,7 +35,7 @@ Accepted anywhere on the command line, for every command:
 | Option | Meaning |
 | --- | --- |
 | `--json` | Print exactly one JSON object (the envelope below) on stdout. Nothing else is written to stdout. |
-| `--dry-run` | `build`, `batch` and `project create` only: validate and print the plan without writing. Every other executable command rejects this option with usage exit 2 before dispatch. |
+| `--dry-run` | `build`, `batch`, `project create` and `portabilize` only: validate and print the plan without writing. Every other executable command rejects this option with usage exit 2 before dispatch. |
 | `--verbose` | Progress lines on stderr. Stdout stays machine-clean, so `--json --verbose` is safe to parse. |
 | `--help` | Help for the command (or the top-level command list). Exit 0. |
 | `--version` | Print `AppWrap <version>`. Exit 0. |
@@ -255,12 +255,12 @@ identified by family with its payload stated as an audit limit.
 
 | Option | Meaning |
 | --- | --- |
-| `--runtime` | The explicit second pass (Windows only, `.exe`/`.msi` only): silently install into a scratch folder, launch the installed app once, and merge the observed registry writes into the findings. Never part of a build. |
+| `--runtime` | Explicit second pass (Windows only): silently install a setup into scratch and launch its app, or profile a zip only with `--sandboxie`. Setup runtime without `--sandboxie` uses the host and can change its registry. Never part of a build. |
 | `--engines` | Use the pipeline's prepared extraction engines for the static pass (7-Zip / innoextract / lessMSI under `third_party/engines` beside the CLI; `docs/PIPELINE.md` stage 1): installer payloads are unpacked and inventoried instead of stopping at family identification. Without prepared engines the lines say so and the pass degrades to family identification + the explicit audit limit. |
-| `--sandboxie` | Explicit provider request for test or audit --runtime. Missing/unverifiable support fails closed; no automatic host fallback or dependency installation. Reports retain boundary, coverage, lifetime and cleanup limitations rather than claiming global host confinement. |
+| `--sandboxie` | Explicit provider request for test or audit --runtime. The installer or selected zip app runs inside a dedicated box; box files and registry observations are harvested. Missing/unverifiable support fails closed; no automatic host fallback or dependency installation. Reports retain boundary, coverage, lifetime and cleanup limitations rather than claiming global host confinement. |
 | `--draft <profile.json>` | Synthesize a DRAFT portable profile from the findings and save it in the wizard's profile `.json` shape. The draft is untrusted until reviewed and saved in the profile workspace; if the draft itself has validation errors the command exits 3 (the file is still written). |
 | `--report <path>` | Write the full audit report JSON (`audit-report` shape: source, kind, payload folder, main executable, typed findings with evidence and confidence). |
-| `--launch <file>` | For `--runtime`: the installed app's launch file relative to the install folder. Default: the inventoried main `.exe`. |
+| `--launch <file>` | For `--runtime`: installed app's launch file relative to its install folder, or a zip executable relative to the extracted payload. Default: the inventoried main `.exe`. |
 | `--silent-args <args>` | For `--runtime` with an `.exe`: the installer's silent arguments as one string, for families AppWrap does not know. An unknown family without this is refused, never run interactively. |
 | `--msi-fixture <file>` | Read MSI tables from a recorded fixture JSON instead of `msi.dll` (non-Windows hosts and checks). |
 
@@ -354,3 +354,39 @@ Recipe builds also accept `--scratch <existing-short-local-folder>`. This create
 ### Embedded CLI host observation
 
 The additive optional `CliEnvironment.OnCommandDispatch` init property accepts a local `Action<string>` observer. Its default is null and the existing five-parameter constructor remains unchanged. The callback runs once after help/version handling and the unsupported-dry-run gate, immediately before an allowed command is routed. Metadata and rejected previews never invoke it; setting the property performs no initialization or background work. It does not grant source trust or waive validation.
+
+## `portabilize` — automatic isolated portable app workflow
+
+```
+AppWrap.Cli.exe portabilize C:\Inputs\AppSetup.exe --output D:\PortableApps\AppPortable --dry-run --json
+AppWrap.Cli.exe portabilize C:\Inputs\AppSetup.exe --output D:\PortableApps\AppPortable --execute-isolated --json
+```
+
+The GUI's Make Portable action and this command use the same `PortabilizationService`. One initial `--execute-isolated` authorizes only the selected input, owned isolated stages, finite limits and new output scope. There is no host execution fallback, implicit driver installation, certificate requirement, network lookup or dependency download. Existing installed Sandboxie is checked and must be compatible. A missing prerequisite or real ambiguity is returned as a consolidated decision; optional unknown metadata stays empty.
+
+`--dry-run` calls only the shared read-only `PlanAsync`, even when the consent flag is present. It does not extract using a process, create an output/project/state directory, configure a box, execute installer help, compile, write logs or import trust. Help discovery that would require isolation is a planned action, never a reported observation. Omit both flags and the command returns usage exit 2 before creating a coordinator.
+
+| Option | Effect |
+| --- | --- |
+| `--output <new-folder>` | Required new destination; existing output is not overwritten. |
+| `--target paf|portable` | `paf` is the portable app folder default; `portable` compiles a PortableApps.com installer as well as retaining the durable project/capture. |
+| `--launch <relative-exe>` | Explicit application launch choice. No shortest-EXE guessing. |
+| `--recipe <local-json>` | Closed local schema1 recipe, with exact source identity and no imported execution trust. |
+| `--installer-arguments <json-array>` | Exact documented argument vector such as `["/S"]`, passed only to the captured installer inside its owned box. Never a shell command. |
+| `--name`, `--app-version`, `--publisher` | Optional explicit metadata overrides; detected metadata does not replace these values. |
+| `--source-sha256` | Optional expected source identity. A mismatch blocks the plan/execution. |
+| `--install-timeout`, `--exercise-timeout`, `--total-timeout` | Positive seconds, defaults 300/30/1200; backend bounds still apply. |
+| `--max-source-mb`, `--max-capture-mb` | MiB limits, defaults 4096/8192. |
+| `--max-files`, `--max-registry-keys`, `--max-registry-values`, `--max-depth` | Finite capture bounds, defaults 50000/10000/100000/32. |
+| `--keep-scratch` | Retain successful private recovery evidence; uncertain failure cleanup is always reported separately. |
+
+JSON retains the standard envelope. Its result includes `dryRun` and the typed `plan`; execution also includes the terminal `result` with stage, durable project/payload/artifact paths, metadata provenance, per-stage coverage, validation, decisions and cleanup. Raw registry values are not part of the UI/log result DTO. Completed workflow exits 0; NeedsInput exits 3; incomplete/failed/cancelled execution exits 4. Successful packaging does not imply universal portability. Validation and exercised/untested paths remain separate fields.
+
+A recipe accepts only `schemaVersion`, `installerArguments`, `launchExecutable`, `exerciseArguments`, `helpArgument`, and `helpReason`. Installer and exercise arguments are arrays of exact strings. A help attempt requires one explicitly justified `/?` or `--help` argument and runs only in a separate disposable owned box; it may actually start installation, so it is never treated as a read-only or universally safe probe. Unknown input without a documented recipe returns one actionable NeedsInput decision rather than guessing a switch list. Imported recipes cannot authorize host execution, shell scripts, downloads or source trust.
+
+The additive optional `CliEnvironment.PortabilizationServiceFactory` init property injects an explicit host-owned `IPortabilizationService` without changing the existing constructor. The default is lazy and creates the production coordinator only after command/request consent checks. Hosts must preserve its plan/execute instance binding; source trust and execution authority cannot be supplied through serialized plan fields.
+## Maintained developer verification
+
+Use [the offline verification plan](verification.md) through `tools/Invoke-AppWrapVerification.ps1`. Plan-only validates without processes/workspace writes; execution uses fixed known stage kinds, explicit source/owned acknowledgements and private bound receipts. This is a PowerShell developer entrypoint, not an additional AppWrap CLI command. Keep compiler, packed-consumer, controlled-render and runtime results separate.
+
+Recovery inspection remains read-only: legacy schema1 file maps and additive schema2 folder maps carry exact pending/backup/destination identity, original byte lengths and tree hashes. Imported maps never grant automatic restore/delete authority; preserve uncertain paths and follow the reported exact recovery guidance.

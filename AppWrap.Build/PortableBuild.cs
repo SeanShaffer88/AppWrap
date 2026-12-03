@@ -92,7 +92,7 @@ internal static class PortableBuild
         }
         var infoPath = Path.Combine(metadataDir, metadataFile);
         var appInfoText = PortableAppsGenerator.Generate(input, existing);
-        await File.WriteAllTextAsync(infoPath, appInfoText, new UTF8Encoding(true), token).ConfigureAwait(false);
+        await GeneratedWindowsIni.WriteAsync(infoPath, appInfoText, token).ConfigureAwait(false);
         // Never execute source-provided download actions, installer settings, or custom hooks.
         if (compileLauncher) BrandingAssets.CopyPortableAssets(input, metadataDir, token);
         else ImageAssets.WriteIcons(input.LauncherIconPath, metadataDir); // Explicit inert staging fixture route, never a product build.
@@ -150,7 +150,7 @@ internal static class PortableBuild
             // appinfo.ini here: PortableAppsGenerator output stays canonical in P4,
             // and reconciling profile metadata into it is a P5 workspace concern.
         }
-        await File.WriteAllTextAsync(Path.Combine(metadataDir, "installer.ini"), installerText, new UTF8Encoding(true), token).ConfigureAwait(false);
+        await GeneratedWindowsIni.WriteAsync(Path.Combine(metadataDir, "installer.ini"), installerText, token).ConfigureAwait(false);
         PortableCompilerInputs.RequireCaptured(input, package);
         string? launcherFileName = null;
         string? launcherText = null;
@@ -164,7 +164,7 @@ internal static class PortableBuild
             var launcherDir = Path.Combine(metadataDir, "Launcher"); Directory.CreateDirectory(launcherDir);
             launcherFileName = PortableAppsGenerator.PackageId(input) + ".ini";
             launcherText = PortableLauncherGenerator.Generate(input, palProfile);
-            await File.WriteAllTextAsync(Path.Combine(launcherDir, launcherFileName), launcherText, new UTF8Encoding(true), token).ConfigureAwait(false);
+            await GeneratedWindowsIni.WriteAsync(Path.Combine(launcherDir, launcherFileName), launcherText, token).ConfigureAwait(false);
         }
         if (!compileLauncher) return package;
         var backend = Path.Combine(stage, "builder");

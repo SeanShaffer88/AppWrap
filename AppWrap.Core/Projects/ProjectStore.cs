@@ -1,4 +1,4 @@
-using AppWrap.Core.PortableProfiles;
+﻿using AppWrap.Core.PortableProfiles;
 
 namespace AppWrap.Core.Projects;
 
@@ -68,11 +68,7 @@ public static class ProjectStore
     /// <summary>Loads the project at <paramref name="root"/>, or null when the folder has no project file yet.</summary>
     public static PafProject? Load(string root)
     {
-        var path = PathFor(root);
-        InputRules.SafePath(path);
-        if (!File.Exists(path)) return null;
-        if (new FileInfo(path).Length > MaxBytes) throw new UserInputException("The project file (appwrap.project.json) is too large.");
-        return PafProject.FromJson(File.ReadAllText(path));
+        return ProjectFileSnapshot.Read(PathFor(root), optional: true).DecodeProject();
     }
 
     /// <summary>

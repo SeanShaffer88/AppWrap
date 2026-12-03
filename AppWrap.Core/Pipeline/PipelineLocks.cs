@@ -4,30 +4,17 @@ namespace AppWrap.Core.Pipeline;
 public enum ExtractionEngineKind { SevenZip, InnoExtract, LessMsi }
 
 /// <summary>
-/// The pinned Sandboxie-Plus release the AppWrap installer bootstraps and
-/// the sandboxed profiler expects. Mirrors the PAL EngineLock
-/// (AppWrap.Core.PortableProfiles.EngineLock): one lock, in code, with
-/// the download provenance stated honestly.
-///
-/// Pinned release: Sandboxie-Plus 1.18.8 (Classic core 5.73.8), released
-/// 2026-10-17, from the official sandboxie-plus/Sandboxie GitHub releases
-/// (tag v1.18.8). Asset names follow the official installer script's own
-/// OutputBaseFilename pattern ("Sandboxie-Plus-{arch}-v{version}.exe",
-/// arch tokens x64 / ARM64). The installer is Inno Setup; its silent form
-/// is the standard Inno one below.
-///
-/// Hash status: the x64 SHA-256 recorded here is the value multiple
-/// independent mirrors compute for the file served from the official
-/// release, but the Sandboxie project does not publish hashes on a source
-/// this lock could cite, so <see cref="SandboxieAsset.Sha256Verified"/>
-/// is false and the value is Unverified (see docs/PIPELINE.md). The
-/// bootstrap still compares the download against the pinned value and
-/// refuses a mismatch; the ARM64 hash is not recorded at all, so the
-/// bootstrap refuses to install on ARM64 until a hash is pinned.
+/// The optional setup dependency pin, matching the supported automatic-analysis
+/// adapter: Sandboxie-Plus 1.19.1 / Classic core 5.74.1. The x64 installer SHA256
+/// is independently matched to the official v1.19.1 release asset. This byte
+/// identity is not runtime qualification. The setup download occurs only when
+/// the user explicitly selects the optional network/driver component; existing
+/// unsupported, partial or unreadable installations are retained for manual
+/// compatible setup. No ARM64 hash/adapter is qualified, so it is not bootstrapped.
 /// </summary>
 public sealed record SandboxieAsset(string Architecture, string FileName, string DownloadUrl, string? Sha256, bool Sha256Verified);
 
-/// <summary>The Sandboxie-Plus pin: version floor, per-architecture installers, detection and silent-install facts.</summary>
+/// <summary>The Sandboxie-Plus pin: exact supported version, per-architecture installers, detection and silent-install facts.</summary>
 public sealed record SandboxieLock(
     string Version,
     string ReleaseTag,
@@ -40,15 +27,15 @@ public sealed record SandboxieLock(
     string DefaultInstallDirectory)
 {
     public static SandboxieLock Pinned { get; } = new(
-        "1.18.8",
-        "v1.18.8",
-        "https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.18.8",
+        "1.19.1",
+        "v1.19.1",
+        "https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.19.1",
         [
-            new SandboxieAsset("x64", "Sandboxie-Plus-x64-v1.18.8.exe",
-                "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.18.8/Sandboxie-Plus-x64-v1.18.8.exe",
-                "f27078ff74a07906fd51476079e1a7a8f5e20c8bb75a9d2ae86169d47179ae76", Sha256Verified: false),
-            new SandboxieAsset("ARM64", "Sandboxie-Plus-ARM64-v1.18.8.exe",
-                "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.18.8/Sandboxie-Plus-ARM64-v1.18.8.exe",
+            new SandboxieAsset("x64", "Sandboxie-Plus-x64-v1.19.1.exe",
+                "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-x64-v1.19.1.exe",
+                "443b528766f4e6448632fd94afa7df5d9e1c52e13940db79139d4070da3aa384", Sha256Verified: true),
+            new SandboxieAsset("ARM64", "Sandboxie-Plus-ARM64-v1.19.1.exe",
+                "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-ARM64-v1.19.1.exe",
                 null, Sha256Verified: false),
         ],
         "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-",
@@ -57,7 +44,7 @@ public sealed record SandboxieLock(
         "SbieDrv",
         @"C:\Program Files\Sandboxie-Plus");
 
-    /// <summary>The minimum version the profiler accepts; older installs are upgraded to the pin.</summary>
+    /// <summary>Compatibility alias for the pinned version; readiness requires an exact version match.</summary>
     public string MinimumVersion => Version;
 
     public SandboxieAsset? AssetFor(string architecture) =>

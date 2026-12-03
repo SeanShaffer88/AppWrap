@@ -13,6 +13,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (NativeChildChecks.TryRunFixture(args, out var nativeChildExit)) return nativeChildExit;
         // Phase 4 test-harness fixtures: when this executable is copied under a
         // Fixture* name into a package folder, it plays the packaged app for the
         // real (Windows-only) harness checks in TestHarnessAsyncChecks. The
@@ -40,6 +41,21 @@ internal static class Program
         if (args.FirstOrDefault() == "--fail") return 7;
         try
         {
+            if (args.FirstOrDefault() is "--prepare-owned-portabilization" or "--run-owned-portabilization")
+            {
+                if (args.Length != 4 || args[3] != "--trusted-owned")
+                    throw new UserInputException("Usage: AppWrap.Tests --prepare-owned-portabilization|--run-owned-portabilization <reviewed-config-or-prepared-manifest> <SHA256> --trusted-owned");
+                if (args[0] == "--prepare-owned-portabilization")
+                    PortabilizationOwnedChecks.PrepareAsync(args[1], args[2], true).GetAwaiter().GetResult();
+                else PortabilizationOwnedChecks.RunAsync(args[1], args[2], true).GetAwaiter().GetResult();
+                return 0;
+            }
+            if (args.FirstOrDefault() == "--run-saved-pal-trace")
+            {
+                if (args.Length != 4 || args[3] != "--trusted-owned")
+                    throw new UserInputException("Usage: AppWrap.Tests --run-saved-pal-trace <reviewed-saved-case-config> <SHA256> --trusted-owned");
+                return PalTransitionTraceChecks.RunAsync(args[1], args[2], true).GetAwaiter().GetResult();
+            }
             if (args.FirstOrDefault() == "--verify-icons")
             {
                 if (args.Length != 3) throw new UserInputException("Usage: AppWrap.Tests --verify-icons <final-executable> <expected.ico>");
@@ -49,6 +65,48 @@ internal static class Program
             {
                 if (args.Length != 3) throw new UserInputException("Usage: AppWrap.Tests --verify-sidebar <extracted-final-installer> <expected.bmp>");
                 EmbeddedBrandingChecks.CheckExtractedSidebar(args[1], args[2], Check); return 0;
+            }
+            if (args.Length == 1 && args[0] == "--check-native-child")
+            {
+                var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+                var evidence = Path.GetFullPath(Path.Combine(root, "../AppWrap-verification", "native-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
+                InputRules.SafePath(evidence); Directory.CreateDirectory(evidence);
+                NativeChildChecks.PureCases(Check);
+                NativeChildChecks.RuntimeCasesAsync(evidence, Check).GetAwaiter().GetResult();
+                Console.WriteLine("RESULT: " + Passed.Count + " native child checks passed. Evidence: " + evidence);
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "--check-sandbox-publisher")
+            { SandboxNativeCaptureChecks.PublisherIdentityCases(Check); return 0; }
+            if (args.Length == 1 && args[0] == "--check-pal-arguments")
+            {
+                var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+                var evidence = Path.GetFullPath(Path.Combine(root, "../AppWrap-verification", "pal-arguments-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
+                InputRules.SafePath(evidence); Directory.CreateDirectory(evidence);
+                PalChecks.Run(Check, Reject);
+                BundleChecks.RunAsync(evidence, Check).GetAwaiter().GetResult();
+                GeneratedIniEncodingChecks.RunAsync(root, evidence, Check).GetAwaiter().GetResult();
+                PalRegistryTransitionTraceChecks.RunAsync(root, evidence, Check).GetAwaiter().GetResult();
+                Console.WriteLine("RESULT: " + Passed.Count + " PAL argument and inert source-bundle checks passed. Evidence: " + evidence);
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "--check-portabilization-failures")
+            {
+                var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+                var evidence = Path.GetFullPath(Path.Combine(root, "../AppWrap-verification", "portabilization-failures-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
+                InputRules.SafePath(evidence); Directory.CreateDirectory(evidence);
+                PortabilizationBackendChecks.RunAsync(evidence, Check).GetAwaiter().GetResult();
+                PortabilizationRunReceiptChecks.RunAsync(evidence, Check).GetAwaiter().GetResult();
+                LogicalRegistryExportChecks.Run(Check);
+                LogicalRegistryReceiptChecks.RunAsync(evidence, Check).GetAwaiter().GetResult();
+                RegistryDeletionJournalChecks.Run(Check);
+                ValidationRegistryMetadataChecks.Run(Check);
+                ValidationRegistryProofChecks.Run(Check);
+                EngineBootstrapProofChecks.Run(Check);
+                RelocationDataTransportChecks.RunAsync(evidence, Check).GetAwaiter().GetResult();
+                SandboxNativeCaptureChecks.RunAsync(Check).GetAwaiter().GetResult();
+                Console.WriteLine("RESULT: " + Passed.Count + " coordinator and private failure-evidence checks passed. Evidence: " + evidence);
+                return 0;
             }
             Run(args).GetAwaiter().GetResult(); return 0;
         }
@@ -85,6 +143,8 @@ internal static class Program
         var root = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
         var evidence = Path.GetFullPath(Path.Combine(root, "../AppWrap-verification", DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
         Directory.CreateDirectory(evidence);
+        NativeChildChecks.PureCases(Check);
+        await NativeChildChecks.RuntimeCasesAsync(evidence, Check);
         var source = Path.Combine(evidence, "sample"); Directory.CreateDirectory(Path.Combine(source, "bin"));
         File.Copy(Environment.ProcessPath!, Path.Combine(source, "bin", "Demo.exe"));
         File.WriteAllText(Path.Combine(source, "readme.txt"), "Owned compile-only sample; never run by AppWrap.");
@@ -96,6 +156,17 @@ internal static class Program
         WizardChecks.Run(Check, Reject);
         WorkflowStartChecks.Run(Check);
         await CliChecks.RunAsync(evidence, Check, Reject, root);
+        await PortabilizationCliChecks.RunAsync(evidence, Check);
+        await PortabilizationBackendChecks.RunAsync(evidence, Check);
+        await PortabilizationRunReceiptChecks.RunAsync(evidence, Check);
+        LogicalRegistryExportChecks.Run(Check);
+        await LogicalRegistryReceiptChecks.RunAsync(evidence, Check);
+        RegistryDeletionJournalChecks.Run(Check);
+        ValidationRegistryMetadataChecks.Run(Check);
+        ValidationRegistryProofChecks.Run(Check);
+        EngineBootstrapProofChecks.Run(Check);
+        await RelocationDataTransportChecks.RunAsync(evidence, Check);
+        PortabilizationValueRecipeChecks.Run(Check);
         ModeDetectorChecks.Run(Check);
         ProjectChecks.Run(evidence, Check, Reject);
         ProjectConfigChecks.Run(evidence, Check, Reject);
@@ -103,12 +174,14 @@ internal static class Program
         ProfileChecks.Run(Check, Reject);
         await PalChecks.RunAsync(root, evidence, input, Check, Reject);
         await BundleChecks.RunAsync(evidence, Check);
+        await GeneratedIniEncodingChecks.RunAsync(root, evidence, Check);
         PlannerChecks.Run(Check, Reject);
         InstallerChecks.Run(Check, Reject);
         WorkspaceChecks.Run(Check, Reject);
         StandardOptionsChecks.Run(input, Check, Reject);
         UpgradeGuardChecks.Run(input, Check, Reject);
         await BackendLogChecks.Run(evidence, Check);
+        await BoundedLogChecks.RunAsync(evidence, Check);
         Check("nested executable discovery", InputRules.Executables(source).SequenceEqual(["bin\\Demo.exe"]));
         Check("four-part numeric version", InputRules.PackageVersion("01.2") == "1.2.0.0");
         foreach (var bad in new[] { "", "1.2.3.4.5", "1.x", "1..2", "65536", "-1" }) Reject("invalid version " + bad, () => InputRules.PackageVersion(bad));
@@ -195,6 +268,11 @@ internal static class Program
         TestHarnessChecks.Run(root, evidence, Check, Reject);
         AuditChecks.Run(evidence, Check, Reject);
         await PipelineChecks.RunAsync(evidence, Check, Reject);
+        SetupDeliveryChecks.Run(root, Check);
+        await SandboxNativeCaptureChecks.RunAsync(Check);
+        OwnedHiveArtifactChecks.Run(evidence, Check);
+        PrivateCaptureDiagnosticsChecks.Run(evidence, Check);
+        KnownRegistryAliasChecks.Run(Check);
         await TestHarnessAsyncChecks.RunAsync(evidence, Check);
         await PafPackageChecks.RunAsync(root, evidence, input, Check, Reject);
         ComplianceChecks.Run(input, Check);

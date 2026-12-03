@@ -67,6 +67,9 @@ using AppWrap.Build;
 using AppWrap.Core.Projects;
 using AppWrap.Core.BuildPlanning;
 using AppWrap.Core.TestHarness;
+using AppWrap.Core.Audit;
+using AppWrap.Core.Pipeline;
+using AppWrap.Build.Audit;
 using System.IO;
 
 internal static class Program
@@ -109,6 +112,19 @@ internal static class Program
         var bmp = Path.Combine(root, "sidebar.bmp"); ImageAssets.WriteSidebar(Path.Combine(icons, "appicon_128.png"), bmp);
         using (var reader = new BinaryReader(File.OpenRead(bmp)))
         { reader.BaseStream.Position = 18; Check(reader.ReadInt32() == 164 && Math.Abs(reader.ReadInt32()) == 314, "packed sidebar dimensions"); reader.BaseStream.Position = 28; Check(reader.ReadUInt16() == 24, "packed sidebar color depth"); }
+        var automaticInput = Path.Combine(root, "automatic-inert.zip");
+        using (var archive = System.IO.Compression.ZipFile.Open(automaticInput, System.IO.Compression.ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(archive.CreateEntry("readme.txt").Open())) writer.Write("Original inert packed API input; never executed.");
+        var automaticDestination = Path.Combine(root, "automatic-output"); var automaticState = Path.Combine(root, "automatic-state");
+        IPortabilizationService automatic = new PortabilizationService(Path.Combine(root, "missing-automatic-tools"), automaticState, new NoExecutionSandbox());
+        var automaticRequest = new PortabilizationRequest(automaticInput, automaticDestination) { InstallerArguments = [] };
+        var beforePlan = Directory.GetFileSystemEntries(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+        PortabilizationPlan automaticPlan = automatic.PlanAsync(automaticRequest).GetAwaiter().GetResult();
+        Check(automaticPlan.Request.Target == OutputMode.PafPackage && !automaticPlan.CanExecute
+            && automaticPlan.InputFamily == PortabilizationInputFamily.PortableArchive && automaticPlan.Actions.Length > 0
+            && !Directory.Exists(automaticDestination) && !Directory.Exists(automaticState)
+            && beforePlan.SequenceEqual(Directory.GetFileSystemEntries(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)),
+            "packed autonomous DTO/interface/service real Plan is read-only and never executes a vendor");
         var service = new BuildService(Path.Combine(root, "tools"), Path.Combine(root, "state"));
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
         try { service.BuildAsync(input, cancelled.Token).GetAwaiter().GetResult(); throw new Exception("Cancellation was ignored"); }
@@ -141,8 +157,36 @@ internal static class Program
         var incompleteReport = new TestReport(TestReport.CurrentSchemaVersion, "Packed", TestRunMode.Portable, "not executed", DateTimeOffset.UtcNow, 0, null, false, [], [], TestVerdict.Incomplete,
             Boundary: ObservationBoundary.HostObservation, CoverageIssues: [new("Filesystem", "Host", "fixture limited coverage")], LifetimeComplete: false, Cleanup: new("Unknown", [], []));
         Check(TestReport.FromJson(incompleteReport.ToJson()).Verdict == TestVerdict.Incomplete, "packed truthful observation/cleanup contract");
+        var privateDiagnostic = new SandboxCapturePrivateDiagnostic("Registry", "OwnedReadFailure", "ReadValue", "PRIVATE-PACKED-ROOT", "PRIVATE-PACKED-KEY", typeof(IOException).FullName, "PRIVATE-PACKED-MESSAGE", unchecked((int)0x80070005), null, null);
+        var legacyCheckpoint = new SandboxCaptureCheckpoint(Guid.NewGuid(), "AW_packed", new SandboxCaptureRoots(root, "owned-key", "owned-ipc"), PortabilizationStage.CapturingInstall, DateTimeOffset.UtcNow, [], [], [], true);
+        Check(legacyCheckpoint.PrivateDiagnostics.Count == 0, "packed legacy checkpoint constructor retains empty private diagnostics");
+        var diagnosticCheckpoint = legacyCheckpoint with { PrivateDiagnostics = [privateDiagnostic] };
+        Check(System.Text.Json.JsonSerializer.Serialize(diagnosticCheckpoint).Contains("PRIVATE-PACKED-MESSAGE", StringComparison.Ordinal), "packed new diagnostic API remains serializable in private checkpoint artifacts");
+        var ordinaryCaptureResult = System.Text.Json.JsonSerializer.Serialize(new PortabilizationResult(PortabilizationStage.Incomplete));
+        Check(!ordinaryCaptureResult.Contains("PrivateDiagnostics", StringComparison.Ordinal) && !ordinaryCaptureResult.Contains("PRIVATE-PACKED", StringComparison.Ordinal), "packed ordinary result API has no private diagnostic projection");
+        var legacyBox = new SandboxieBoxSpec("AW_packed", root);
+        Check(legacyBox.RegistryDeletionMode == RegistryDeletionMode.LegacyRetained && legacyBox.RegistryValidationBranches.IsEmpty, "packed three-argument box constructor remains legacy");
+        var validationBox = SandboxieBoxSpec.PackagedValidation(Path.Combine(root, "boxed-not-executed"), [@"HKCU\Software\Packed"]);
+        Check(validationBox.RegistryDeletionMode == RegistryDeletionMode.PackagedValidationV2 && validationBox.RegistryValidationBranches.Single() == @"HKEY_CURRENT_USER\SOFTWARE\PACKED", "packed explicit restricted validation factory");
+        var privateJournal = new SandboxRegistryDeletionJournal("Incomplete", new string('A', 64), 2, [new(@"HKEY_CURRENT_USER\SOFTWARE\PRIVATE-PACKED-MASK", null, "Shared", SandboxRegistryDeletionScope.AppBranch)]) { RawBytes = [1, 2] };
+        Check(System.Text.Json.JsonSerializer.Serialize(legacyCheckpoint with { RegistryDeletionJournal = privateJournal }).Contains("PRIVATE-PACKED-MASK", StringComparison.Ordinal) && privateJournal.RawBytes.Length == 2, "packed private journal evidence DTO, not imported proof");
+        var processOutcome = new SandboxRunOutcome(0, false, TimeSpan.Zero) { OwnedProcesses = [new(123, 456)] };
+        Check(processOutcome.OwnedProcesses.Single().CreationFileTime == 456 && !processOutcome.OwnedProcessObservationsTruncated && new SandboxRunOutcome(0, false, TimeSpan.Zero).OwnedProcesses.IsEmpty, "packed additive owned-process observations preserve old outcome constructor");
+        Check(!ordinaryCaptureResult.Contains("RegistryDeletionJournal", StringComparison.Ordinal) && !ordinaryCaptureResult.Contains("OwnedProcesses", StringComparison.Ordinal), "packed ordinary public result omits private journals and process identities");
+        var bootstrapId = Guid.NewGuid();
+        var bootstrapDescription = new SandboxRegistryEngineBootstrapBaseline(legacyCheckpoint.LeaseId, legacyCheckpoint.BoxName, legacyCheckpoint.Roots, new string('A',64), "PRIVATE-PACKED-BOOTSTRAP", new string('B',64), bootstrapId, legacyCheckpoint.CapturedAt, []);
+        Check(System.Text.Json.JsonSerializer.Serialize(legacyCheckpoint with { CheckpointId = bootstrapId, RegistryEngineBootstrapBaseline = bootstrapDescription }).Contains("PRIVATE-PACKED-BOOTSTRAP", StringComparison.Ordinal), "packed bootstrap DTO remains private descriptive evidence, not provider issuance");
+        Check(legacyCheckpoint.CheckpointId == Guid.Empty && !ordinaryCaptureResult.Contains("RegistryEngineBootstrapBaseline", StringComparison.Ordinal), "packed legacy checkpoint ABI and ordinary result retain their boundary");
         Check(typeof(ProcessRunner).GetMethod("RunAsync") != null, "packed process adapter export");
         Console.WriteLine("PASS: all four actual packed modules consumed without project references.");
+    }
+    private sealed class NoExecutionSandbox : ISandboxProvider
+    {
+        public bool IsAvailable => false;
+        public Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token)
+            => throw new Exception("Packed Plan must not execute any process");
+        public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec) => throw new Exception("Packed Plan must not capture");
+        public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token) => throw new Exception("Packed Plan must not inspect host registry");
     }
     private static void Check(bool success, string description)
     { if (!success) throw new Exception(description); Console.WriteLine("PASS: " + description); }

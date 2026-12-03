@@ -28,7 +28,8 @@ internal static partial class PalChecks
             await PalCompiler.CompileAsync(input, profile, package, evidence, emptyBase, CancellationToken.None);
         }
         catch (BuildFailureException) { missingFailed = true; }
-        check("pal missing backend is a build failure", missingFailed);
+        catch (UserInputException error) when (error.Message == "PAL compilation requires the verified private BOM-aware INI reader snapshot.") { missingFailed = true; }
+        check("empty unverified PAL backend is refused without fallback", missingFailed);
 
         var standardRejected = false;
         try

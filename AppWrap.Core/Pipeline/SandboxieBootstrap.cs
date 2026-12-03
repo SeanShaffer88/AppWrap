@@ -16,29 +16,29 @@ public sealed record SandboxieDetection(
     /// <summary>Nothing that looks like Sandboxie-Plus was found.</summary>
     public static SandboxieDetection Absent { get; } = new(false, false, false, null, null);
 
-    /// <summary>The service and the Start.exe launcher both exist: a working install, whatever its paperwork.</summary>
+    /// <summary>The service and launcher are present; this is detection, not trust or readiness proof.</summary>
     public bool LooksInstalled => ServicePresent && StartExePresent;
 }
 
 public enum SandboxieBootstrapAction
 {
-    /// <summary>A working install at or above the pinned floor: nothing to do.</summary>
+    /// <summary>The exact supported version is detected; runtime readiness still needs validation.</summary>
     Ready,
     /// <summary>No working install: download and silently install the pinned release.</summary>
     Install,
-    /// <summary>A working install below the pinned floor (or a partial install): install the pinned release over it.</summary>
+    /// <summary>Legacy action value retained for compatibility; current planning never silently upgrades existing state.</summary>
     Upgrade,
+    /// <summary>Existing unsupported, partial or unreadable state is preserved for manual compatible setup.</summary>
+    RequiresManualUpdate,
 }
 
 /// <summary>The bootstrap decision and the plain-language reason, fit for an install log.</summary>
 public sealed record SandboxieBootstrapDecision(SandboxieBootstrapAction Action, string Reason);
 
 /// <summary>
-/// The installer bootstrap's decision logic (stage 0 of the pipeline):
-/// missing or outdated Sandboxie-Plus is installed from the pinned
-/// release; a current one is left alone. An install whose version cannot
-/// be read is NOT treated as outdated — AppWrap cannot prove it is old,
-/// so it is left as-is and the profiler simply uses it.
+/// The optional setup decision. Only a completely absent dependency is eligible
+/// for an explicitly selected installation. Existing state is retained unless
+/// it is the exact supported version; even that detection is not runtime proof.
 /// </summary>
 public static class SandboxieBootstrapPlanner
 {
@@ -46,19 +46,17 @@ public static class SandboxieBootstrapPlanner
     {
         ArgumentNullException.ThrowIfNull(detection);
         pin ??= SandboxieLock.Pinned;
-        if (!detection.LooksInstalled)
+        var anyExistingState = detection.UninstallKeyPresent || detection.ServicePresent
+            || detection.StartExePresent || !string.IsNullOrEmpty(detection.InstalledVersion)
+            || !string.IsNullOrEmpty(detection.InstallPath);
+        if (!anyExistingState)
             return new(SandboxieBootstrapAction.Install,
-                detection.UninstallKeyPresent || detection.ServicePresent || detection.StartExePresent
-                    ? "Sandboxie-Plus is only partly installed (service or launcher missing); installing the pinned release to repair it."
-                    : "Sandboxie-Plus is not installed; installing the pinned release.");
-        if (detection.InstalledVersion is null)
+                $"Sandboxie-Plus is absent; an explicitly selected setup component may install pinned {pin.Version}.");
+        if (detection.LooksInstalled && string.Equals(detection.InstalledVersion, pin.Version, StringComparison.Ordinal))
             return new(SandboxieBootstrapAction.Ready,
-                "Sandboxie-Plus is installed; its version could not be read, so it is left as-is.");
-        return CompareVersions(detection.InstalledVersion, pin.MinimumVersion) < 0
-            ? new(SandboxieBootstrapAction.Upgrade,
-                $"Sandboxie-Plus {detection.InstalledVersion} is older than the pinned {pin.MinimumVersion}; upgrading.")
-            : new(SandboxieBootstrapAction.Ready,
-                $"Sandboxie-Plus {detection.InstalledVersion} meets the pinned minimum {pin.MinimumVersion}.");
+                $"Sandboxie-Plus {pin.Version} is present and left unchanged; exact core identity, services and effective isolation policy still require runtime validation.");
+        return new(SandboxieBootstrapAction.RequiresManualUpdate,
+            $"Existing Sandboxie state is unsupported, partial or unreadable and was left unchanged. Automatic analysis requires exactly Sandboxie-Plus {pin.Version}; review compatible setup manually. Offline authoring and builds remain available.");
     }
 
     /// <summary>Numeric dotted-version comparison ("1.18.8" &lt; "1.19"); non-numeric suffixes are ignored.</summary>

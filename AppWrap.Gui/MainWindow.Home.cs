@@ -20,7 +20,7 @@ public partial class MainWindow
     private void HomeClick(object sender, RoutedEventArgs e)
     {
         if (NavigationBusy) return;
-        CommitNavigationViews();
+        CommitNavigationViews(); taskDeskUtility = null;
         templateOpen = auditPanelOpen = testPanelOpen = configOpen = false; // Close views only; keep their drafts/reports/workspace state.
         showingHome = true; idePage = "Home"; finished = false; Render();
     }
@@ -33,6 +33,7 @@ public partial class MainWindow
     private void SelectWorkflowIntent(WorkflowIntent intent, bool applyFreshDefaults, bool forceTargetSelection = false)
     {
         if (NavigationBusy) return;
+        taskDeskUtility = null;
         bool fresh = applyFreshDefaults && pendingWorkflowIntent == null;
         bool resume = !fresh && !forceTargetSelection && CurrentIntent == intent;
         CommitNavigationViews();
@@ -42,6 +43,8 @@ public partial class MainWindow
         workflowConflict = null; sourceToolsPage = 0;
         showingHome = false; idePage = "Guided"; step = 0;
         if (!resume) RestoreOutputForTarget();
+        if (intent == WorkflowIntent.MakePortable && projectSession == null)
+        { auditPanelOpen = true; portabilizationLegacyAudit = false; }
         InvalidateReviewedPlan(); Render();
     }
     private void SynchronizePortableChoice()
@@ -59,21 +62,11 @@ public partial class MainWindow
     {
         StepLabel.Text = ""; StepTopic.Text = ""; Steps.Visibility = Visibility.Collapsed;
         QuestionBlock.Visibility = HeaderBar.Visibility = Visibility.Visible;
-        Question.Text = "What do you want to do?";
+        Question.Text = "What Would You Like To Do?";
         Hint.Text = projectSession == null ? "Choose a starting point, or open an existing project." : "Your open project and every draft stay available. Choosing an action changes its active outputs.";
         NextButton.Visibility = BackButton.Visibility = Visibility.Collapsed; NextButton.IsDefault = false;
-        void Card(WorkflowIntent intent, string title, string detail)
-        {
-            var content = new StackPanel();
-            content.Children.Add(new TextBlock { Text = title, FontSize = 20, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-            content.Children.Add(new TextBlock { Text = detail, FontSize = 16, TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 0) });
-            var button = Identify(new Button { Content = content, HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new(16, 8, 16, 8), MinHeight = 76, Margin = new(0, 0, 0, 6) }, "Workflow" + intent);
-            System.Windows.Automation.AutomationProperties.SetName(button, title);
-            button.Click += (_, _) => SelectWorkflowIntent(intent, projectSession == null); panel.Children.Add(button);
-        }
-        Card(WorkflowIntent.Setup, "Package a program into a setup", "Create a Windows installer for a program folder.");
-        Card(WorkflowIntent.MakePortable, "Turn a program into a portable app", "Choose which settings travel with the app and how existing computer data is restored.");
-        Card(WorkflowIntent.PackageAlreadyPortable, "Create a PortableApps.com installer", "Package a program that is already portable; keep its current behavior.");
+        RenderTaskRows(panel, true);
+        panel.Children.Add(PortabilizationText("Select a task to choose its source and output. Existing projects keep every saved draft.", "DeskHomeSummary", 54));
     }
     private void RenderApplicationSource(StackPanel panel)
     {

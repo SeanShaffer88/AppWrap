@@ -84,6 +84,8 @@ public static class PalSourceBundle
     public static async Task<BundleResult> WriteAsync(string backendRoot, string packageDirectory, PortableProfile profile,
         GeneratedFiles generated, IReadOnlyList<string> compilerArguments, CancellationToken token)
     {
+        // The generated document occupies one filename, never a directory or ADS.
+        PackageNaming.ValidateName(generated.LauncherFileName);
         var missing = MissingRequiredFiles(backendRoot);
         if (missing.Count != 0)
             throw new BuildFailureException("A packaging component is missing. Download a complete copy of AppWrap and try again.",
@@ -92,25 +94,33 @@ public static class PalSourceBundle
 
         var source = BackendSource(backendRoot);
         var written = new List<(string PackagePath, string Sha256)>();
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new List<(string? Source, string PackagePath, string Destination, byte[]? Bytes)>();
+        string Reserve(string packagePath)
+        {
+            var relative = CanonicalPackagePath(packagePath);
+            var path = Path.GetFullPath(PackageFile(packageDirectory, relative));
+            if (!InputRules.IsWithin(path, Path.GetFullPath(packageDirectory)) || !destinations.Add(path)
+                || File.Exists(path) || Directory.Exists(path))
+                throw new UserInputException("Corresponding-source destinations must be distinct and unoccupied; existing files are never overwritten.");
+            InputRules.SafePath(path);
+            return path;
+        }
+        var recipeFile = Reserve(RecipePath);
 
-        async Task CopyAsync(string from, string packagePath)
+        Task CopyAsync(string from, string packagePath)
         {
             token.ThrowIfCancellationRequested();
             InputRules.SafePath(from);
-            var to = PackageFile(packageDirectory, packagePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            var bytes = await File.ReadAllBytesAsync(from, token).ConfigureAwait(false);
-            await File.WriteAllBytesAsync(to, bytes, token).ConfigureAwait(false);
-            written.Add((packagePath, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()));
+            pending.Add((from, CanonicalPackagePath(packagePath), Reserve(packagePath), null));
+            return Task.CompletedTask;
         }
 
         Task WriteTextAsync(string packagePath, string text)
         {
-            var bytes = new UTF8Encoding(true).GetBytes(text);
-            var to = PackageFile(packageDirectory, packagePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-            File.WriteAllBytes(to, bytes);
-            written.Add((packagePath, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()));
+            var bytes = GeneratedWindowsIni.Encode(text);
+            token.ThrowIfCancellationRequested();
+            pending.Add((null, CanonicalPackagePath(packagePath), Reserve(packagePath), bytes));
             return Task.CompletedTask;
         }
 
@@ -123,14 +133,18 @@ public static class PalSourceBundle
             await CopyAsync(Path.Combine(source, "License.txt"), LauncherSourceFolder + "/License.txt").ConfigureAwait(false);
         if (File.Exists(Path.Combine(source, "Readme.txt")))
             await CopyAsync(Path.Combine(source, "Readme.txt"), LauncherSourceFolder + "/Readme.txt").ConfigureAwait(false);
-        foreach (var include in SortedFiles(source, "*.nsh"))
+        foreach (var include in Directory.EnumerateFiles(source, "*.nsh", SearchOption.TopDirectoryOnly).OrderBy(Path.GetFileName, StringComparer.Ordinal))
             await CopyAsync(include, LauncherSourceFolder + "/" + Path.GetFileName(include)).ConfigureAwait(false);
+        var adapter = Path.Combine(source, "AppWrap-IniAdapter");
+        if (Directory.Exists(adapter))
+            foreach (var file in SortedFiles(adapter, "*"))
+                await CopyAsync(file, LauncherSourceFolder + "/AppWrap-IniAdapter/" + Relative(adapter, file)).ConfigureAwait(false);
         foreach (var segment in SortedFiles(Path.Combine(source, "Segments"), "*"))
             await CopyAsync(segment, LauncherSourceFolder + "/Segments/" + Relative(Path.Combine(source, "Segments"), segment)).ConfigureAwait(false);
         foreach (var language in SortedFiles(Path.Combine(source, "Languages"), "*"))
             await CopyAsync(language, LauncherSourceFolder + "/Languages/" + Relative(Path.Combine(source, "Languages"), language)).ConfigureAwait(false);
         foreach (var plugin in SortedFiles(Path.Combine(source, "Plugins"), "*"))
-            await CopyAsync(plugin, LauncherSourceFolder + "/Plugins/" + Path.GetFileName(plugin)).ConfigureAwait(false);
+            await CopyAsync(plugin, LauncherSourceFolder + "/Plugins/" + Relative(Path.Combine(source, "Plugins"), plugin)).ConfigureAwait(false);
 
         // (d) Compiler/plugin notices the backend ships. The pinned backend carries
         // no license or readme file for the UAC or XML plugins; the recipe says so
@@ -148,17 +162,42 @@ public static class PalSourceBundle
         await WriteTextAsync(GeneratedFolder + "/installer.ini", generated.InstallerIni).ConfigureAwait(false);
         await WriteTextAsync(GeneratedFolder + "/appinfo.ini", generated.AppInfoIni).ConfigureAwait(false);
 
+        // Every destination is reserved before the first write. CreateNew also
+        // refuses a competing file introduced after preflight; no overwrite path.
+        foreach (var item in pending)
+        {
+            token.ThrowIfCancellationRequested();
+            var bytes = item.Bytes ?? await File.ReadAllBytesAsync(item.Source!, token).ConfigureAwait(false);
+            Directory.CreateDirectory(Path.GetDirectoryName(item.Destination)!);
+            InputRules.SafePath(item.Destination);
+            await using var output = new FileStream(item.Destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            await output.WriteAsync(bytes, token).ConfigureAwait(false);
+            await output.FlushAsync(token).ConfigureAwait(false);
+            written.Add((item.PackagePath, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()));
+        }
+
         // (c) The recipe, written last so its inventory can hash everything above.
         var recipeBytes = new UTF8Encoding(true).GetBytes(RecipeText(profile, compilerArguments, written, gplTextBundled));
-        var recipeFile = PackageFile(packageDirectory, RecipePath);
         Directory.CreateDirectory(Path.GetDirectoryName(recipeFile)!);
-        await File.WriteAllBytesAsync(recipeFile, recipeBytes, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        await using (var output = new FileStream(recipeFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await output.WriteAsync(recipeBytes, token).ConfigureAwait(false);
 
         return new BundleResult(gplTextBundled, [.. written.Select(w => w.PackagePath), RecipePath]);
     }
 
     private static string PackageFile(string packageDirectory, string packagePath) =>
         Path.Combine([packageDirectory, .. packagePath.Split('/')]);
+
+    private static string CanonicalPackagePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || path.Contains(':') || path.Any(char.IsControl))
+            throw new UserInputException("Corresponding-source inventory requires a canonical relative path.");
+        var normalized = path.Replace('\\', '/');
+        if (normalized.Split('/').Any(part => part is "" or "." or ".."))
+            throw new UserInputException("Corresponding-source inventory cannot contain empty or traversal segments.");
+        return normalized;
+    }
 
     private static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
@@ -174,6 +213,11 @@ public static class PalSourceBundle
     public static string RecipeText(PortableProfile profile, IReadOnlyList<string> compilerArguments,
         IReadOnlyList<(string PackagePath, string Sha256)> inventory, bool gplTextBundled)
     {
+        var canonicalInventory = inventory.Select(entry => (PackagePath: CanonicalPackagePath(entry.PackagePath), entry.Sha256)).ToArray();
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in canonicalInventory)
+            if (!paths.Add(entry.PackagePath))
+                throw new UserInputException("Corresponding-source recipe inventory contains a repeated destination identity.");
         var engine = profile.Engine;
         var builder = new StringBuilder();
         builder.AppendLine("# AppWrap build recipe — PortableApps.com Launcher source bundle");
@@ -212,10 +256,10 @@ public static class PalSourceBundle
         builder.AppendLine();
         builder.AppendLine("## Bundle contents (SHA-256)");
         builder.AppendLine();
-        foreach (var (path, hash) in inventory.OrderBy(i => i.PackagePath, StringComparer.Ordinal))
+        foreach (var (path, hash) in canonicalInventory.OrderBy(i => i.PackagePath, StringComparer.Ordinal))
             builder.AppendLine($"- `{path}` — {hash}");
         builder.AppendLine();
-        builder.AppendLine("The launcher source under `PortableApps.comLauncher/` is copied unchanged");
+        builder.AppendLine("The launcher source under `PortableApps.comLauncher/` is copied exactly as compiled");
         builder.AppendLine("from the prepared pinned backend at build time: the launcher script, its");
         builder.AppendLine("top-level `.nsh` includes, `Segments/`, `Languages/`, and the plugin binaries");
         builder.AppendLine("in `Plugins/` that the script's `!addplugindir` directive makes available");
@@ -223,6 +267,12 @@ public static class PalSourceBundle
         builder.AppendLine("backend's source folder are not part of the launcher compile and are not");
         builder.AppendLine("bundled. `AppWrap-Generated/` holds the exact launcher INI, merged");
         builder.AppendLine("installer.ini and appinfo.ini written into this package.");
+        builder.AppendLine("Generated INIs use UTF16LE with BOM. ForEachINIPair.nsh in the private tools clone");
+        builder.AppendLine("has AppWrap's BOM-aware UTF16/legacy adapter. AppWrap-IniAdapter/ retains its original");
+        builder.AppendLine("source, exact patched source and hash manifest. Replay uses the bundled patched include;");
+        builder.AppendLine("fresh upstream reconstruction first verifies the original SHA in adapter.json, then applies");
+        builder.AppendLine("AppWrap-IniAdapter/ForEachINIPair.patch at the private Other/Source root and verifies the patched");
+        builder.AppendLine("SHA. The exact patch and both source versions are bundled; never patch the installed backend.");
         builder.AppendLine();
         builder.AppendLine("## Licenses");
         builder.AppendLine();

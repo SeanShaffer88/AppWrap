@@ -91,7 +91,7 @@ public static class PalLaunchArguments
             "/DPACKAGE=" + package,
             "/DNamePortable=" + namePortable,
             "/DAppID=" + appId,
-            "/DVersion=" + version,
+            "/DVersion=" + InputRules.PackageVersion(version),
         };
         foreach (var define in defines) args.Add("/D" + define);
         args.Add(Path.Combine(backend, "Other", "Source", "PortableApps.comLauncher.nsi"));

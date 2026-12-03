@@ -14,15 +14,18 @@ public sealed class RecipeBuildService(string baseDirectory, string stateDirecto
         if (!destination.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || BuildPlanningService.IsProtectedDestination(destination)) throw new UserInputException("Choose an installer output outside protected folders.");
         var reviewedOutput = OutputIdentity.Capture(destination, overwriteExisting);
         var workRoot = ValidateScratchRoot(baseDirectory, stateDirectory, recipePath, destination, scratchRoot);
-        Directory.CreateDirectory(workRoot);
+        token.ThrowIfCancellationRequested(); Directory.CreateDirectory(workRoot);
         var workspaceNonce = Guid.NewGuid().ToString("N");
-        var stage = Path.Combine(workRoot, "appwrap-recipe-" + workspaceNonce); Directory.CreateDirectory(stage);
-        using var invocationEvidence = CompilerInvocationEvidence.Begin((stage, "{scratch}"), (Path.GetDirectoryName(Path.GetFullPath(recipePath))!, "{recipe}"), (baseDirectory, "{appwrap}"), (stateDirectory, "{state}"));
-        var owner = Guid.NewGuid().ToString("N"); var marker = Path.Combine(stage, ".appwrap-owner"); File.WriteAllText(marker, owner);
-        var scratchIdentity = new RecipeScratchIdentity(BuildPlanningService.Hash(workRoot.ToUpperInvariant()), Directory.GetCreationTimeUtc(workRoot), workspaceNonce);
+        var stage = Path.Combine(workRoot, "appwrap-recipe-" + workspaceNonce);
+        var workspace = new OwnedBuildWorkspace(workRoot, stage);
+        Core.TestHarness.CleanupOutcome? scratchCleanup = null;
+
+
         BuildResult? result = null; Exception? failure = null; bool retained = false;
         try
         {
+            using var invocationEvidence = workspace.Initialize(token, () => CompilerInvocationEvidence.Begin((stage, "{scratch}"), (Path.GetDirectoryName(Path.GetFullPath(recipePath))!, "{recipe}"), (baseDirectory, "{appwrap}"), (stateDirectory, "{state}")));
+            var scratchIdentity = new RecipeScratchIdentity(BuildPlanningService.Hash(workRoot.ToUpperInvariant()), Directory.GetCreationTimeUtc(workRoot), workspaceNonce);
             var artifact = await BrandingRecipe.CompileAsync(recipePath, reviewedRecipeSha256, baseDirectory, stage,
                 (package, cancellation) => RecipePackageValidation.ValidateAsync(package, approvals, cancellation), token, evidenceStateDirectory: stateDirectory).ConfigureAwait(false);
             result = await BuildService.PublishPreparedArtifactAsync(artifact, reviewedOutput, token).ConfigureAwait(false);
@@ -33,16 +36,17 @@ public sealed class RecipeBuildService(string baseDirectory, string stateDirecto
         catch (Exception error) { failure = error; }
         finally
         {
-            try { InputRules.SafePath(stage); if (!InputRules.IsWithin(stage, workRoot) || File.ReadAllText(marker) != owner) retained = true; else Directory.Delete(stage, true); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException) { retained = true; }
+            scratchCleanup = workspace.Cleanup();
+            retained = scratchCleanup.RetainedPaths.Count != 0;
+
         }
         if (failure != null)
         {
-            if (retained) OperationCleanup.Attach(failure, new("Incomplete", [stage], ["Owned recipe scratch remains. Review it before manual cleanup."]));
-            else OperationCleanup.RecordOwnedTreeCleanup(failure, stage, new("Removed", [], []));
+            if (workspace.Created && retained) OperationCleanup.Attach(failure, scratchCleanup!);
+            else if (workspace.Created) OperationCleanup.RecordOwnedTreeCleanup(failure, stage, scratchCleanup!);
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
-        return retained ? result! with { CleanupWarning = string.Join("\n", new[] { result!.CleanupWarning, "Owned recipe scratch remains at: " + stage }.Where(s => s != null)) } : result!;
+        return retained ? result! with { CleanupWarning = string.Join("\n", new[] { result!.CleanupWarning, "Owned recipe scratch remains at: " + stage, string.Join("\n", scratchCleanup!.Warnings) }.Where(s => s != null)) } : result!;
     }
     internal static string ValidateScratchRoot(string baseDirectory, string stateDirectory, string recipePath, string destination, string? requested)
     {

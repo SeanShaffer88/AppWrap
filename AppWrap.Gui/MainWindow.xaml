@@ -1,41 +1,52 @@
-<Window x:Class="AppWrap.Gui.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="AppWrap" Icon="Assets/AppWrap.ico" Width="1200" Height="850" MinWidth="1080" MinHeight="600" FontSize="18" WindowState="Maximized" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" WindowStartupLocation="CenterScreen">
-  <Grid>
+﻿<Window x:Class="AppWrap.Gui.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="AppWrap" Icon="Assets/AppWrap.ico" Width="1400" Height="900" MinWidth="1080" MinHeight="600" FontSize="18" WindowState="Maximized" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" WindowStartupLocation="CenterScreen">
+  <Grid x:Name="TaskDeskRoot" SizeChanged="TaskDeskSizeChanged">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <Border x:Name="HeaderBar" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="32,16">
-      <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <Border Width="44" Height="44" CornerRadius="4" Background="{DynamicResource Accent}" Margin="0,0,14,0">
-            <Viewbox Margin="10"><Path Data="M 2,7 L 12,2 22,7 22,19 12,24 2,19 Z M 2,7 L 12,12 22,7 M 12,12 L 12,24 M 7,4.5 L 17,9.5" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" StrokeLineJoin="Round" Fill="Transparent"/></Viewbox>
-          </Border>
-          <StackPanel><TextBlock Text="AppWrap" FontSize="25" FontWeight="SemiBold"/><TextBlock Text="Your app. Ready to share." FontSize="16" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/></StackPanel>
-        </StackPanel>
-      </Grid>
-    </Border>
-        <Border x:Name="ProjectToolbar" Grid.Row="1" Padding="20,6" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
-      <DockPanel>
-        <TextBlock x:Name="ProjectStatus" TextWrapping="NoWrap" DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="16" Margin="16,0" TextTrimming="CharacterEllipsis" MaxWidth="220"/>
-        <WrapPanel>
-          <Button Content="Home" Click="HomeClick" FontSize="16" Padding="10,4" MinHeight="38" AutomationProperties.AutomationId="Home"/>
-          <Button Content="Open Project…" Click="ProjectOpenClick" FontSize="16" Padding="10,4" MinHeight="38"/>
-          <Button Content="Save Project" Click="ProjectSaveClick" FontSize="16" Padding="10,4" MinHeight="38"/>
-          <Button Content="Save As…" Click="ProjectSaveAsClick" FontSize="16" Padding="10,4" MinHeight="38"/>
-          <ComboBox x:Name="ComplexityPicker" AutomationProperties.AutomationId="ComplexityPicker" Width="145" SelectedIndex="0" SelectionChanged="ComplexityChanged" FontSize="16" Margin="10,0,4,0"><ComboBoxItem Content="Standard"/><ComboBoxItem Content="Advanced"/></ComboBox>
-          <ComboBox x:Name="ProjectNavigator" AutomationProperties.AutomationId="ProjectNavigator" Width="190" SelectionChanged="ProjectNavigationChanged" FontSize="16"/>
-        </WrapPanel>
+    <Grid.ColumnDefinitions><ColumnDefinition x:Name="DeskRailColumn" Width="156"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="DeskInspectorColumn" Width="278"/></Grid.ColumnDefinitions>
+    <Border x:Name="HeaderBar" Grid.ColumnSpan="3" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="16,6" Background="{DynamicResource Surface}">
+      <DockPanel><TextBlock DockPanel.Dock="Right" Text="Offline · Local Tools" FontSize="16" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+        <StackPanel Orientation="Horizontal"><Border Width="28" Height="28" CornerRadius="4" Background="{DynamicResource Accent}" Margin="0,0,10,0"><Viewbox Margin="5"><Path Data="M 2,7 L 12,2 22,7 22,19 12,24 2,19 Z M 2,7 L 12,12 22,7 M 12,12 L 12,24 M 7,4.5 L 17,9.5" Stroke="{DynamicResource AccentText}" StrokeThickness="1.7" StrokeLineJoin="Round" Fill="Transparent"/></Viewbox></Border><TextBlock Text="AppWrap" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/></StackPanel>
       </DockPanel>
     </Border>
-    <Grid Grid.Row="2" Margin="24,12,24,10">
+    <Border Grid.Row="1" Grid.RowSpan="2" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,1,0" Background="{DynamicResource Surface}" Padding="8,14,8,8">
+      <StackPanel x:Name="DeskNavigation">
+        <TextBlock Text="TASK DESK" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource Muted}" Margin="10,0,0,14"/>
+        <Button x:Name="DeskHome" Content="⌂  Home" Click="HomeClick" AutomationProperties.AutomationId="Home" HorizontalContentAlignment="Left" Padding="8,8" Margin="0,0,0,4"/>
+        <Button x:Name="DeskProjects" Content="▱  Projects" Click="DeskProjectsClick" AutomationProperties.AutomationId="DeskProjects" HorizontalContentAlignment="Left" Padding="8,8" Margin="0,0,0,4"/>
+        <Button x:Name="DeskTools" Content="⚒  Tools" Click="DeskToolsClick" AutomationProperties.AutomationId="DeskTools" HorizontalContentAlignment="Left" Padding="8,8" Margin="0,0,0,4"/>
+        <Button x:Name="DeskActivity" Content="∿  Activity" Click="DeskActivityClick" AutomationProperties.AutomationId="DeskActivity" HorizontalContentAlignment="Left" Padding="8,8"/>
+      </StackPanel>
+    </Border>
+    <Border x:Name="ProjectToolbar" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Padding="10,4" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="DeskInspectorButton" Content="Inspector" Click="DeskInspectorClick" AutomationProperties.AutomationId="DeskInspector" FontSize="16" Padding="8,2" MinHeight="34"/>
+          <ComboBox x:Name="ComplexityPicker" AutomationProperties.AutomationId="ComplexityPicker" Width="144" MinWidth="144" Padding="8,2,28,2" SelectedIndex="0" SelectionChanged="ComplexityChanged" FontSize="18" MinHeight="34" Margin="6,0">
+            <ComboBox.Resources><DataTemplate x:Key="ComplexityLabel"><TextBlock Text="{Binding}" TextWrapping="NoWrap"/></DataTemplate></ComboBox.Resources>
+            <ComboBoxItem Content="Standard" ContentTemplate="{StaticResource ComplexityLabel}"/><ComboBoxItem Content="Advanced" ContentTemplate="{StaticResource ComplexityLabel}"/>
+          </ComboBox>
+          <ComboBox x:Name="ProjectNavigator" AutomationProperties.AutomationId="ProjectNavigator" Width="170" SelectionChanged="ProjectNavigationChanged" FontSize="16" MinHeight="34"/>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal">
+          <Button Content="Open Project…" Click="ProjectOpenClick" FontSize="16" Padding="8,2" MinHeight="34"/>
+          <Button Content="Save Project" Click="ProjectSaveClick" FontSize="16" Padding="8,2" MinHeight="34"/>
+          <Button Content="Save As…" Click="ProjectSaveAsClick" FontSize="16" Padding="8,2" MinHeight="34"/>
+          <TextBlock x:Name="ProjectStatus" FontSize="16" Margin="8,0" MaxWidth="170" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Grid x:Name="DeskWorkspace" Grid.Row="2" Grid.Column="1" Margin="14,8,14,6">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <Grid><TextBlock x:Name="StepLabel" Foreground="{DynamicResource StepAccent}" FontSize="16" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/><TextBlock x:Name="StepTopic" HorizontalAlignment="Right" Foreground="{DynamicResource TextSecondary}" FontSize="16"/></Grid>
-      <ProgressBar x:Name="Steps" Grid.Row="1" Height="4" Margin="0,8,0,18" Foreground="{DynamicResource StepAccent}" Background="{DynamicResource InputSurface}" BorderThickness="0"/>
-      <StackPanel x:Name="QuestionBlock" Grid.Row="2"><TextBlock x:Name="Question" FontSize="28" FontWeight="SemiBold"/><TextBlock x:Name="Hint" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="16" LineHeight="21" Margin="0,8,0,16"/></StackPanel>
+      <Grid x:Name="DeskStepHeader"><TextBlock x:Name="StepLabel" Foreground="{DynamicResource StepAccent}" FontSize="16" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/><TextBlock x:Name="StepTopic" HorizontalAlignment="Right" Foreground="{DynamicResource TextSecondary}" FontSize="16"/></Grid>
+      <ProgressBar x:Name="Steps" Grid.Row="1" Height="4" Margin="0,5,0,8" Foreground="{DynamicResource StepAccent}" Background="{DynamicResource InputSurface}" BorderThickness="0"/>
+      <StackPanel x:Name="QuestionBlock" Grid.Row="2"><TextBlock x:Name="Question" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock x:Name="Hint" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="16" LineHeight="20" Margin="0,3,0,8"/></StackPanel>
       <ContentControl x:Name="Page" Grid.Row="3" VerticalContentAlignment="Top"/>
-      <StackPanel Grid.Row="4"><TextBlock x:Name="Error" MaxHeight="44" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" FontSize="16" Foreground="{DynamicResource Error}" Margin="0,12,0,0" AutomationProperties.AutomationId="Error" AutomationProperties.LiveSetting="Assertive"/><Expander x:Name="Details" Header="Show details" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="0,8,0,0"><TextBox x:Name="DetailsText" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="80" VerticalScrollBarVisibility="Disabled" FontFamily="Consolas, Cascadia Mono, JetBrains Mono" AutomationProperties.AutomationId="ErrorDetails"/></Expander></StackPanel>
+      <StackPanel Grid.Row="4"><TextBlock x:Name="Error" MaxHeight="40" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" FontSize="16" Foreground="{DynamicResource Error}" Margin="0,4,0,0" AutomationProperties.AutomationId="Error" AutomationProperties.LiveSetting="Assertive"/><Expander x:Name="Details" Header="Show details" Foreground="{DynamicResource Muted}" Visibility="Collapsed" Margin="0,4,0,0"><TextBox x:Name="DetailsText" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="60" VerticalScrollBarVisibility="Disabled" FontFamily="Consolas, Cascadia Mono, JetBrains Mono" AutomationProperties.AutomationId="ErrorDetails"/></Expander></StackPanel>
     </Grid>
-    <Border Grid.Row="3" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="32,12">
+    <Border x:Name="DeskInspectorHost" Grid.Row="2" Grid.Column="2" BorderBrush="{DynamicResource Border}" BorderThickness="1,0,0,0" Background="{DynamicResource Surface}" Padding="10,12"><ContentControl x:Name="DeskInspectorContent" VerticalContentAlignment="Top"/></Border>
+    <Border Grid.Row="3" Grid.ColumnSpan="3" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="16,8" Background="{DynamicResource Surface}">
       <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal"><Button x:Name="CancelButton" Content="Exit" Padding="16,8" HorizontalAlignment="Left" Click="CancelClick" AutomationProperties.AutomationId="Cancel"/><TextBlock Text="Appearance" FontSize="16" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="12,0,8,0"/><ComboBox x:Name="ThemePicker" Width="160" FontSize="16" MinHeight="40" VerticalAlignment="Center" SelectionChanged="ThemeChanged" AutomationProperties.AutomationId="Appearance" AutomationProperties.Name="Appearance"/></StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BackButton" Content="Back" Padding="16,8" Margin="0,0,8,0" Click="BackClick" AutomationProperties.AutomationId="Back"/><Button x:Name="NextButton" Content="Next" MinWidth="110" Background="{DynamicResource Accent}" Foreground="{DynamicResource AccentText}" Click="NextClick" IsDefault="True" AutomationProperties.AutomationId="Next"/></StackPanel>
+        <StackPanel Orientation="Horizontal"><Button x:Name="CancelButton" Content="Exit" Padding="14,6" HorizontalAlignment="Left" Click="CancelClick" AutomationProperties.AutomationId="Cancel"/><TextBlock Text="Appearance" FontSize="16" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="12,0,8,0"/><ComboBox x:Name="ThemePicker" Width="170" FontSize="16" MinHeight="38" VerticalAlignment="Center" SelectionChanged="ThemeChanged" AutomationProperties.AutomationId="Appearance" AutomationProperties.Name="Appearance"/></StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="BackButton" Content="Back" Padding="14,6" Margin="0,0,8,0" Click="BackClick" AutomationProperties.AutomationId="Back"/><Button x:Name="NextButton" Content="Next" MinWidth="150" Padding="18,6" Background="{DynamicResource Accent}" Foreground="{DynamicResource AccentText}" Click="NextClick" IsDefault="True" AutomationProperties.AutomationId="Next"/></StackPanel>
       </Grid>
     </Border>
   </Grid>

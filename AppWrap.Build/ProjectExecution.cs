@@ -25,13 +25,15 @@ public sealed partial class BuildService
             if (output.Exists && !approvedOutputPaths.Any(p => BuildPlanningService.Same(p, output.Path))) throw new UserInputException("Review replacement of the existing output: " + output.Path);
         foreach (var path in approvedOutputPaths)
             if (!frozen.Outputs.Any(o => BuildPlanningService.Same(o.Path, path))) throw new UserInputException("Replacement approval does not belong to this build plan.");
-        var workRoot = frozen.ScratchRoot; InputRules.SafePath(workRoot); Directory.CreateDirectory(workRoot);
-        var stage = Path.Combine(workRoot, "appwrap-build-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(stage);
-        using var invocationEvidence = CompilerInvocationEvidence.Begin((stage, "{scratch}"), (frozen.Snapshot.SourceRoot, "{source}"), (baseDirectory, "{appwrap}"), (stateDirectory, "{state}"));
-        var marker = Path.Combine(stage, ".appwrap-owner"); var owner = Guid.NewGuid().ToString("N"); File.WriteAllText(marker, owner);
+        var workRoot = frozen.ScratchRoot; InputRules.SafePath(workRoot); token.ThrowIfCancellationRequested(); Directory.CreateDirectory(workRoot);
+        var stage = Path.Combine(workRoot, "appwrap-build-" + Guid.NewGuid().ToString("N"));
+        var workspace = new OwnedBuildWorkspace(workRoot, stage);
+        Core.TestHarness.CleanupOutcome? scratchCleanup = null;
+
         IReadOnlyList<BuildResult>? completed = null; Exception? failure = null; bool retained = false;
         try
         {
+            using var invocationEvidence = workspace.Initialize(token, () => CompilerInvocationEvidence.Begin((stage, "{scratch}"), (frozen.Snapshot.SourceRoot, "{source}"), (baseDirectory, "{appwrap}"), (stateDirectory, "{state}")));
             var payload = Path.Combine(stage, "payload");
             await Task.Run(() => Snapshot(frozen.Snapshot.SourceRoot, payload, token), token).ConfigureAwait(false);
             var capturedSource = SourceSnapshot.Compute(payload, token);
@@ -56,6 +58,8 @@ public sealed partial class BuildService
                 foreach (var identity in frozen.InputIdentities.Where(i => i.Purpose == "Tool" && InputRules.IsWithin(i.Path, original)))
                     VerifyIdentity(identity with { Path = Path.Combine(capture, Path.GetRelativePath(original, identity.Path)) });
             }
+            if (frozenInputs.Any(i => i.Profile?.ExecutionKind == Core.PortableProfiles.PortableExecutionKind.Pal))
+                PinnedPalIniReaderAdapter.Apply(PalCompiler.BackendRoot(backendBase));
             foreach (var document in frozen.Snapshot.Documents)
             {
                 var path = Path.GetFullPath(Path.Combine(payload, document.RelativePath));
@@ -104,16 +108,17 @@ public sealed partial class BuildService
         catch (Exception error) { failure = error; }
         finally
         {
-            try { InputRules.SafePath(stage); if (File.ReadAllText(marker) != owner) retained = true; else Directory.Delete(stage, true); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException) { retained = true; }
+            scratchCleanup = workspace.Cleanup();
+            retained = scratchCleanup.RetainedPaths.Count != 0;
+
         }
         if (failure != null)
         {
-            if (retained) OperationCleanup.Attach(failure, new("Incomplete", [stage], ["Temporary files remain. Close applications using the owned build folder and remove it after reviewing its contents."]));
-            else OperationCleanup.RecordOwnedTreeCleanup(failure, stage, new("Removed", [], []));
+            if (workspace.Created && retained) OperationCleanup.Attach(failure, scratchCleanup!);
+            else if (workspace.Created) OperationCleanup.RecordOwnedTreeCleanup(failure, stage, scratchCleanup!);
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
-        return retained ? completed!.Select(r => r with { CleanupWarning = string.Join("\n", new[] { r.CleanupWarning, "Temporary build files remain at: " + stage }.Where(s => s != null)) }).ToArray() : completed!;
+        return retained ? completed!.Select(r => r with { CleanupWarning = string.Join("\n", new[] { r.CleanupWarning, "Temporary build files remain at: " + stage, string.Join("\n", scratchCleanup!.Warnings) }.Where(s => s != null)) }).ToArray() : completed!;
     }
 
     private static void VerifyIdentity(CapturedInputIdentity identity)
@@ -134,12 +139,16 @@ public sealed partial class BuildService
         {
             await using (var source = File.OpenRead(artifact.Path))
             await using (var destination = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
                 await source.CopyToAsync(destination, token).ConfigureAwait(false);
+                await destination.FlushAsync(token).ConfigureAwait(false);
+                destination.Flush(flushToDisk: true);
+            }
             if (OutputIdentity.HashFile(pending) != artifact.Hash) throw new IOException("Prepared output hash mismatch.");
             token.ThrowIfCancellationRequested();
             var expected = new OutputIdentity(reviewed.Path, reviewed.Exists, reviewed.Sha256, reviewed.Bytes); expected.Verify();
             if (reviewed.Exists) backup = Path.Combine(parent, ".appwrap-" + Guid.NewGuid().ToString("N") + ".backup");
-            PublicationRecovery.Write(journal, "Prepared", [new(reviewed.Path, pending, backup, reviewed.Exists, reviewed.Sha256, artifact.Hash, artifact.Bytes)]); journalCreated = true;
+            PublicationRecovery.Write(journal, "Prepared", [new(reviewed.Path, pending, backup, reviewed.Exists, reviewed.Sha256, artifact.Hash, artifact.Bytes) { OriginalBytes = reviewed.Exists ? reviewed.Bytes : null }]); journalCreated = true;
             if (reviewed.Exists)
             {
                 File.Move(reviewed.Path, backup!);

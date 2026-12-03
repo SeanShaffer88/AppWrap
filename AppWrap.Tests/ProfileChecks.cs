@@ -94,7 +94,8 @@ internal static class ProfileChecks
         check("profile RegistryValueWrite covered by RegistryKeys", !Has(Pal("[RegistryKeys]\nApp=HKCU\\Software\\MyApp\n[RegistryValueWrite]\nHKCU\\Software\\MyApp\\Setting=REG_SZ:value\n"), "RegistryValueWriteUncovered"));
         check("profile RegistryValueWrite covered by BackupDelete", !Has(Pal("[RegistryValueBackupDelete]\n1=HKCU\\Software\\MyApp\\Setting\n[RegistryValueWrite]\nHKCU\\Software\\MyApp\\Setting=REG_SZ:value\n"), "RegistryValueWriteUncovered"));
         check("profile rule WaitForProgramUnsafe", Has(Pal("[Launch]\nProgramExecutable=x.exe\nWaitForProgram=false\n[FilesMove]\na.ini=%APPDATA%\\MyApp\n"), "WaitForProgramUnsafe"));
-        check("profile WaitForProgram false alone is safe", !Has(Pal("[Launch]\nProgramExecutable=x.exe\nWaitForProgram=false\n"), "WaitForProgramUnsafe"));
+        check("profile default contained temp and child responsibilities require waiting", Has(Pal("[Launch]\nProgramExecutable=x.exe\nWaitForProgram=false\n"), "WaitForProgramUnsafe"));
+        check("profile explicit all-responsibilities-absent expert case can avoid waiting", !Has(Pal("[Launch]\nProgramExecutable=x.exe\nWaitForProgram=false\nCleanTemp=false\nWaitForOtherInstances=false\n"), "WaitForProgramUnsafe"));
         check("profile rule ForceCleanupUnacknowledged", Has(Pal("[RegistryCleanupForce]\n1=HKCU\\Software\\MyApp\\Temp\n"), "ForceCleanupUnacknowledged"));
         check("profile force cleanup acknowledged passes", !Has(Pal("[RegistryCleanupForce]\n1=HKCU\\Software\\MyApp\\Temp\n") with { ForceCleanupAcknowledged = true }, "ForceCleanupUnacknowledged"));
         check("profile rule BroadRegistryTarget hive", Has(Pal("[RegistryKeys]\nApp=HKCU\n"), "BroadRegistryTarget"));
