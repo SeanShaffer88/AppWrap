@@ -19,6 +19,8 @@ internal static class BackendLogChecks
         check("unknown legacy compiler bytes retained", BackendLog.Decode(legacy).EndsWith(Convert.ToBase64String(legacy), StringComparison.Ordinal));
         var path = Path.Combine(evidence, "large-backend-log.txt"); await File.WriteAllTextAsync(path, new string('a', 400000));
         var bounded = await BackendLog.ReadAsync(path, CancellationToken.None);
-        check("backend diagnostic read bounded and marked", bounded.Length < 132000 && bounded.EndsWith("[log truncated]", StringComparison.Ordinal));
+        check("backend diagnostic read keeps bounded head and tail with honest unsampled byte count", bounded.Length <= 131072
+            && bounded.Contains("omittedBytes=137856", StringComparison.Ordinal) && bounded.Contains("originalChars=Unknown", StringComparison.Ordinal)
+            && bounded.StartsWith('a') && bounded.EndsWith('a'));
     }
 }

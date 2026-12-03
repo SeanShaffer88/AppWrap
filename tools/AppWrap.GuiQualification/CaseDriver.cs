@@ -15,14 +15,14 @@ internal static class CaseDriver
 {
     public static Exception? DispatcherFailure;
     public static readonly string[] Limitations = ["Controlled detached owned Content rendering at 96DPI; not real HWND/monitor DPI/native chrome/foreground/input.", "Loaded is explicitly raised; OnStartup/App.Run and SourceInitialized/native sizing are not exercised.", "No global keyboard, accessibility/screen-reader, OS picker, save/discard/cancel dialog, build, audit, test or installer qualification.", "Template clipping observations require manual image review; separate popup/window roots unexamined.", "Product Window.Close/normal dirty teardown is not proof; supervisor records shutdown timeout separately."];
-    static readonly HashSet<string> ClickIds = ["WorkflowSetup", "WorkflowMakePortable", "WorkflowPackageAlreadyPortable", "Home", "Back", "Next", "UsePendingWorkflow", "TemplateOpen", "AuditOpen", "ProjectConfigOpen", "SourceToolsPrevious", "SourceToolsNext"];
+    static readonly HashSet<string> ClickIds = ["WorkflowSetup", "WorkflowMakePortable", "WorkflowPackageAlreadyPortable", "Home", "Back", "Next", "UsePendingWorkflow", "TemplateOpen", "AuditOpen", "ProjectConfigOpen", "SourceToolsPrevious", "SourceToolsNext", "PortabilizationManual", "PortabilizationAdvanced", "PortabilizationOptionsPrevious", "PortabilizationOptionsNext", "PortabilizationOptionsDone", "PortabilizationReturn", "DeskProjects", "DeskTools", "DeskActivity", "DeskInspector", "DeskInspectorPrevious", "DeskInspectorNext", "DeskReturn", "DeskAnalyze", "DeskTabMetadata", "DeskTabFileData", "DeskTabRegistryData", "DeskTabOptions", "DeskTabLauncher", "DeskTabBuildOptions"];
     static readonly HashSet<string> CheckIds = ["AlsoPortableInstaller", "PortableReadinessAlreadyPortable", "PortableReadinessConfigure", "StartMenuShortcut", "DesktopShortcut", "OfferLaunch", "OfferStartup", "OfferWebsite"];
-    static readonly HashSet<string> TextIds = ["AppName", "AppVersion", "OutputPath", "OutputFolder", "SourceFolder"];
+    static readonly HashSet<string> TextIds = ["AppName", "AppVersion", "OutputPath", "OutputFolder", "SourceFolder", "PortabilizationSource", "PortabilizationDestination", "PortabilizationArguments", "PortabilizationName", "PortabilizationInstallSeconds", "PortabilizationContinuationOutput"];
     static readonly HashSet<string> Navigation = ["Home", "Guided", "Project", "Standard Setup", "Portable Profile", "Documents", "Activity"];
     static readonly BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     public static void Validate(CaseSet set)
     {
-        if (set.SchemaVersion != 1 || set.Cases is null || set.Cases.Length is < 1 or > 16) throw new IOException("Need schema1 and1..16 finite cases.");
+        if (set.SchemaVersion != 1 || set.Cases is null || set.Cases.Length is < 1 or > 24) throw new IOException("Need schema1 and1..24 finite cases.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var c in set.Cases)
         {
@@ -35,11 +35,12 @@ internal static class CaseDriver
                 bool valid = a.Kind switch {
                     "click" => a.Id != null && ClickIds.Contains(a.Id), "check" => a.Id != null && CheckIds.Contains(a.Id) && a.Value is "true" or "false",
                     "text" => a.Id != null && TextIds.Contains(a.Id) && a.Value != null,
-                    "select" => a.Id is "ComplexityPicker" or "ProjectNavigator" or "Appearance" && a.Value != null,
+                    "select" => a.Id is "ComplexityPicker" or "ProjectNavigator" or "Appearance" or "PortabilizationLaunchChoice" && a.Value != null,
                     "source" or "load-project" => a.Fixture != null,
                     "test-view" or "save-reopen" or "assert-home" => true,
+                    "portabilization-view" => a.Value is "progress" or "incomplete" or "needs-input" or "launch-choice" or "review-package" or "review-no-package",
                     "capture" => a.Id != null && a.Id.Length <= 50 && a.Id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') && a.Value is "minimum" or "broad",
-                    "assert" or "remember" or "assert-unchanged" or "assert-output-names" => true,
+                    "assert" or "remember" or "assert-unchanged" or "assert-output-names" or "assert-portabilization-request" => true,
                     "assert-output-summary" => a.Id == "SourceOutputSummary" && a.Value is { Length: > 0 },
                     "next-until" => a.Value is "Details" or "Launch" or "PortableSettings" or "Shortcuts" or "FinishOptions" or "Branding" or "OutputReview",
                     _ => false };
@@ -88,6 +89,9 @@ internal static class CaseDriver
                         SetField(window, "projectSession", session); Invoke(window, "RestoreSessionViews"); SetField(window, "showingHome", false); SetField(window, "idePage", "Guided"); Invoke(window, "Render"); break;
                     case "assert-home":
                         AssertHome(root); break;
+                    case "portabilization-view":
+                        ProjectPortabilizationView(window, root, request.Output, action.Value!);
+                        events.Add(new { adaptation = "Hardcoded immutable DTO rendering fixture only; no coordinator, box or application executed" }); break;
                     case "test-view":
                         if (!sourceAccepted || Field(window, "testReport") != null || Field(window, "testBusy") is true) throw new IOException("Embedded test-view adapter needs fresh accepted source and no report/activity.");
                         Invoke(window, "OpenTestPanel"); events.Add(new { adaptation = "Approved hardcoded OpenTestPanel view-only reflection; no finish-button reachability/test execution proof" }); break;
@@ -130,6 +134,13 @@ internal static class CaseDriver
                             if (!Trust.Inside(Trust.PathCheck(actual), request.Output) || Path.GetFileName(actual) != expected.Value.GetString()) throw new IOException("Resolved owned output filename/path differs: " + expected.Key);
                         }
                         break;
+                    case "assert-portabilization-request":
+                        if (Field(window, "auditPanelOpen") is not true || Field(window, "auditBusy") is true) throw new IOException("Pure request inspection needs the idle automatic view.");
+                        var read = window.GetType().GetMethod("ReadPortabilizationRequest", Private | BindingFlags.DeclaredOnly, binder: null, types: Type.EmptyTypes, modifiers: null);
+                        if (read == null || read.IsGenericMethod || read.ReturnType.FullName != "AppWrap.Core.Audit.PortabilizationRequest") throw new IOException("Pure request adapter signature changed.");
+                        var actualRequest = JsonSerializer.SerializeToElement(read.Invoke(window, null), Json.Options);
+                        foreach (var pair in action.Expect ?? []) { var expected = pair.Value; if (expected.ValueKind == JsonValueKind.String) expected = JsonSerializer.SerializeToElement(expected.GetString()!.Replace("$OUTPUT", Path.Combine(request.Output, "draft-output"), StringComparison.Ordinal)); if (!Same(At(actualRequest, pair.Key), expected)) throw new IOException("Typed request differs: " + pair.Key); }
+                        events.Add(new { adaptation = "Read-only typed request construction; no service creation or Plan/Execute invocation", request = actualRequest }); break;
                     case "assert": Assert(window, root, action); break;
                     case "assert-output-summary":
                         if (Find(root, "SourceOutputSummary") is not TextBlock summary || summary.Text != action.Value)
@@ -139,7 +150,9 @@ internal static class CaseDriver
                         string captureName = action.Id!; foreach (var dp in inherited) root.SetValue(dp, window.GetValue(dp));
                         double width = action.Value == "minimum" ? window.MinWidth : Math.Max(window.MinWidth, 1400), height = action.Value == "minimum" ? window.MinHeight : Math.Max(window.MinHeight, 950);
                         await Settle(); var capture = await VisualEvidence.Capture(root, window, width, height, request.Output, captureName, token, suppressed);
-                        suppressed.RequireWindow(window); captures++; events.Add(new { action = "capture", capture, state = State(window), startup = suppressed.CaseEvidence }); break;
+                        suppressed.RequireWindow(window);
+                        if (action.Value == "minimum") AssertCompactTaskDeskReadability(root);
+                        captures++; events.Add(new { action = "capture", capture, state = State(window), startup = suppressed.CaseEvidence }); break;
                 }
                 await Settle(); events.Add(new { action.Kind, action.Id, state = State(window), startup = suppressed.CaseEvidence });
             }
@@ -166,10 +179,58 @@ internal static class CaseDriver
     }
     static void Click(Window window, FrameworkElement root, string id)
     {
+        if (id == "Next" && Field(window, "auditPanelOpen") is true && Field(window, "portabilizationLegacyAudit") is false) throw new IOException("Automatic execution is outside the rendering contract.");
         if (id == "TemplateOpen" && Field(window, "projectSession") != null) throw new IOException("Template navigation could show a dirty dialog; only a fresh case is permitted.");
         if (id == "Next" && Property(window, "CurrentStep")?.ToString() == "OutputReview") throw new IOException("Final Next would build; refused.");
         if (Find(root, id) is not Button button || !button.IsEnabled || button.Visibility != Visibility.Visible) throw new IOException("Declared button is unavailable.");
         button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+    }
+    static void AssertCompactTaskDeskReadability(FrameworkElement root)
+    {
+        var review = VisualEvidence.Nodes(root).OfType<TextBlock>().SingleOrDefault(text => AutomationProperties.GetAutomationId(text) == "PortabilizationReviewTitle");
+        if (review != null)
+        {
+            var pageBoundary = VisualEvidence.Nodes(root).OfType<FrameworkElement>().Single(element => element.Name == "Page");
+            foreach (var id in new[] { "PortabilizationReviewTitle", "PortabilizationReviewExplanation" })
+            {
+                var text = (TextBlock)Find(root, id);
+                if (!VisualEvidence.Visible(text, root) || text.FontSize < 16 || text.TextTrimming != TextTrimming.None) throw new IOException("Review notice must remain visible and readable.");
+                RequireFullText(text); RequireInside(text, pageBoundary);
+            }
+            RequireInside((FrameworkElement)Find(root, "PortabilizationResultDetails"), pageBoundary);
+        }
+        if (Find(root, "ComplexityPicker") is not ComboBox { SelectedItem: ComboBoxItem { Content: string selected } } picker || selected != "Advanced") return;
+        if (picker.Template.FindName("SelectionDisplay", picker) is not FrameworkElement selectedDisplay)
+            throw new IOException("Actual complexity selection display is absent.");
+        var label = VisualEvidence.Nodes(selectedDisplay).OfType<TextBlock>().SingleOrDefault(text => text.Text == selected)
+            ?? throw new IOException("Actual Advanced label is absent or ambiguous.");
+        if (label.TextWrapping != TextWrapping.NoWrap || label.FontSize < 16) throw new IOException("Advanced label must remain a readable single line.");
+        RequireFullText(label); RequireInside(label, picker);
+        var scope = VisualEvidence.Nodes(root).OfType<TextBlock>().SingleOrDefault(text => AutomationProperties.GetAutomationId(text) == "DeskRuleScope");
+        if (scope == null || !VisualEvidence.Visible(scope, root)) return;
+        var page = VisualEvidence.Nodes(root).OfType<FrameworkElement>().Single(element => element.Name == "Page");
+        if (scope.FontSize < 16 || scope.TextTrimming != TextTrimming.None) throw new IOException("Canonical rule guidance must remain complete and readable.");
+        RequireFullText(scope); RequireInside(scope, page);
+        foreach (var id in new[] { "PortabilizationPreview", "PortabilizationManual", "PortabilizationAdvanced" })
+        {
+            if (Find(root, id) is not FrameworkElement action || !VisualEvidence.Visible(action, root)) throw new IOException("Required automatic workflow action is absent.");
+            RequireInside(action, page);
+        }
+        static void RequireFullText(TextBlock text)
+        {
+            var measured = new FormattedText(text.Text, System.Globalization.CultureInfo.CurrentUICulture, text.FlowDirection,
+                new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch), text.FontSize, text.Foreground, 1);
+            if (text.TextWrapping != TextWrapping.NoWrap) measured.MaxTextWidth = Math.Max(1, text.ActualWidth);
+            if (text.ActualWidth < 1 || text.ActualHeight + 1 < measured.Height
+                || text.TextWrapping == TextWrapping.NoWrap && text.ActualWidth + 1 < measured.WidthIncludingTrailingWhitespace)
+                throw new IOException("Actual Task Desk text is clipped or wraps outside its declared space.");
+        }
+        static void RequireInside(FrameworkElement item, FrameworkElement boundary)
+        {
+            var bounds = item.TransformToAncestor(boundary).TransformBounds(new Rect(item.RenderSize));
+            if (bounds.Left < -1 || bounds.Top < -1 || bounds.Right > boundary.ActualWidth + 1 || bounds.Bottom > boundary.ActualHeight + 1)
+                throw new IOException("Task Desk guidance/action exceeds its actual layout boundary.");
+        }
     }
     static void Assert(Window window, FrameworkElement root, ActionSpec action)
     {
@@ -190,7 +251,7 @@ internal static class CaseDriver
         foreach (var button in VisualEvidence.Nodes(root).OfType<Button>().Where(button => VisualEvidence.Visible(button, root)))
         {
             string id = AutomationProperties.GetAutomationId(button), caption = button.Content as string ?? "";
-            if (!expected.Contains(id) && id is not ("Home" or "Cancel") && caption is not ("Open Project…" or "Save Project" or "Save As…")) throw new IOException("Unexpected Home navigation/legacy format button: " + id + "/" + caption);
+            if (!expected.Contains(id) && id is not ("Home" or "Cancel" or "DeskProjects" or "DeskTools" or "DeskActivity" or "DeskInspector" or "DeskInspectorPrevious" or "DeskInspectorNext") && caption is not ("Open Project…" or "Save Project" or "Save As…")) throw new IOException("Unexpected Home navigation/legacy format button: " + id + "/" + caption);
         }
     }
     static JsonElement At(JsonElement state, string pointer)
@@ -203,7 +264,43 @@ internal static class CaseDriver
         object authoring = Property(window, "Authoring")!; string[] Names(object? values) => values is IEnumerable list ? list.Cast<object>().Select(v => v.ToString()!).ToArray() : [];
         object? session = Field(window, "projectSession"), project = session?.GetType().GetProperty("Project")?.GetValue(session);
         string? projectJson = project?.GetType().GetMethod("ToJson", Type.EmptyTypes)?.Invoke(project, null) as string;
-        return JsonSerializer.SerializeToElement(new { targets = Names(authoring.GetType().GetProperty("Targets")!.GetValue(authoring)), execution = authoring.GetType().GetProperty("PortableExecutionKind")!.GetValue(authoring)?.ToString(), complexity = authoring.GetType().GetProperty("Complexity")!.GetValue(authoring)?.ToString(), currentStep = Property(window, "CurrentStep")?.ToString(), activeSteps = Names(Property(window, "ActiveSteps")), intent = Property(window, "CurrentIntent")?.ToString(), views = new { home = Field(window, "showingHome"), template = Field(window, "templateOpen"), audit = Field(window, "auditPanelOpen"), test = Field(window, "testPanelOpen"), config = Field(window, "configOpen"), sourceToolsPage = Field(window, "sourceToolsPage") }, source = Field(window, "source"), authoring, project = projectJson == null ? (JsonElement?)null : JsonDocument.Parse(projectJson).RootElement.Clone(), hasUnsavedChanges = session?.GetType().GetProperty("HasUnsavedChanges")?.GetValue(session) }, Json.Options);
+        return JsonSerializer.SerializeToElement(new { targets = Names(authoring.GetType().GetProperty("Targets")!.GetValue(authoring)), execution = authoring.GetType().GetProperty("PortableExecutionKind")!.GetValue(authoring)?.ToString(), complexity = authoring.GetType().GetProperty("Complexity")!.GetValue(authoring)?.ToString(), currentStep = Property(window, "CurrentStep")?.ToString(), activeSteps = Names(Property(window, "ActiveSteps")), intent = Property(window, "CurrentIntent")?.ToString(), views = new { home = Field(window, "showingHome"), template = Field(window, "templateOpen"), audit = Field(window, "auditPanelOpen"), test = Field(window, "testPanelOpen"), config = Field(window, "configOpen"), sourceToolsPage = Field(window, "sourceToolsPage") }, source = Field(window, "source"), portabilization = new { legacy = Field(window, "portabilizationLegacyAudit"), options = Field(window, "portabilizationOptionsOpen"), optionsPage = Field(window, "portabilizationOptionsPage"), dataTab = Field(window, "taskDeskDataTab"), utility = Field(window, "taskDeskUtility"), continuation = Field(window, "portabilizationContinuationDestination"), busy = Field(window, "auditBusy"), progressStage = Field(window, "portabilizationProgress")?.GetType().GetProperty("Stage")?.GetValue(Field(window, "portabilizationProgress"))?.ToString(), resultStage = Field(window, "portabilizationResult")?.GetType().GetProperty("Stage")?.GetValue(Field(window, "portabilizationResult"))?.ToString() }, authoring, project = projectJson == null ? (JsonElement?)null : JsonDocument.Parse(projectJson).RootElement.Clone(), hasUnsavedChanges = session?.GetType().GetProperty("HasUnsavedChanges")?.GetValue(session) }, Json.Options);
+    }
+    static void ProjectPortabilizationView(Window window, FrameworkElement root, string ownedOutput, string view)
+    {
+        if (Field(window, "auditPanelOpen") is not true || Field(window, "portabilizationLegacyAudit") is true || Field(window, "auditBusy") is true || Field(window, "auditCancellation") != null)
+            throw new IOException("Projection requires the idle automatic view; it never substitutes for an active operation.");
+        var core = Property(window, "Authoring")!.GetType().Assembly;
+        object Dto(string name, object value) => JsonSerializer.Deserialize(JsonSerializer.Serialize(value, Json.Options), core.GetType("AppWrap.Core.Audit." + name, true)!, Json.Options) ?? throw new IOException("Missing projection DTO.");
+        if (view == "progress")
+        {
+            SetField(window, "portabilizationProgress", Dto("PortabilizationProgress", new { stage = "CapturingRuntime", message = "Owned rendering fixture only; no application has run.", percent = 40 }));
+            // Projection only. No CancellationTokenSource/task exists, and no runtime action is allowed.
+            SetField(window, "auditBusy", true);
+        }
+        else if (view == "incomplete")
+            SetField(window, "portabilizationResult", Dto("PortabilizationResult", new { stage = "Incomplete", validation = "Incomplete", payloadFolder = Path.Combine(ownedOutput, "view-only-capture"), cleanup = new { status = "Retained", retainedPaths = new[] { ownedOutput }, warnings = new[] { "Synthetic rendering projection; no operation executed." } }, coverage = new[] { new { stage = "CapturingRuntime", scope = "Declared fixture scenario only", state = "Incomplete", detail = "Projection does not establish actual capture or portability." } } }));
+        else if (view is "review-package" or "review-no-package")
+            SetField(window, "portabilizationResult", Dto("PortabilizationResult", new { stage = "Incomplete", validation = "Incomplete", artifacts = view == "review-package" ? new[] { new { path = Path.Combine(ownedOutput, "view-only-package"), sha256 = new string('A', 64), bytes = 1, kind = "PortableFolder" } } : [], cleanup = new { status = "Retained", retainedPaths = new[] { ownedOutput }, warnings = Array.Empty<string>() }, coverage = new[] { new { stage = "Validating", scope = "PortableData", state = "Verified", detail = "Rendering projection only." }, new { stage = "Validating", scope = "RegistryRestoration", state = "Verified", detail = "Rendering projection only." }, new { stage = "Validating", scope = "UnmappedRuntimeWrites", state = "Incomplete", detail = "Rendering projection only; no operation executed." } } }));
+        else if (view == "launch-choice")
+        {
+            var drafts = (IDictionary)Property(window, "Authoring")!.GetType().GetProperty("RawFields")!.GetValue(Property(window, "Authoring"))!;
+            drafts["Portabilization.Source"] = Path.Combine(ownedOutput, "inert.exe"); drafts["Portabilization.Destination"] = Path.Combine(ownedOutput, "original");
+            SetField(window, "portabilizationContinuationDestination", Path.Combine(ownedOutput, "original-selected-" + Guid.NewGuid().ToString("N")));
+            SetField(window, "portabilizationContinuationSourceSha256", new string('A', 64)); SetField(window, "portabilizationContinuationActive", true);
+            SetField(window, "portabilizationResult", Dto("PortabilizationResult", new { stage = "NeedsInput", payloadFolder = Path.Combine(ownedOutput, "view-only-capture"), decisions = new[] { new { code = "LaunchChoiceRequired", message = "Rendering fixture: choose one actual returned candidate; no install occurred.", choices = new[] { "bin/First.exe", "bin/Second.exe" } } }, cleanup = new { status = "Retained", retainedPaths = new[] { ownedOutput }, warnings = Array.Empty<string>() } }));
+        }
+        else if (view == "needs-input")
+            SetField(window, "portabilizationPlan", Dto("PortabilizationPlan", new { id = Guid.NewGuid(), request = new { sourcePath = Path.Combine(ownedOutput, "inert.exe"), destinationFolder = Path.Combine(ownedOutput, "new-folder") }, sourceSha256 = new string('A', 64), inputFamily = "Unknown", isolatedExecutionAvailable = false, prerequisiteSummary = "Rendering fixture: existing isolation is unavailable.", metadata = new { appName = "", appVersion = "" }, decisions = new[] { new { code = "SandboxUnavailable", message = "Isolation must be available; this view has no host fallback.", blocking = true } } }));
+        else throw new IOException("Unknown closed projection.");
+        Invoke(window, "Render");
+        if (view is "review-package" or "review-no-package")
+        {
+            var title = (TextBlock)Find(root, "PortabilizationReviewTitle");
+            var expected = view == "review-package" ? "Package created — review required." : "Review required";
+            if (title.Text != expected || ((TextBlock)Find(root, "PortabilizationReviewExplanation")).Text != "Automatic checks found changes outside declared app state. Review coverage before relying on this package.")
+                throw new IOException("Review notice must reflect only authoritative artifact presence and incomplete coverage.");
+        }
     }
     static object? Field(Window window, string name) => (window.GetType().GetField(name, Private) ?? throw new MissingFieldException(name)).GetValue(window);
     static object? Property(Window window, string name) => window.GetType().GetProperty(name, Private)?.GetValue(window);

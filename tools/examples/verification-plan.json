@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "repository": "C:/Repo/AppWrap",
+  "evidenceDirectory": "C:/Verification/batch-001",
+  "packageCache": "C:/OfflineCache/packages",
+  "tools": {
+    "dotnetPath": "C:/Program Files/dotnet/dotnet.exe",
+    "dotnetSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "powerShellPath": "C:/Tools/PowerShell/pwsh.exe",
+    "powerShellSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "toolkitRoot": "C:/Repo/DevTools",
+    "devBuildSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "stages": [
+    {"id":"syntax","kind":"PowerShellSyntax","dependsOn":[],"timeoutSeconds":60,"parameters":{"scripts":["tools/Invoke-AppWrapVerification.ps1","tools/AppWrap.Verification.psm1","tools/Publish-AppWrap.ps1","tools/Test-PackedModules.ps1"]}},
+    {"id":"restore","kind":"SolutionRestore","dependsOn":["syntax"],"timeoutSeconds":300,"parameters":{}},
+    {"id":"build","kind":"SolutionBuild","dependsOn":["restore"],"timeoutSeconds":300,"parameters":{}},
+    {"id":"regression","kind":"DefaultRegression","dependsOn":["build"],"timeoutSeconds":1200,"parameters":{}},
+    {"id":"modules","kind":"PackedModules","dependsOn":["regression"],"timeoutSeconds":1200,"parameters":{"packageOutputDirectory":"C:/Verification/packages-001","consumerDirectory":"C:/Verification/consumer-001"}}
+  ]
+}

@@ -13,15 +13,8 @@ namespace AppWrap.Gui;
 
 public partial class MainWindow
 {
-    // Portable-conversion audit panel: the wizard's route from a vendor
-    // setup .exe/.msi or a portable .zip to a proper PortableApps.com
-    // package. The static pass reads the source without executing it (zip
-    // inventory, MSI tables, .reg files, exe family); the runtime pass is
-    // a separate explicit button in the test harness's discipline — it
-    // silently installs into a scratch folder, launches the app once and
-    // diffs the registry. Findings synthesize a DRAFT portable profile
-    // that opens in the profile workspace for review; like every import
-    // it is untrusted until the user saves it there.
+    // Automatic conversion uses the shared coordinator. Legacy expert audit remains
+    // an explicitly separate Advanced tool with its original observation boundary.
     private bool auditPanelOpen;
     private bool auditIsolated = true;
     private int auditFindingPage;
@@ -35,14 +28,24 @@ public partial class MainWindow
 
     private void OpenAuditPanel()
     {
-        auditReport = null; runtimeAuditEvidence = null;
-        auditNote = null;
+        if (NavigationBusy) return;
+        CommitNavigationViews(); taskDeskUtility = null;
+        portabilizationLegacyAudit = false;
+        showingHome = false; idePage = "Guided"; finished = false;
         auditPanelOpen = true;
         Render();
     }
 
     private void RenderAuditPanel(StackPanel panel)
     {
+        if (portabilizationLegacyAudit) RenderLegacyAuditPanel(panel);
+        else RenderPortabilizationPanel(panel);
+    }
+
+    private void RenderLegacyAuditPanel(StackPanel panel)
+    {
+        var automatic = SmallButton("Return To Automatic Workflow", "PortabilizationReturnFromExpert");
+        automatic.Click += (_, _) => { if (!auditBusy) { portabilizationLegacyAudit = false; Render(); } }; panel.Children.Add(automatic);
         StepLabel.Text = "CONVERT TO PORTABLE";
         StepTopic.Text = "Audit a setup or zip";
         Question.Text = "Audit a setup file or portable zip";

@@ -1,23 +1,23 @@
 <Application x:Class="AppWrap.Gui.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <Application.Resources>
-    <!-- Startup defaults = FluentGruv (dark), the default theme; ThemeCatalog.Apply replaces them at launch. -->
-    <SolidColorBrush x:Key="AccentText" Color="#1D2021"/>
-    <SolidColorBrush x:Key="InputSurface" Color="#171819"/>
-    <SolidColorBrush x:Key="Border" Color="#3C3836"/>
-    <SolidColorBrush x:Key="Error" Color="#FB4934"/>
-    <SolidColorBrush x:Key="StepAccent" Color="#FB4934"/>
-    <SolidColorBrush x:Key="Surface" Color="#282828"/>
-    <SolidColorBrush x:Key="Text" Color="#EBDBB2"/>
-    <SolidColorBrush x:Key="Muted" Color="#A89984"/>
-    <SolidColorBrush x:Key="Accent" Color="#FB4934"/>
-    <SolidColorBrush x:Key="Canvas" Color="#1D2021"/>
-    <SolidColorBrush x:Key="Elevated" Color="#32302F"/>
-    <SolidColorBrush x:Key="TextSecondary" Color="#D5C4A1"/>
-    <SolidColorBrush x:Key="BorderStrong" Color="#504945"/>
-    <SolidColorBrush x:Key="AccentSubtle" Color="#3B1D1B"/>
-    <SolidColorBrush x:Key="AccentPressed" Color="#CC241D"/>
-    <SolidColorBrush x:Key="Success" Color="#B8BB26"/>
-    <SolidColorBrush x:Key="Warning" Color="#FABD2F"/>
+    <!-- Startup defaults = the user-selected Task Desk graphite/mint theme; ThemeCatalog.Apply replaces them at launch. -->
+    <SolidColorBrush x:Key="AccentText" Color="#10221C"/>
+    <SolidColorBrush x:Key="InputSurface" Color="#24292A"/>
+    <SolidColorBrush x:Key="Border" Color="#465151"/>
+    <SolidColorBrush x:Key="Error" Color="#FFB5AF"/>
+    <SolidColorBrush x:Key="StepAccent" Color="#7EF0CF"/>
+    <SolidColorBrush x:Key="Surface" Color="#202426"/>
+    <SolidColorBrush x:Key="Text" Color="#F2F5F3"/>
+    <SolidColorBrush x:Key="Muted" Color="#ADBAB6"/>
+    <SolidColorBrush x:Key="Accent" Color="#7EF0CF"/>
+    <SolidColorBrush x:Key="Canvas" Color="#181B1C"/>
+    <SolidColorBrush x:Key="Elevated" Color="#2B3231"/>
+    <SolidColorBrush x:Key="TextSecondary" Color="#CAD6D1"/>
+    <SolidColorBrush x:Key="BorderStrong" Color="#6D8178"/>
+    <SolidColorBrush x:Key="AccentSubtle" Color="#203C33"/>
+    <SolidColorBrush x:Key="AccentPressed" Color="#48CBA5"/>
+    <SolidColorBrush x:Key="Success" Color="#7EF0CF"/>
+    <SolidColorBrush x:Key="Warning" Color="#EFCF87"/>
 
     <!-- Text inherits the hosting control's foreground, including selected/primary controls. -->
     <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
@@ -26,14 +26,14 @@
     <Style x:Key="AppButton" TargetType="Button">
       <Setter Property="FontFamily" Value="Segoe UI"/>
       <Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Padding" Value="20,8"/><Setter Property="MinHeight" Value="44"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="Padding" Value="20,8"/><Setter Property="MinHeight" Value="44"/>
       <Setter Property="Background" Value="{DynamicResource InputSurface}"/><Setter Property="Foreground" Value="{DynamicResource Text}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource Border}"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Border x:Name="FocusRing" BorderBrush="Transparent" BorderThickness="2" CornerRadius="6" Padding="1" SnapsToDevicePixels="True">
           <Border x:Name="ButtonFace" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}"/>
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}"/>
           </Border>
         </Border>
         <ControlTemplate.Triggers>

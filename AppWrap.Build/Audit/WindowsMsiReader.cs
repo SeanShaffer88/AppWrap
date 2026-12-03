@@ -16,6 +16,22 @@ namespace AppWrap.Build.Audit;
 /// </summary>
 public sealed class WindowsMsiReader : IMsiReader
 {
+    /// <summary>Fixed metadata fields from the inert Property table; no installation/custom action.</summary>
+    public IReadOnlyDictionary<string, string> ReadProperties(string msiPath)
+    {
+        InputRules.SafePath(msiPath);
+        uint database = 0;
+        try
+        {
+            if (MsiOpenDatabase(Path.GetFullPath(msiPath), IntPtr.Zero, out database) != 0 || database == 0)
+                throw new UserInputException("The MSI metadata could not be read.");
+            return Query(database, "SELECT `Property`, `Value` FROM `Property` WHERE `Property`='ProductName' OR `Property`='ProductVersion' OR `Property`='Manufacturer' OR `Property`='ARPCOMMENTS' OR `Property`='ARPURLINFOABOUT'",
+                row => (Name: Text(row, 1) ?? "", Value: Text(row, 2) ?? ""))
+                .GroupBy(row => row.Name, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Single().Value, StringComparer.Ordinal);
+        }
+        finally { if (database != 0) _ = MsiCloseHandle(database); }
+    }
+
     public MsiTables Read(string msiPath)
     {
         if (!OperatingSystem.IsWindows())
@@ -64,7 +80,7 @@ public sealed class WindowsMsiReader : IMsiReader
             if (MsiViewExecute(view, 0) != 0) return rows;
             while (MsiViewFetch(view, out var record) == 0 && record != 0)
             {
-                try { rows.Add(map(record)); }
+                try { if (rows.Count >= 100000) throw new UserInputException("MSI table exceeds the supported row budget."); rows.Add(map(record)); }
                 finally { _ = MsiCloseHandle(record); }
             }
         }
@@ -77,6 +93,7 @@ public sealed class WindowsMsiReader : IMsiReader
         var length = 0;
         // First call with an empty buffer reports the size (and 234 = more data).
         var status = MsiRecordGetString(record, field, null, ref length);
+        if (length < 0 || length > 1048576) throw new UserInputException("MSI text exceeds the supported field budget.");
         if (status == 5) return null; // ERROR_INVALID_HANDLE shouldn't happen; treat other failures below
         if (length == 0)
         {

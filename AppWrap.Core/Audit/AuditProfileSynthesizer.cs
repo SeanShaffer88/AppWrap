@@ -42,6 +42,10 @@ public sealed record DraftProfileResult(
 /// </summary>
 public static class AuditProfileSynthesizer
 {
+    /// <summary>Autonomous capture uses the stricter stage/ownership policy; the legacy draft API remains unchanged.</summary>
+    public static IsolatedProfileSynthesis SynthesizeIsolated(string mainExecutable, string appName,
+        IEnumerable<ObservedPortableSetting> observations) => PortabilizationPolicy.Synthesize(mainExecutable, appName, observations);
+
     public static DraftProfileResult Synthesize(AuditReport report, string? mainExecutable = null)
     {
         ArgumentNullException.ThrowIfNull(report);

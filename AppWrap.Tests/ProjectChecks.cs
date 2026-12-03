@@ -1,14 +1,15 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using AppWrap.Core;
 using AppWrap.Core.Projects;
 
-internal static class ProjectChecks
+internal static partial class ProjectChecks
 {
     public static void Run(string evidence, Action<string, bool> check, Action<string, Action> reject)
     {
         var root = Path.Combine(evidence, "projects");
         Directory.CreateDirectory(root);
+        CapturedFileIdentityChecks(root, check, reject);
 
         // --- Round-trip: every modelled field plus unknown properties survive. ---
         var created = DateTimeOffset.Parse("2026-01-02T03:04:05Z");

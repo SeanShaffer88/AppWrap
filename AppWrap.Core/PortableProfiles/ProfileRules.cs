@@ -142,6 +142,15 @@ public sealed record LauncherRules(
 
 public static class ProfileRules
 {
+    /// <summary>Lifetime work exists even when no file/registry move is configured.</summary>
+    public static bool HasNonDataLifetimeResponsibilities(PortableProfile profile)
+    {
+        var launch = FromLauncher(profile.Launcher).Launch;
+        return launch.EffectiveCleanTemp || launch.EffectiveWaitForOtherInstances || launch.WaitForExe.Count > 0
+            || profile.TrustedExtensions.Any(extension => extension.RelativePath.Replace('\\', '/').Equals("App/AppInfo/Launcher/Custom.nsh", StringComparison.OrdinalIgnoreCase))
+            || profile.Assets.Any(asset => asset.RelativePath.Replace('\\', '/').Equals("App/AppInfo/Launcher/Custom.nsh", StringComparison.OrdinalIgnoreCase));
+    }
+
     public static LauncherRules From(PortableProfile profile) => FromLauncher(profile.Launcher);
 
     public static LauncherRules FromLauncher(IniDocument doc)

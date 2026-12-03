@@ -54,13 +54,19 @@ public partial class MainWindow
             { activityLoggingIssue = "Local activity log incomplete: " + error.Message; }
         });
     }
+    private bool taskDeskRefreshingToolbar;
     private void RefreshProjectToolbar()
     {
         if (ProjectStatus == null) return;
         ProjectStatus.Text = projectSession == null ? "No Project Open" : name + " · Project Draft";
+        taskDeskRefreshingToolbar = true;
+        try
+        {
         ProjectNavigator.ItemsSource = Authoring.Complexity == ComplexityMode.Advanced ? IdePages : new[] { "Home", "Guided", "Branding", "Build Plan", "Activity" };
         if (!ProjectNavigator.Items.Contains(idePage)) idePage = showingHome ? "Home" : "Guided";
         ProjectNavigator.SelectedItem = idePage;
+        }
+        finally { taskDeskRefreshingToolbar = false; }
     }
     private void ProjectOpenClick(object sender, RoutedEventArgs e) => OpenProjectFile();
     private async void ProjectSaveClick(object sender, RoutedEventArgs e) { if (scanning || busy || testBusy || auditBusy) return; await SaveCurrentProjectAsync(false); Render(); if (closingAfterCancel) Close(); }
@@ -68,7 +74,7 @@ public partial class MainWindow
     private void ComplexityChanged(object sender, SelectionChangedEventArgs e)
     { if (restoringSession || Page == null) return; Authoring.Complexity = ComplexityPicker.SelectedIndex == 1 ? ComplexityMode.Advanced : ComplexityMode.Standard; InvalidateReviewedPlan(); Render(); }
     private void ProjectNavigationChanged(object sender, SelectionChangedEventArgs e)
-    { if (Page == null || NavigationBusy || ProjectNavigator.SelectedItem is not string selected || selected == idePage) return; if (selected == "Home") { HomeClick(sender, e); return; } if (selected == "Guided" && projectSession == null && pendingWorkflowIntent == null) { SelectWorkflowIntent(WorkflowIntent.Setup, true); return; } CommitProfileViews(); showingHome = false; idePage = selected; Render(); }
+    { if (taskDeskRefreshingToolbar || Page == null || NavigationBusy || ProjectNavigator.SelectedItem is not string selected || selected == idePage && taskDeskUtility == null) return; if (selected == "Home") { HomeClick(sender, e); return; } if (selected == "Guided" && projectSession == null && pendingWorkflowIntent == null) { SelectWorkflowIntent(WorkflowIntent.Setup, true); return; } CommitProfileViews(); taskDeskUtility = null; showingHome = false; idePage = selected; Render(); }
     private void RenderIdePage(StackPanel panel)
     {
         NextButton.Visibility = BackButton.Visibility = Visibility.Collapsed; Question.Text = idePage; Hint.Text = "One Project · Offline Tools · Standard And Advanced Share Every Draft";

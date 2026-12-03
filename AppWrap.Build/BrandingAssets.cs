@@ -1,10 +1,7 @@
-using AppWrap.Core;
+﻿using AppWrap.Core;
 using AppWrap.Imaging;
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
-using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.Win32.SafeHandles;
 
 namespace AppWrap.Build;
 
@@ -122,19 +119,8 @@ public static class BrandingAssets
         token.ThrowIfCancellationRequested(); return new CapturedBranding(icon, setup, sidebar, assets);
         }, token).ConfigureAwait(false);
     }
-    internal static void VerifyOpenedFile(FileStream file, string expectedPath)
-    {
-        var buffer = new StringBuilder(32768);
-        var count = GetFinalPathNameByHandleW(file.SafeFileHandle, buffer, (uint)buffer.Capacity, 0);
-        if (count == 0 || count >= buffer.Capacity) throw new IOException("Could not establish the captured file's local identity.");
-        var actual = buffer.ToString();
-        if (actual.StartsWith(@"\\?\", StringComparison.Ordinal)) actual = actual[4..];
-        if (!string.Equals(actual, Path.GetFullPath(expectedPath), StringComparison.OrdinalIgnoreCase))
-            throw new UserInputException("The selected file resolves through a link or alias. Choose its regular local file path.");
-        InputRules.SafePath(expectedPath);
-    }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+    internal static void VerifyOpenedFile(FileStream file, string expectedPath) =>
+        AppWrap.Core.IO.OpenedFileIdentity.VerifyOpenedFile(file, expectedPath);
 
     internal static string Hash(string path, CancellationToken token = default)
     {
