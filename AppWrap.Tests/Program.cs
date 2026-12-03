@@ -41,12 +41,15 @@ internal static class Program
         if (args.FirstOrDefault() == "--fail") return 7;
         try
         {
-            if (args.FirstOrDefault() is "--prepare-owned-portabilization" or "--run-owned-portabilization")
+            if (args.FirstOrDefault() is "--prepare-owned-portabilization" or "--run-owned-portabilization" or "--run-owned-portabilization-remaining17" or "--run-owned-portabilization-parents2" or "--run-owned-portabilization-parents1")
             {
                 if (args.Length != 4 || args[3] != "--trusted-owned")
-                    throw new UserInputException("Usage: AppWrap.Tests --prepare-owned-portabilization|--run-owned-portabilization <reviewed-config-or-prepared-manifest> <SHA256> --trusted-owned");
+                    throw new UserInputException("Usage: AppWrap.Tests --prepare-owned-portabilization|--run-owned-portabilization|--run-owned-portabilization-remaining17|--run-owned-portabilization-parents2|--run-owned-portabilization-parents1 <reviewed-config-or-prepared-manifest> <SHA256> --trusted-owned");
                 if (args[0] == "--prepare-owned-portabilization")
                     PortabilizationOwnedChecks.PrepareAsync(args[1], args[2], true).GetAwaiter().GetResult();
+                else if (args[0] == "--run-owned-portabilization-remaining17") PortabilizationOwnedChecks.RunRemaining17Async(args[1], args[2], true).GetAwaiter().GetResult();
+                else if (args[0] == "--run-owned-portabilization-parents2") PortabilizationOwnedChecks.RunParents2Async(args[1], args[2], true).GetAwaiter().GetResult();
+                else if (args[0] == "--run-owned-portabilization-parents1") PortabilizationOwnedChecks.RunParents1Async(args[1], args[2], true).GetAwaiter().GetResult();
                 else PortabilizationOwnedChecks.RunAsync(args[1], args[2], true).GetAwaiter().GetResult();
                 return 0;
             }

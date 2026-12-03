@@ -7,6 +7,7 @@ using AppWrap.Core.Audit;
 using AppWrap.Core.Pipeline;
 using AppWrap.Core.Projects;
 using AppWrap.Core.TestHarness;
+using AppWrap.Build.Pipeline;
 using AppWrap.Generators;
 
 namespace AppWrap.Build.Audit;
@@ -33,6 +34,7 @@ public sealed partial class PortabilizationService
         var token = deadline.Token;
         var capture = (ISandboxCaptureProvider)provider;
         SandboxCaptureLease? firstLease = null, validationLease = null;
+        MsiExtractorCohort.MsiExtractorPin? msiExtractor = null;
         var cleanup = new List<CleanupOutcome>();
         var coverage = ImmutableArray.CreateBuilder<PortabilizationCoverage>();
         var decisions = ImmutableArray.CreateBuilder<PortabilizationDecision>();
@@ -57,6 +59,8 @@ public sealed partial class PortabilizationService
             if (currentRecipeHash != prepared.RecipeHash) throw new UserInputException("The local recipe changed. Plan again.");
             foreach (var tool in prepared.Tools)
                 if (!PortabilizationFiles.Hash(tool.Path, 256L * 1024 * 1024, token).Equals(tool.Sha256, StringComparison.OrdinalIgnoreCase)) throw new UserInputException("A planned tool changed. Plan again.");
+            msiExtractor = plan.InputFamily == PortabilizationInputFamily.Msi
+                ? MsiExtractorCohort.Hold(prepared.MsiExtractor ?? throw new UserInputException("The complete MSI extractor cohort was not planned."), token) : null;
             if (!capture.InspectCapture().Available) throw new UserInputException("Supported offline isolation is no longer available.");
             PortabilizationFiles.CreateNewDirectory(plan.Request.DestinationFolder);
             evidence = Path.Combine(plan.Request.DestinationFolder, "private-evidence"); Directory.CreateDirectory(evidence);
@@ -97,6 +101,15 @@ public sealed partial class PortabilizationService
                 installOutcome = await extractionReceipt.RunAsync(runToken => capture.RunCapturedAsync(firstLease, engine.Path, ["x", "-y", "-bd", "-o" + install, source], environment,
                     TimeSpan.FromSeconds(limits.InstallerTimeoutSeconds), runToken, SandboxCaptureRunPurpose.Extraction), token).ConfigureAwait(false);
                 extractionReceipt.Require(installOutcome, "archive extraction");
+            }
+            else if (plan.InputFamily == PortabilizationInputFamily.Msi)
+            {
+                Report(PortabilizationStage.Extracting, "Extracting MSI payload files inside the owned box without running Windows Installer or custom actions.", 10);
+                decisions.Add(new("MsiPayloadExtractionOnly", "Only MSI payload extraction was performed; installer custom actions, services, shortcuts and installer-created configuration were not executed.", false));
+                var engine = plan.Tools.Single(tool => tool.Role == ExtractionEngineKind.LessMsi.ToString());
+                installOutcome = await ExtractMsiPayloadAsync(capture, firstLease, engine, source, install, environment, limits, runReceipts, msiExtractor!, token).ConfigureAwait(false);
+                coverage.Add(new(PortabilizationStage.Extracting, "MsiPayloadExtraction", PortabilizationCoverageState.Observed,
+                    "The pinned lessMSI cohort extracted payload files in the owned box; this is not proof of Windows Installer, custom actions or setup-state behavior."));
             }
             else
             {
@@ -145,10 +158,14 @@ public sealed partial class PortabilizationService
                     installationReceipt.Require(installOutcome, "installation");
                 }
             }
-            Report(PortabilizationStage.CapturingInstall, "Saving the install checkpoint and durable application payload.", 30);
+            Report(PortabilizationStage.CapturingInstall, plan.InputFamily == PortabilizationInputFamily.Msi
+                ? "Saving the extracted MSI payload checkpoint and durable application files." : "Saving the install checkpoint and durable application payload.", 30);
             var installed = await Checkpoint(capture, firstLease!, PortabilizationStage.CapturingInstall, evidence, "installed", token).ConfigureAwait(false);
             RequireCapture(installed); coverage.AddRange(Coverage(installed));
-            var logicalRoot = DiscoverPayloadRoot(installed, install, plan.Metadata);
+            if (plan.InputFamily == PortabilizationInputFamily.Msi && !installed.Files.Any(file => file.DeletionState == "Present" && IsBelow(file.LogicalPath, install)))
+                throw new NeedsInput("PayloadUnavailable", "The isolated MSI extraction produced no captured payload in its planned destination.");
+            var logicalRoot = DiscoverPayloadRoot(installed, install, plan.Metadata,
+                plan.InputFamily == PortabilizationInputFamily.Msi ? recipe.LaunchExecutable : null);
             var recovered = Path.Combine(plan.Request.DestinationFolder, "recovered-payload");
             ExportPayload(firstLease!, installed, logicalRoot, recovered, limits, token);
             durablePayload = recovered; // Export is durable BEFORE any possible cleanup/NeedsInput.
@@ -186,7 +203,7 @@ public sealed partial class PortabilizationService
             synthesis = PortabilizationPolicy.WithLegacyQtCaches(synthesis, ObservedLegacyQtCaches(installed, first, second, logicalRoot));
             var restorationSynthesis = synthesis;
             var nativeSelection = await TryNativeCandidate(capture, recipe.NativeCandidate, recovered, selected, recipe.ExerciseArguments,
-                work, evidence, limits, coverage, decisions, nativeEvidence, cleanup, runReceipts, token, valueEvidence.Rules).ConfigureAwait(false);
+                work, evidence, limits, coverage, decisions, nativeEvidence, cleanup, runReceipts, token, valueEvidence.Rules, prepared.Tools).ConfigureAwait(false);
             if (nativeSelection != null) synthesis = NativeProfile(selected, nativeSelection.Candidate, synthesis);
             strategy = nativeSelection == null ? PortabilizationStrategy.DeclarativePal : PortabilizationStrategy.NativeConfiguration;
             decisions.AddRange(synthesis.Findings);
@@ -299,8 +316,13 @@ public sealed partial class PortabilizationService
         }
         finally
         {
-            if (validationLease != null) cleanup.Add(await CloseCapture(capture, validationLease).ConfigureAwait(false));
-            if (firstLease != null) cleanup.Add(await CloseCapture(capture, firstLease).ConfigureAwait(false));
+            if (msiExtractor != null)
+                cleanup.AddRange(await CloseMsiExtractionResourcesAsync(capture, validationLease, firstLease, msiExtractor).ConfigureAwait(false));
+            else
+            {
+                if (validationLease != null) cleanup.Add(await CloseCapture(capture, validationLease).ConfigureAwait(false));
+                if (firstLease != null) cleanup.Add(await CloseCapture(capture, firstLease).ConfigureAwait(false));
+            }
             unexpectedCleanup = cleanup.Any(c => c.Status != "Removed");
             if (work != null)
                 cleanup.Add(result.Stage != PortabilizationStage.Completed || plan.Request.KeepScratch || cleanup.Any(c => c.Status != "Removed")
@@ -324,6 +346,36 @@ public sealed partial class PortabilizationService
         }
         Report(result.Stage, result.Error ?? "The declared workflow finished; coverage and validation limits are included in the result.", 100);
         return result;
+    }
+
+    internal static async Task<IReadOnlyList<CleanupOutcome>> CloseMsiExtractionResourcesAsync(ISandboxCaptureProvider capture,
+        SandboxCaptureLease? validationLease, SandboxCaptureLease? firstLease, MsiExtractorCohort.MsiExtractorPin cohort)
+    {
+        var outcomes = new List<CleanupOutcome>();
+        try
+        {
+            if (validationLease != null) outcomes.Add(await CloseCapture(capture, validationLease).ConfigureAwait(false));
+            if (firstLease != null) outcomes.Add(await CloseCapture(capture, firstLease).ConfigureAwait(false));
+        }
+        finally
+        {
+            try { cohort.Dispose(); }
+            catch (Exception error) { outcomes.Add(new("Retained", [cohort.Root], ["MSI extractor read-handle cleanup was incomplete: " + error.GetType().Name])); }
+        }
+        return outcomes;
+    }
+
+    internal static async Task<SandboxRunOutcome> ExtractMsiPayloadAsync(ISandboxCaptureProvider capture, SandboxCaptureLease lease,
+        PortabilizationToolIdentity engine, string source, string destination, IReadOnlyDictionary<string, string> environment,
+        PortabilizationLimits limits, PrivateRunContext receipts, MsiExtractorCohort.MsiExtractorPin cohort, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested(); cohort.VerifyExecutable(engine, token);
+        var receipt = receipts.Next(PortabilizationStage.Extracting, PrivateRunAction.ArchiveExtraction);
+        var outcome = await receipt.RunAsync(runToken => capture.RunCapturedAsync(lease, engine.Path, EngineBackend.LessMsiArguments(source, destination), environment,
+            TimeSpan.FromSeconds(limits.InstallerTimeoutSeconds), runToken, SandboxCaptureRunPurpose.Extraction), token).ConfigureAwait(false);
+        receipt.Require(outcome, "MSI payload extraction");
+        receipt.RequireCompleteExtractionEvidence(outcome);
+        return outcome;
     }
 
     internal static ImmutableArray<PortabilizationArtifact> RequestedPublishedArtifacts(IReadOnlyList<BuildResult> builds,

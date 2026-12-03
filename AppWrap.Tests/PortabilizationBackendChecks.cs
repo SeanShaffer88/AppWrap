@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using AppWrap.Build;
 using AppWrap.Build.Audit;
+using AppWrap.Build.Pipeline;
 using AppWrap.Core;
 using AppWrap.Core.Audit;
 using AppWrap.Core.Pipeline;
@@ -13,6 +14,20 @@ internal static class PortabilizationBackendChecks
 {
     public static async Task RunAsync(string evidence, Action<string, bool> check)
     {
+        MsiPayloadRootChecks.Run(check);
+        await NativeBaselineInitializationChecks.RunAsync(evidence, check);
+        NativeIdentityRecoveryChecks.Run(evidence, check);
+        NativeEnvironmentRefusalChecks.Run(evidence, check);
+        OwnedTemporaryMappingChecks.Run(evidence, check);
+        await OwnedRecoveryRunBoundaryChecks.RunAsync(check);
+        await OwnedRegistryScopeChecks.RunAsync(check);
+        await OwnedRunOutcomeChecks.RunAsync(check);
+        await OwnedRefusalTraceChecks.RunAsync(evidence, check);
+        await OwnedPauseEnumerationChecks.RunAsync(evidence, check);
+        await OwnedParentDirectoryChecks.RunAsync(evidence, check);
+        OwnedSystemAbiChecks.Run(evidence, check);
+        OwnedCompileCaptureChecks.Run(evidence, check);
+        await MsiExtractionRouteCases(evidence, check);
         var observations = new[]
         {
             new ObservedPortableSetting(@"HKCU\Software\Fixture", true, true, PortabilizationStage.CapturingRuntime, true, true),
@@ -347,6 +362,111 @@ internal static class PortabilizationBackendChecks
             Directory.Delete(retained, true); // Only this exact newly created unit fixture scratch, after retained-state assertions.
         }
     }
+    private static async Task MsiExtractionRouteCases(string evidence, Action<string, bool> check)
+    {
+        var root = Path.Combine(evidence, "msi-route-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+        var tools = Path.Combine(root, "tools"); Directory.CreateDirectory(tools);
+        var executable = Path.Combine(tools, "lessmsi.exe"); File.WriteAllText(executable, "Original inert tool bytes; fake adapter never executes them.");
+        var snapshot = MsiExtractorCohort.Capture(tools);
+        var engine = new PortabilizationToolIdentity("LessMsi", executable, snapshot.Files.Single().Sha256, "inert fixture");
+        using var cohort = MsiExtractorCohort.Hold(snapshot);
+        var lease = new SandboxCaptureLease(Guid.NewGuid(), "AW_" + new string('a',29), new(Path.Combine(root,"box"), "owned-key", "owned-ipc"));
+        var environment = new Dictionary<string,string> { ["TEMP"] = Path.Combine(root,"temp") };
+        var limits = new PortabilizationLimits(InstallerTimeoutSeconds: 17);
+        var fake = new FakeCapture(); bool exactInvocation = false;
+        var returned = new SandboxRunOutcome(0, false, TimeSpan.FromMilliseconds(1));
+        fake.RunOverride = (actualLease, path, arguments, actualEnvironment, timeout, token, purpose) =>
+        {
+            exactInvocation = ReferenceEquals(actualLease,lease) && path == executable && ReferenceEquals(actualEnvironment,environment)
+                && arguments.SequenceEqual(new[] { "x", @"C:\owned\input.msi", "C:\\AppWrapCapture\\fixture\\" })
+                && timeout == TimeSpan.FromSeconds(17) && purpose == SandboxCaptureRunPurpose.Extraction;
+            return Task.FromResult(returned);
+        };
+        string Receipts(string name) { var path = Path.Combine(root,name); Directory.CreateDirectory(path); return path; }
+        Task<SandboxRunOutcome> Run(string path, CancellationToken token = default, PortabilizationToolIdentity? tool = null) =>
+            PortabilizationService.ExtractMsiPayloadAsync(fake, lease, tool ?? engine, @"C:\owned\input.msi", @"C:\AppWrapCapture\fixture", environment,
+                limits, new PortabilizationService.PrivateRunContext(path), cohort, token);
+        var success = Receipts("success"); var outcome = await Run(success);
+        using (var receipt = JsonDocument.Parse(File.ReadAllText(Directory.GetFiles(success,"*.outcome.private.json").Single())))
+            check("MSI canonical helper uses exact owned lease, extractor argv and extraction receipt only", exactInvocation && ReferenceEquals(returned,outcome)
+                && receipt.RootElement.GetProperty("Action").GetString() == "ArchiveExtraction"
+                && receipt.RootElement.GetProperty("Phase").GetString() == "Extracting" && fake.RunCalls == 1 && fake.OpenCalls == 0);
+        foreach (var rejected in new[] { new SandboxRunOutcome(1601,false,TimeSpan.Zero), new SandboxRunOutcome(0,false,TimeSpan.Zero,LifetimeComplete:false),
+            new SandboxRunOutcome(null,true,TimeSpan.Zero,LifetimeComplete:false) })
+        {
+            fake.RunOverride = (_,_,_,_,_,_,_) => Task.FromResult(rejected);
+            bool refused = false; var path = Receipts("rejected-" + Guid.NewGuid().ToString("N"));
+            try { await Run(path); } catch (Exception error) when (error.GetType().Name is "NeedsInput" or "IncompleteCapture") { refused = true; }
+            check("MSI extraction preserves nonzero, incomplete lifetime and timeout refusals", refused && Directory.GetFiles(path,"*.outcome.private.json").Length == 1);
+        }
+        var accepted = new SandboxRunOutcome(0,false,TimeSpan.Zero);
+        foreach (var partial in new[] {
+            accepted with { CapturedOutput = new string('x',16385) },
+            accepted with { CoverageIssues = Enumerable.Range(0,129).Select(_ => new CoverageIssue("Other","fixture","bounded")).ToArray() },
+            accepted with { AutoLaunchedApplications = Enumerable.Range(0,129).Select(i => "fixture-"+i).ToArray() },
+            accepted with { CoverageIssues = Enumerable.Range(0,128).Select(_ => new CoverageIssue(new string('a',128),new string('p',1024),new string('r',1024))).ToArray() },
+            accepted with { CoverageIssues = [new("Other","fixture",new string('r',1025))] },
+            accepted with { AutoLaunchedApplications = [new string('p',1025)] },
+            accepted with { CoverageIssues = [new("Files","fixture","mandatory file capture incomplete")] },
+            accepted with { CoverageIssues = [new("Registry","fixture","mandatory registry capture incomplete")] } })
+        {
+            fake.RunOverride = (_,_,_,_,_,_,_) => Task.FromResult(partial);
+            bool incomplete = false;
+            try { await Run(Receipts("partial-"+Guid.NewGuid().ToString("N"))); }
+            catch (Exception error) when (error.GetType().Name == "IncompleteCapture") { incomplete = true; }
+            check("MSI extraction refuses truncated or budget-exhausted evidence and mandatory run issues", incomplete);
+        }
+        fake.RunOverride = (_,_,_,_,_,_,_) => Task.FromResult(accepted with { ExitCode = 1601, CapturedOutput = new string('x',16385) });
+        bool primaryExit = false;
+        try { await Run(Receipts("primary-exit")); } catch (Exception error) when (error.GetType().Name == "NeedsInput") { primaryExit = true; }
+        check("MSI nonzero exit remains primary before extraction completeness refusal", primaryExit);
+        var originalFault = new IOException("Original fake extraction fault");
+        fake.RunOverride = (_,_,_,_,_,_,_) => Task.FromException<SandboxRunOutcome>(originalFault);
+        bool sameFault = false; try { await Run(Receipts("fault")); } catch (IOException error) when (ReferenceEquals(error,originalFault)) { sameFault = true; }
+        check("MSI extraction provider fault stays primary without fallback", sameFault);
+        using var cancellation = new CancellationTokenSource();
+        var originalCancel = new OperationCanceledException(cancellation.Token);
+        fake.RunOverride = (_,_,_,_,_,_,_) => Task.FromException<SandboxRunOutcome>(originalCancel);
+        bool sameCancel = false; try { await Run(Receipts("cancel"), cancellation.Token); }
+        catch (OperationCanceledException error) when (ReferenceEquals(error,originalCancel) && error.CancellationToken == cancellation.Token) { sameCancel = true; }
+        check("MSI extraction preserves provider cancellation identity and token", sameCancel);
+        cancellation.Cancel(); int calls = fake.RunCalls; var precancel = Receipts("precancel"); bool preCancelled = false;
+        try { await Run(precancel,cancellation.Token); } catch (OperationCanceledException error) when (error.CancellationToken == cancellation.Token) { preCancelled = true; }
+        check("MSI pre-cancellation refuses before provider invocation or receipt", preCancelled && fake.RunCalls == calls && Directory.GetFiles(precancel).Length == 0);
+        var mismatch = Receipts("mismatched-tool"); bool mismatchRefused = false;
+        try { await Run(mismatch,tool:engine with { Path = Path.Combine(root,"outside.exe") }); } catch (UserInputException) { mismatchRefused = true; }
+        check("MSI command cannot substitute a tool outside its retained cohort", mismatchRefused && fake.RunCalls == calls && Directory.GetFiles(mismatch).Length == 0);
+        cohort.Dispose();
+        foreach (string ending in new[] { "success", "failure", "cancellation" })
+        {
+            using var held = MsiExtractorCohort.Hold(snapshot);
+            bool lockObservedInClose = false, exactCloseLease = false;
+            fake.CloseOverride = (closedLease, closeToken) =>
+            {
+                exactCloseLease = ReferenceEquals(closedLease,lease) && !closeToken.CanBeCanceled;
+                try { using var writer = File.Open(executable,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete); }
+                catch (IOException) { lockObservedInClose = true; }
+                return Task.FromResult(new CleanupOutcome("Removed",[],[]));
+            };
+            fake.RunOverride = (_,_,_,_,_,_,_) => ending == "cancellation" ? Task.FromException<SandboxRunOutcome>(originalCancel)
+                : Task.FromResult(ending == "failure" ? accepted with { LifetimeComplete = false } : accepted);
+            bool expectedEnding = false;
+            try
+            {
+                await PortabilizationService.ExtractMsiPayloadAsync(fake,lease,engine,@"C:\owned\input.msi",@"C:\AppWrapCapture\fixture",environment,limits,
+                    new PortabilizationService.PrivateRunContext(Receipts("close-"+ending)),held,default);
+                expectedEnding = ending == "success";
+            }
+            catch (OperationCanceledException error) when (ending == "cancellation" && ReferenceEquals(error,originalCancel)) { expectedEnding = true; }
+            catch (Exception error) when (ending == "failure" && error.GetType().Name == "IncompleteCapture") { expectedEnding = true; }
+            var close = await PortabilizationService.CloseMsiExtractionResourcesAsync(fake,null,lease,held);
+            using (var releasedWriter = File.Open(executable,FileMode.Open,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))
+                check("MSI cohort stays pinned through canonical Close then releases after " + ending,
+                    expectedEnding && lockObservedInClose && exactCloseLease && close.Count == 1 && close[0].Status == "Removed");
+        }
+        // Inert orchestration only; real extractor/capture/payload behavior remains a separately gated runtime.
+    }
+
     private static byte[] IconPeFixture()
     {
         // Original inert PE metadata and one 1x1 icon. No entry point or executable instructions.
@@ -391,6 +511,8 @@ internal static class PortabilizationBackendChecks
         public bool IsAvailable => true;
         public int OpenCalls, RunCalls;
         public Action? CancelOnOpen;
+        public Func<SandboxCaptureLease, string, IReadOnlyList<string>, IReadOnlyDictionary<string,string>, TimeSpan, CancellationToken, SandboxCaptureRunPurpose, Task<SandboxRunOutcome>>? RunOverride;
+        public Func<SandboxCaptureLease, CancellationToken, Task<CleanupOutcome>>? CloseOverride;
         public SandboxCaptureReadiness InspectCapture() => new(true, "Explicit test adapter; not real isolation proof", []);
         public Task<SandboxCaptureLease> OpenCaptureAsync(SandboxieBoxSpec spec, PortabilizationLimits limits, CancellationToken token)
         {
@@ -401,9 +523,10 @@ internal static class PortabilizationBackendChecks
         }
         public Task<SandboxRunOutcome> RunCapturedAsync(SandboxCaptureLease lease, string executable, IReadOnlyList<string> arguments,
             IReadOnlyDictionary<string, string> environment, TimeSpan timeout, CancellationToken token, SandboxCaptureRunPurpose purpose = SandboxCaptureRunPurpose.Installer)
-        { RunCalls++; throw new Exception("This contract fixture must never execute a payload."); }
+        { RunCalls++; return RunOverride != null ? RunOverride(lease,executable,arguments,environment,timeout,token,purpose)
+                : throw new Exception("This contract fixture must never execute a payload."); }
         public Task<SandboxCaptureCheckpoint> CaptureAsync(SandboxCaptureLease lease, PortabilizationStage stage, CancellationToken token) => throw new NotSupportedException();
-        public Task<CleanupOutcome> CloseCaptureAsync(SandboxCaptureLease lease, CancellationToken token) => Task.FromResult(new CleanupOutcome("Removed", [], []));
+        public Task<CleanupOutcome> CloseCaptureAsync(SandboxCaptureLease lease, CancellationToken token) => CloseOverride != null ? CloseOverride(lease,token) : Task.FromResult(new CleanupOutcome("Removed", [], []));
         public Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token) => throw new Exception("Host/legacy execution forbidden in autonomous fixture.");
         public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec) => [];
         public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token) => throw new Exception("Host registry observation forbidden.");

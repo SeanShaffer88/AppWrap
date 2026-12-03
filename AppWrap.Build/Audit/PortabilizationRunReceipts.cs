@@ -8,7 +8,7 @@ namespace AppWrap.Build.Audit;
 
 public sealed partial class PortabilizationService
 {
-    internal enum PrivateRunAction { ArchiveInspection, ArchiveExtraction, UnknownExtraction, InstallerHelp, Installation, FirstExercise, SecondExercise, ValidationTool, ValidationCopy, ValidationLaunch, NativeExercise }
+    internal enum PrivateRunAction { ArchiveInspection, ArchiveExtraction, UnknownExtraction, InstallerHelp, Installation, FirstExercise, SecondExercise, ValidationTool, ValidationCopy, ValidationLaunch, NativeExercise, NativeBaselineInitialization }
 
     // Explicit per-conversion state only. Identifiers never come from payload/source/argv text.
     internal sealed class PrivateRunContext(string evidence)
@@ -78,6 +78,32 @@ public sealed partial class PortabilizationService
             return outcome; // Never clone/coerce observed outcome fields.
         }
         internal void Require(SandboxRunOutcome outcome, string controlledAction) => RequireRun(outcome, controlledAction, id);
+        internal void RequireCompleteNativeInitializationEvidence(SandboxRunOutcome outcome)
+        {
+            if (phase != PortabilizationStage.Preparing || action != PrivateRunAction.NativeBaselineInitialization)
+                throw new InvalidOperationException("Native baseline completeness requires its canonical preparing receipt.");
+            var data = JsonSerializer.SerializeToElement(Returned(outcome)).GetProperty("Outcome");
+            if (data.GetProperty("ContentBudgetExhausted").GetBoolean() || data.GetProperty("CapturedOutputTruncated").GetBoolean()
+                || data.GetProperty("CoverageEntriesTruncated").GetBoolean() || data.GetProperty("AutoLaunchedEntriesTruncated").GetBoolean()
+                || data.GetProperty("CoverageIssues").EnumerateArray().Any(issue => issue.GetProperty("FieldsTruncated").GetBoolean())
+                || data.GetProperty("AutoLaunchedApplications").EnumerateArray().Any(application => application.GetProperty("Truncated").GetBoolean())
+                || (outcome.CoverageIssues?.Any(issue => issue.Area is "Registry" or "Registry mapping" or "Registry consistency" or "Files") ?? false))
+                throw new IncompleteCapture("Native baseline initialization did not retain complete bounded run evidence and mandatory coverage. Receipt " + id + ".");
+        }
+        internal void RequireCompleteExtractionEvidence(SandboxRunOutcome outcome)
+        {
+            if (phase != PortabilizationStage.Extracting || action != PrivateRunAction.ArchiveExtraction)
+                throw new InvalidOperationException("Extraction completeness requires the canonical extraction receipt.");
+            // MSI-only caller, after Require: use the same formatter as the saved receipt,
+            // rather than inventing outcome flags or reopening private evidence on disk.
+            var data = JsonSerializer.SerializeToElement(Returned(outcome)).GetProperty("Outcome");
+            if (data.GetProperty("ContentBudgetExhausted").GetBoolean() || data.GetProperty("CapturedOutputTruncated").GetBoolean()
+                || data.GetProperty("CoverageEntriesTruncated").GetBoolean() || data.GetProperty("AutoLaunchedEntriesTruncated").GetBoolean()
+                || data.GetProperty("CoverageIssues").EnumerateArray().Any(issue => issue.GetProperty("FieldsTruncated").GetBoolean())
+                || data.GetProperty("AutoLaunchedApplications").EnumerateArray().Any(application => application.GetProperty("Truncated").GetBoolean())
+                || (outcome.CoverageIssues?.Any(issue => issue.Area is "Registry" or "Registry mapping" or "Registry consistency" or "Files") ?? false))
+                throw new IncompleteCapture("MSI extraction did not retain complete bounded run evidence or mandatory file/registry coverage. Receipt " + id + ".");
+        }
 
         private object Returned(SandboxRunOutcome outcome)
         {

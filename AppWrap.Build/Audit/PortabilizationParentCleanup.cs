@@ -41,7 +41,7 @@ public static class PortabilizationParentCleanup
             var p = "aw_parent_" + target.Identity.ToLowerInvariant();
             pre.AppendLine("System::Store \"s\"");
             pre.AppendLine("System::Call 'kernel32::GetCurrentProcessId()i.r7'");
-            pre.AppendLine("System::Call 'kernel32::GetProcessTimes(p -1,*l .r8,*l .r1,*l .r2,*l .r3)i.r6'");
+            pre.AppendLine("System::Call 'kernel32::GetProcessTimes(i -1,*l .r8,*l .r1,*l .r2,*l .r3)i.r6'");
             pre.AppendLine($"StrCmp $6 1 0 {p}_pre_end");
             pre.AppendLine($"StrCmp $PLUGINSDIR \"\" {p}_pre_end");
             pre.AppendLine("StrCpy $9 $8"); pre.AppendLine("StrCpy $8 $7");
@@ -57,12 +57,12 @@ public static class PortabilizationParentCleanup
             pre.AppendLine($"IfErrors {p}_pre_end");
             pre.AppendLine($"WriteINIStr \"{context}\" Proof Absent 1");
             pre.AppendLine($"IfErrors {p}_pre_end");
-            pre.AppendLine($"FlushINI \"{context}\"");
+            pre.Append(RuntimeProfileCache.EmitRequest(context));
             pre.AppendLine($"{p}_pre_end:"); pre.AppendLine("System::Store \"l\"");
 
             post.AppendLine("System::Store \"s\"");
             post.AppendLine("System::Call 'kernel32::GetCurrentProcessId()i.r7'");
-            post.AppendLine("System::Call 'kernel32::GetProcessTimes(p -1,*l .r8,*l .r1,*l .r2,*l .r3)i.r6'");
+            post.AppendLine("System::Call 'kernel32::GetProcessTimes(i -1,*l .r8,*l .r1,*l .r2,*l .r3)i.r6'");
             post.AppendLine($"StrCmp $6 1 0 {p}_post_end");
             post.AppendLine("ClearErrors"); post.AppendLine($"ReadINIStr $0 \"{context}\" Proof Absent");
             post.AppendLine($"IfErrors {p}_post_end"); post.AppendLine($"StrCmpS $0 1 0 {p}_post_end");
@@ -100,21 +100,21 @@ public static class PortabilizationParentCleanup
             text.AppendLine("StrCpy $R4 0x80000001");
             foreach (var (part, index) in target.Path.Split('\\').Skip(1).Select((part, index) => (part, index)))
             {
-                text.AppendLine($"System::Call 'advapi32::RegOpenKeyExW(p R4,w \"{part}\",i 8,i 1,*p .R5)i.R6'");
+                text.AppendLine($"System::Call 'advapi32::RegOpenKeyExW(i R4,w \"{part}\",i 8,i 1,*i .R5)i.R6'");
                 text.AppendLine($"StrCmp $R4 0x80000001 {label}_opened_{index}");
-                text.AppendLine("System::Call 'advapi32::RegCloseKey(p R4)'");
+                text.AppendLine("System::Call 'advapi32::RegCloseKey(i R4)'");
                 text.AppendLine($"{label}_opened_{index}:");
                 text.AppendLine("StrCpy $R4 0");
                 text.AppendLine($"StrCmp $R6 2 {label}_absent"); text.AppendLine($"StrCmp $R6 3 {label}_absent");
                 text.AppendLine($"StrCmp $R6 0 0 {label}_done"); text.AppendLine("StrCpy $R4 $R5");
-                text.AppendLine("System::Call 'advapi32::RegQueryValueExW(p R4,w \"SymbolicLinkValue\",p 0,*i .R6,p 0,*i .R7)i.R5'");
+                text.AppendLine("System::Call 'advapi32::RegQueryValueExW(i R4,w \"SymbolicLinkValue\",i 0,*i .R6,i 0,*i .R7)i.R5'");
                 text.AppendLine($"StrCmp $R5 2 {label}_no_link_{index}");
                 text.AppendLine($"StrCmp $R5 0 0 {label}_close"); text.AppendLine($"StrCmp $R6 6 {label}_close");
                 text.AppendLine($"{label}_no_link_{index}:");
             }
             text.AppendLine("StrCpy $R0 2"); text.AppendLine($"Goto {label}_close");
             text.AppendLine($"{label}_absent:"); text.AppendLine("StrCpy $R0 1"); text.AppendLine($"Goto {label}_done");
-            text.AppendLine($"{label}_close:"); text.AppendLine("System::Call 'advapi32::RegCloseKey(p R4)'");
+            text.AppendLine($"{label}_close:"); text.AppendLine("System::Call 'advapi32::RegCloseKey(i R4)'");
         }
         else
         {
@@ -131,7 +131,7 @@ public static class PortabilizationParentCleanup
             text.AppendLine($"{label}_missing_allowed:");
             text.AppendLine($"StrCmp $R3 2 {label}_proved_absent"); text.AppendLine($"StrCmp $R3 3 0 {label}_unknown");
             text.AppendLine($"{label}_proved_absent:"); text.AppendLine("StrCpy $R0 1");
-            text.AppendLine($"{label}_parent:"); text.AppendLine("GetFullPathName $R3 \"$R2\\..\"");
+            text.AppendLine($"{label}_parent:"); text.Append(RuntimeLexicalPath.Emit("$R2\\..", "$R3", label + "_unknown", label + "_lex_parent"));
             text.AppendLine($"StrCmpS $R3 $R2 {label}_done"); text.AppendLine("StrCpy $R2 $R3"); text.AppendLine($"Goto {label}_walk");
             text.AppendLine($"{label}_unknown:"); text.AppendLine("StrCpy $R0 0");
         }

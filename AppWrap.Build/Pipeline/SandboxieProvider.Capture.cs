@@ -443,13 +443,15 @@ public sealed partial class SandboxieProvider
             var privateTemp = Path.Combine(state.Spec.FileRootPath, ".appwrap-launch-temp");
             InputRules.SafePath(privateTemp); Directory.CreateDirectory(privateTemp);
             env.TryAdd("TEMP", privateTemp); env.TryAdd("TMP", privateTemp);
+            var innerEnvironment = applicationEnvironment == null ? null : MergeOwnedApplicationEnvironment(applicationEnvironment,
+                env.ToDictionary(item => item.Key, item => item.Value!, StringComparer.OrdinalIgnoreCase), state.Spec.FileRootPath);
             var launcherExited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (state.Spec.RegistryDeletionMode == RegistryDeletionMode.PackagedValidationV2 && purpose == SandboxCaptureRunPurpose.Exercise)
                 state.ValidationLaunchAttempted = true; // Sticky per-issued lease; canonical helpers use Extraction.
             run = applicationEnvironment == null
                 ? ProcessRunner.RunIsolatedRawWithRootExitAsync(StartExe, SerializeOrdinaryStartLaunch(StartExe, lease.BoxName, executable, arguments), installPath!, deadline.Token, timeout, env,
                     exit => launcherExited.TrySetResult(exit))
-                : ProcessRunner.RunIsolatedRawWithRootExitAsync(StartExe, SerializeBoxedApplicationLaunch(StartExe, lease.BoxName, executable, arguments, applicationEnvironment),
+                : ProcessRunner.RunIsolatedRawWithRootExitAsync(StartExe, SerializeBoxedApplicationLaunch(StartExe, lease.BoxName, executable, arguments, innerEnvironment!),
                     installPath!, deadline.Token, timeout, env, exit => launcherExited.TrySetResult(exit));
             int quiet = 0; var nextBudget = TimeSpan.Zero; TimeSpan? closeDeadline = null;
             while (!run.IsCompleted || quiet < 3)
@@ -469,8 +471,8 @@ public sealed partial class SandboxieProvider
                         if (image == null) continue;
                         var logicalImage = InputRules.IsWithin(image, state.Spec.FileRootPath)
                             ? LogicalFile(Path.GetRelativePath(state.Spec.FileRootPath, image)) : image;
-                        observedBoxedStart |= string.Equals(logicalImage, StartExe, StringComparison.OrdinalIgnoreCase);
-                        observedTarget |= string.Equals(logicalImage, executable, StringComparison.OrdinalIgnoreCase);
+                        observedBoxedStart |= SameApplicationImage(logicalImage, StartExe);
+                        observedTarget |= SameApplicationImage(logicalImage, executable);
                     }
                 bool installerOverlap = purpose == SandboxCaptureRunPurpose.Installer && launcherExited.Task.IsCompletedSuccessfully && launcherExited.Task.Result == 0 && members.Count != 0;
                 var closeAt = timeout > TimeSpan.FromSeconds(6) ? timeout - TimeSpan.FromSeconds(3) : timeout / 2;
@@ -531,6 +533,44 @@ public sealed partial class SandboxieProvider
         finally { operations.Release(); }
     }
 
+    internal static bool SameApplicationImage(string? observed, string expected)
+    {
+        static string? Canonical(string? path)
+        {
+            if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)
+                || path.Any(c => char.IsControl(c) || c is '"' or '<' or '>' or '|' or '?' or '*')) return null;
+            try
+            {
+                var full = Path.GetFullPath(path);
+                return full.StartsWith(@"\\", StringComparison.Ordinal) || full.AsSpan(2).Contains(':') || Path.GetFileName(full).Length == 0 ? null : full;
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        }
+        var actual = Canonical(observed); var requested = Canonical(expected);
+        return actual != null && requested != null && actual.Equals(requested, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static ImmutableDictionary<string, string> MergeOwnedApplicationEnvironment(IReadOnlyDictionary<string, string> application,
+        IReadOnlyDictionary<string, string> temporary, string ownedRoot)
+    {
+        ValidateApplicationEnvironment(application);
+        InputRules.SafePath(ownedRoot);
+        if (!Path.IsPathFullyQualified(ownedRoot)) throw new UserInputException("The issued owned box root must be an absolute local path.");
+        if (application.Keys.Any(name => name.Equals("TEMP", StringComparison.OrdinalIgnoreCase) || name.Equals("TMP", StringComparison.OrdinalIgnoreCase)))
+            throw new UserInputException("Application variables cannot replace the owned TEMP/TMP environment.");
+        if (temporary.Count != 2 || !temporary.ContainsKey("TEMP") || !temporary.ContainsKey("TMP"))
+            throw new UserInputException("Both exact owned temporary variables are required.");
+        var combined = application.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase).ToBuilder();
+        foreach (var name in new[] { "TEMP", "TMP" })
+        {
+            var path = temporary[name]; InputRules.SafePath(path);
+            if (!Path.IsPathFullyQualified(path) || !InputRules.IsWithin(path, ownedRoot))
+                throw new UserInputException("Inner temporary paths must stay within the issued owned box root.");
+            combined.Add(name, path);
+        }
+        var result = combined.ToImmutable(); ValidateApplicationEnvironment(result); return result;
+    }
+
     private FileStream? PinExistingBoxedLauncher(CaptureState state)
     {
         var root = Path.GetPathRoot(StartExe)!;
@@ -581,9 +621,44 @@ public sealed partial class SandboxieProvider
     private static string SerializeOrdinaryStartLaunch(string pinnedStart, string boxName, string executable, IReadOnlyList<string> arguments)
     {
         var child = new StringBuilder(QuoteWindowsArgument(executable));
-        foreach (var argument in arguments) child.Append(' ').Append(QuoteWindowsArgument(argument));
+        if (executable.Equals(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), StringComparison.OrdinalIgnoreCase))
+            child.Append(' ').Append(SerializeMsiInstallArguments(arguments));
+        else
+            foreach (var argument in arguments) child.Append(' ').Append(QuoteWindowsArgument(argument));
         ValidateStartReconstruction(pinnedStart, Path.GetDirectoryName(pinnedStart)!, boxName, child.ToString());
         return "/box:" + boxName + " /wait " + child;
+    }
+    private static string SerializeMsiInstallArguments(IReadOnlyList<string> arguments)
+    {
+        if (arguments.Count < 2 || arguments.Any(argument => argument == null || argument.Any(char.IsControl))
+            || !arguments[0].Equals("/i", StringComparison.OrdinalIgnoreCase))
+            throw new UserInputException("Use a typed MSI installation argument vector.");
+        string source = arguments[1];
+        if (!Path.IsPathFullyQualified(source) || source.StartsWith(@"\\", StringComparison.Ordinal)
+            || source.Contains('"') || !source.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)
+            || !char.IsAsciiLetter(source[0]) || source[1] != ':' || source.AsSpan(2).Contains(':')
+            || !Path.GetFullPath(source).Equals(source, StringComparison.OrdinalIgnoreCase))
+            throw new UserInputException("MSI installation requires a canonical absolute local package path.");
+        var result = new StringBuilder(arguments[0]).Append(' ').Append(QuoteWindowsArgument(source));
+        foreach (string argument in arguments.Skip(2))
+        {
+            result.Append(' ');
+            if (argument.Length > 1 && argument[0] is '/' or '-'
+                && argument.AsSpan(1).IndexOfAnyExcept("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*+!".AsSpan()) < 0)
+            { result.Append(argument); continue; }
+            int equals = argument.IndexOf('=');
+            if (equals > 0 && (char.IsAsciiLetter(argument[0]) || argument[0] == '_')
+                && argument.AsSpan(1, equals - 1).IndexOfAnyExcept("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.".AsSpan()) < 0)
+            {
+                // MSI grammar quotes the VALUE portion, doubles literal quotes, and keeps
+                // backslashes literal. CRT escaping applies only to the other operands.
+                // https://learn.microsoft.com/windows/win32/msi/command-line-options
+                result.Append(argument.AsSpan(0, equals + 1)).Append('"')
+                    .Append(argument[(equals + 1)..].Replace("\"", "\"\"", StringComparison.Ordinal)).Append('"');
+            }
+            else result.Append(QuoteWindowsArgument(argument));
+        }
+        return result.ToString();
     }
     private static void ValidateStartReconstruction(string pinnedStart, string workingDirectory, string boxName, string serializedChildTail)
     {
@@ -632,16 +707,60 @@ public sealed partial class SandboxieProvider
     }
     private static void EnforceRunningBudget(CaptureState state, CancellationToken token)
     {
-        long bytes = 0; int count = 0;
-        foreach (var path in EnumerateFiles(state.Spec.FileRootPath, state.Limits, token, exclusiveDirectories: false))
+        EnforceActiveInventoryBudget(state.Spec.FileRootPath, state.Limits, token);
+    }
+    internal static void EnforceActiveInventoryBudget(string root, PortabilizationLimits limits, CancellationToken token,
+        Action<string, int>? beforeDirectoryPin = null, Action<string, int>? afterDirectoryPin = null)
+    {
+        token.ThrowIfCancellationRequested(); InputRules.SafePath(root);
+        if (limits.MaxFiles < 1 || limits.MaxDepth < 0 || limits.MaxCaptureBytes < 0)
+            throw new IOException("Invalid active inventory limits.");
+        beforeDirectoryPin?.Invoke(root, 0); token.ThrowIfCancellationRequested();
+        // The owner anchor always denies DELETE. Only proper descendants use share-delete,
+        // and their metadata comes exclusively from the same verified handle.
+        using var ownerRootPin = PortabilizationSandboxNative.PinDirectory(root, false, ".");
+        long maximumEntries = limits.MaxFiles * 2L, maximumRaw = maximumEntries * 3 + 2, maximumQueries = maximumEntries * 4 + 3;
+        long entries = 0, rawEntries = 0, queries = 0, bytes = 0;
+        int files = 0;
+        var pending = new Stack<(string Path, int Depth)>(); pending.Push((root, 0));
+        while (pending.TryPop(out var current))
         {
-            try
+            token.ThrowIfCancellationRequested();
+            SafeFileHandle? child = null;
+            if (current.Depth > 0)
             {
-                if (++count > state.Limits.MaxFiles || (bytes += new FileInfo(path).Length) > state.Limits.MaxCaptureBytes)
-                    throw new IOException("The owned sandbox exceeded its file capture budget.");
+                beforeDirectoryPin?.Invoke(current.Path, current.Depth); token.ThrowIfCancellationRequested();
+                try { child = PortabilizationSandboxNative.PinActiveDirectory(current.Path, root, Path.GetRelativePath(root, current.Path)); }
+                catch (System.ComponentModel.Win32Exception error) when (!ownerRootPin.IsClosed && !ownerRootPin.IsInvalid
+                    && IsActiveInventoryDisappearance(root, current.Path, current.Depth, false, error.NativeErrorCode))
+                { continue; } // Discovery remains charged, with only the precise child-open2/3 exception.
             }
-            catch (FileNotFoundException) { /* A running application can remove its own transient file between enumeration and size read. */ }
-            catch (DirectoryNotFoundException) { }
+            using var childPin = child;
+            var handle = childPin ?? ownerRootPin;
+            afterDirectoryPin?.Invoke(current.Path, current.Depth); token.ThrowIfCancellationRequested();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in PortabilizationSandboxNative.ReadDirectoryInventory(handle, current.Path, root, token,
+                () => { token.ThrowIfCancellationRequested(); if (++queries > maximumQueries) throw new IOException("Active inventory query budget exceeded."); }))
+            {
+                token.ThrowIfCancellationRequested();
+                if (++rawEntries > maximumRaw || !seen.Add(entry.Name)) throw new IOException("Active inventory metadata repeated or exceeded its work budget.");
+                // Literal dots are bounded by the per-directory identity set and raw work cap,
+                // but are not actual discovered children charged to MaxFiles*2.
+                if (entry.Name is "." or "..") continue;
+                if (++entries > maximumEntries) throw new IOException("Sandbox inventory entry budget exceeded.");
+                if ((entry.Attributes & FileAttributes.Directory) != 0)
+                {
+                    if (current.Depth >= limits.MaxDepth) throw new IOException("Sandbox inventory depth budget exceeded.");
+                    token.ThrowIfCancellationRequested();
+                    pending.Push((Path.Combine(current.Path, entry.Name), current.Depth + 1));
+                }
+                else
+                {
+                    if (files >= limits.MaxFiles || bytes > limits.MaxCaptureBytes || entry.Length > limits.MaxCaptureBytes - bytes)
+                        throw new IOException("The owned sandbox exceeded its file capture budget.");
+                    files++; bytes += entry.Length;
+                }
+            }
         }
     }
     internal static bool IsActiveInventoryDisappearance(string root, string path, int depth, bool exclusiveDirectories, int nativeError)
@@ -808,7 +927,7 @@ public sealed partial class SandboxieProvider
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var buffer = new byte[81920]; int count;
                 while ((count = stream.Read(buffer)) != 0) { deadline.Token.ThrowIfCancellationRequested(); hash.AppendData(buffer, 0, count); }
-                files.Add(new(path, relative, LogicalFile(relative), Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), stream.Length));
+                files.Add(new(path, relative, LogicalCapturedFile(relative, state.Spec.FileRootPath), Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), stream.Length));
             }
             if (engineCount > 64) issues.Add(new("Engine storage metadata", "", "MetadataEntriesTruncated; original engine artifact count="
                 + engineCount.ToString(System.Globalization.CultureInfo.InvariantCulture) + "; retained metadata entries=64. All engine files remain counted against resource budgets."));
@@ -890,6 +1009,23 @@ public sealed partial class SandboxieProvider
                 _ => null
             };
             if (folder != null) return Path.Combine(folder, Path.Combine(parts.Skip(2).ToArray()));
+        }
+        return null;
+    }
+    private static string? LogicalCapturedFile(string relative, string? issuedFileRoot)
+    {
+        var existing = LogicalFile(relative);
+        if (existing != null) return existing;
+        var parts = relative.Replace('/', '\\').Split('\\');
+        if (issuedFileRoot != null && parts.Length >= 2 && parts[0].Equals("Temp", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Path.IsPathRooted(relative) || parts.Any(part => part is "" or "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)) return null;
+            InputRules.SafePath(issuedFileRoot);
+            if (!Path.IsPathFullyQualified(issuedFileRoot)) throw new UserInputException("Owned temporary mapping requires the issued absolute local file root.");
+            var temporary = Path.GetFullPath(Path.Combine(issuedFileRoot, "Temp"));
+            var mapped = Path.GetFullPath(Path.Combine(temporary, Path.Combine(parts.Skip(1).ToArray())));
+            InputRules.SafePath(mapped);
+            return InputRules.IsWithin(mapped, temporary) ? mapped : null;
         }
         return null;
     }

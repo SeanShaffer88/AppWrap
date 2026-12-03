@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -230,20 +231,172 @@ internal sealed class PortabilizationSandboxNative : IDisposable
                 + "; originalUnits=" + (relative?.Length ?? 0) + "; retainedUnits=" + retained + "; Win32=" + NativeErrorCode;
         }
     }
+    internal static string InventoryKernelDirectoryPath(string path)
+    {
+        // Only the native open receives an extended path. Ownership and handle identity keep DOS paths.
+        if (string.IsNullOrEmpty(path) || path.Length < 3 || path.Length > 32762
+            || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' || path.Any(char.IsControl))
+            throw new IOException("Owned inventory requires a bounded absolute local-drive directory path.");
+        if (path.Length > 3 && path.EndsWith("\\\\", StringComparison.Ordinal))
+            throw new IOException("Owned inventory directory path contains an empty component.");
+        string normal = path.Length > 3 && path.EndsWith('\\') ? path[..^1] : path;
+        if (normal.Length != 3)
+            foreach (string part in normal[3..].Split('\\'))
+            {
+                if (part is "." or "..") throw new IOException("Owned inventory directory traversal is refused.");
+                ValidateInventoryLeaf(part);
+            }
+        for (int index = 0; index < normal.Length; index++)
+            if (char.IsSurrogate(normal[index]))
+            {
+                if (!char.IsHighSurrogate(normal[index]) || index + 1 == normal.Length || !char.IsLowSurrogate(normal[++index]))
+                    throw new IOException("Owned inventory directory path contains invalid UTF-16.");
+            }
+        if (!Path.GetFullPath(normal).Equals(normal, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Owned inventory directory path is not canonical.");
+        return @"\\?\" + normal;
+    }
+    private static string NormalInventoryHandlePath(string actual) => actual.Length >= 7
+        && actual.StartsWith(@"\\?\", StringComparison.Ordinal) && char.IsAsciiLetter(actual[4]) && actual[5] == ':' && actual[6] == '\\'
+        ? actual[4..] : actual;
     internal static SafeFileHandle PinDirectory(string path, bool exclusive, string? privateRelativePath = null)
     {
         // Attribute-only opens are exempt from sharing checks; LIST_DIRECTORY makes no-delete sharing effective.
         // https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
-        var handle = CreateFileW(path, 0x81, exclusive ? 1U : 3U, 0, 3, 0x02000000 | 0x00200000, 0);
+        var handle = CreateFileW(InventoryKernelDirectoryPath(path), 0x81, exclusive ? 1U : 3U, 0, 3, 0x02000000 | 0x00200000, 0);
         if (handle.IsInvalid) { int error = Marshal.GetLastPInvokeError(); handle.Dispose(); throw new InventoryDirectoryOpenException(error, privateRelativePath); }
         if (!GetFileInformationByHandleEx(handle, 9, out var tag, (uint)Marshal.SizeOf<FileAttributeTag>()) || (tag.Attributes & 0x400) != 0 || (tag.Attributes & 0x10) == 0)
         { handle.Dispose(); throw new IOException("Linked or non-directory owned inventory entries are refused."); }
         var final = new StringBuilder(32768);
         var count = GetFinalPathNameByHandleW(handle, final, (uint)final.Capacity, 0);
-        var actual = final.ToString(); if (actual.StartsWith(@"\\?\", StringComparison.Ordinal)) actual = actual[4..];
-        if (count == 0 || count >= final.Capacity || !actual.TrimEnd('\\').Equals(Path.GetFullPath(path).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        var actual = NormalInventoryHandlePath(final.ToString());
+        if (count == 0 || count >= final.Capacity || count != final.Length || !actual.TrimEnd('\\').Equals(Path.GetFullPath(path).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
         { handle.Dispose(); throw new IOException("The owned directory resolved through a link or alias."); }
         return handle;
+    }
+    // Active budget sampling uses metadata from this very handle, never a pathname reopen.
+    // FILE_FULL_DIR_INFO: https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_full_dir_info
+    internal sealed record InventoryEntry(string Name, FileAttributes Attributes, long Length);
+    internal delegate bool DirectoryInventoryQuery(SafeFileHandle handle, int informationClass, nint buffer, uint bytes, out int error);
+    private const int InventoryBufferBytes = 65536;
+    internal static SafeFileHandle PinActiveDirectory(string path, string root, string relative)
+    {
+        if (!InputRules.IsWithin(path, root) || Path.GetFullPath(path).TrimEnd('\\').Equals(Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Active inventory requires a proper owned descendant.");
+        var handle = CreateFileW(InventoryKernelDirectoryPath(path), 0x81, 7, 0, 3, 0x02000000 | 0x00200000, 0);
+        if (handle.IsInvalid) { int error = Marshal.GetLastPInvokeError(); handle.Dispose(); throw new InventoryDirectoryOpenException(error, relative); }
+        try { VerifyInventoryDirectory(handle, path, root); return handle; }
+        catch { handle.Dispose(); throw; }
+    }
+    private static void VerifyInventoryDirectory(SafeFileHandle handle, string expectedPath, string root)
+    {
+        bool IsOwned(string path) => InputRules.IsWithin(path, root)
+            || Path.GetFullPath(path).TrimEnd('\\').Equals(Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        if (handle.IsInvalid || handle.IsClosed || !IsOwned(expectedPath))
+            throw new IOException("Active inventory directory identity is unavailable.");
+        if (!GetFileInformationByHandleEx(handle, 9, out var tag, (uint)Marshal.SizeOf<FileAttributeTag>()))
+        { int error = Marshal.GetLastPInvokeError(); throw new InventoryDirectoryOpenException(error, Path.GetRelativePath(root, expectedPath)); }
+        if ((tag.Attributes & 0x400) != 0 || (tag.Attributes & 0x10) == 0)
+            throw new IOException("Linked or non-directory active inventory entries are refused.");
+        var final = new StringBuilder(32768);
+        uint count = GetFinalPathNameByHandleW(handle, final, (uint)final.Capacity, 0);
+        if (count == 0) { int error = Marshal.GetLastPInvokeError(); throw new InventoryDirectoryOpenException(error, Path.GetRelativePath(root, expectedPath)); }
+        string actual = final.ToString();
+        if (count >= final.Capacity || count != actual.Length) throw new IOException("Invalid held directory path length.");
+        actual = NormalInventoryHandlePath(actual);
+        if (!actual.TrimEnd('\\').Equals(Path.GetFullPath(expectedPath).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) || !IsOwned(actual))
+            throw new IOException("The held active inventory directory changed its owned identity.");
+    }
+    internal static IReadOnlyList<InventoryEntry> DecodeDirectoryInventory(ReadOnlySpan<byte> buffer, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (buffer.Length < 68 || buffer.Length > InventoryBufferBytes) throw new IOException("Invalid active inventory metadata buffer size.");
+        var entries = new List<InventoryEntry>();
+        int offset = 0;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (offset > buffer.Length - 68) throw new IOException("Truncated active inventory metadata header.");
+            var record = buffer[offset..];
+            uint next = BinaryPrimitives.ReadUInt32LittleEndian(record);
+            uint nameBytes = BinaryPrimitives.ReadUInt32LittleEndian(record[60..]);
+            if (nameBytes == 0 || (nameBytes & 1) != 0 || nameBytes > record.Length - 68)
+                throw new IOException("Invalid active inventory filename byte length.");
+            int extent = record.Length;
+            if (next != 0)
+            {
+                if ((next & 7) != 0 || next > record.Length - 68 || next < 68L + nameBytes)
+                    throw new IOException("Invalid active inventory metadata record chain.");
+                extent = checked((int)next);
+            }
+            if (nameBytes > extent - 68) throw new IOException("Active inventory filename exceeds its record.");
+            string name;
+            try { name = new UnicodeEncoding(false, false, true).GetString(record.Slice(68, checked((int)nameBytes))); }
+            catch (DecoderFallbackException error) { throw new IOException("Invalid active inventory filename UTF-16.", error); }
+            ValidateInventoryLeaf(name);
+            var attributes = (FileAttributes)BinaryPrimitives.ReadUInt32LittleEndian(record[56..]);
+            long length = BinaryPrimitives.ReadInt64LittleEndian(record[40..]);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 || ((attributes & FileAttributes.Directory) == 0 && length < 0))
+                throw new IOException("Linked or invalid-length active inventory metadata is refused.");
+            entries.Add(new(name, attributes, length));
+            if (next == 0) return entries;
+            offset = checked(offset + (int)next);
+        }
+    }
+    private static void ValidateInventoryLeaf(string name)
+    {
+        // Pure record validation: SafePath walks the filesystem and is not metadata authority here.
+        if (name is "." or "..") return;
+        if (name.Length == 0 || name.Length > 255 || name.EndsWith('.') || name.EndsWith(' ')
+            || name.Any(character => character < 32 || "\\/:*?\"<>|".Contains(character)))
+            throw new IOException("An active inventory filename is not a canonical Windows leaf.");
+        string device = name.Split('.')[0];
+        if (device.Equals("CON", StringComparison.OrdinalIgnoreCase) || device.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+            || device.Equals("AUX", StringComparison.OrdinalIgnoreCase) || device.Equals("NUL", StringComparison.OrdinalIgnoreCase)
+            || device.Equals("CONIN$", StringComparison.OrdinalIgnoreCase) || device.Equals("CONOUT$", StringComparison.OrdinalIgnoreCase)
+            || (device.Length == 4 && (device.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || device.StartsWith("LPT", StringComparison.OrdinalIgnoreCase))
+                && (device[3] is >= '0' and <= '9' or '¹' or '²' or '³')))
+            throw new IOException("A device alias cannot be an active inventory filename.");
+    }
+    internal static IEnumerable<InventoryEntry> ReadDirectoryInventory(SafeFileHandle handle, string expectedPath, string root,
+        CancellationToken token, Action chargeQuery, Action? beforeQuery = null, DirectoryInventoryQuery? query = null)
+    {
+        token.ThrowIfCancellationRequested();
+        var buffer = new byte[InventoryBufferBytes];
+        nint allocation = Marshal.AllocHGlobal(InventoryBufferBytes);
+        try
+        {
+            if ((allocation & 7) != 0) throw new IOException("Unaligned active inventory buffer.");
+            bool first = true;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested(); chargeQuery();
+                beforeQuery?.Invoke(); token.ThrowIfCancellationRequested();
+                VerifyInventoryDirectory(handle, expectedPath, root);
+                Array.Clear(buffer); Marshal.Copy(buffer, 0, allocation, buffer.Length);
+                int error;
+                bool success;
+                if (query != null) success = query(handle, first ? 15 : 14, allocation, (uint)buffer.Length, out error);
+                else { success = GetDirectoryInformationByHandleEx(handle, first ? 15 : 14, allocation, (uint)buffer.Length); error = success ? 0 : Marshal.GetLastPInvokeError(); }
+                // Failed buffers are never decoded; only ERROR_NO_MORE_FILES is completion.
+                if (!success)
+                {
+                    if (error != 18) throw new InventoryDirectoryOpenException(error, Path.GetRelativePath(root, expectedPath));
+                    VerifyInventoryDirectory(handle, expectedPath, root); yield break;
+                }
+                VerifyInventoryDirectory(handle, expectedPath, root);
+                Marshal.Copy(allocation, buffer, 0, buffer.Length);
+                var entries = DecodeDirectoryInventory(buffer, token);
+                first = false;
+                foreach (var entry in entries)
+                {
+                    token.ThrowIfCancellationRequested();
+                    VerifyInventoryDirectory(handle, expectedPath, root);
+                    yield return entry;
+                }
+            }
+        }
+        finally { Marshal.FreeHGlobal(allocation); }
     }
     internal static void VerifySingleLinkFile(FileStream file)
     {
@@ -357,6 +510,8 @@ internal sealed class PortabilizationSandboxNative : IDisposable
     [StructLayout(LayoutKind.Sequential)] private struct ByHandleInformation { public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written; public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, out FileAttributeTag info, uint bytes);
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetDirectoryInformationByHandleEx(SafeFileHandle file, int informationClass, nint buffer, uint bytes);
     [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleInformation info);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint characters, uint flags);
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]

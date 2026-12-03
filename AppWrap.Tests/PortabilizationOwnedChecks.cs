@@ -82,6 +82,7 @@ internal static partial class PortabilizationOwnedChecks
                 id + "/normal-launcher.bin", closure.Normal.Sha256, binary.Sha256,
                 closure.RuleId, closure.JournalPath, closure.CurrentPath, closure.Normal.SourceSha256, binary.SourceSha256));
         }
+        await CompileParentDirectoryTools(cfg, backendBase, token).ConfigureAwait(false);
         var files = Inventory(cfg.PreparedRoot);
         var prepared = new PreparedOwned(1, cfg, cases.ToImmutable(), files);
         WriteNew(Path.Combine(cfg.PreparedRoot, "prepared.json"), JsonSerializer.Serialize(prepared, OwnedJson));
@@ -126,17 +127,41 @@ internal static partial class PortabilizationOwnedChecks
         PortabilizationRuntimeRecipe.Install(session, new IsolatedProfileSynthesis(profile, [], []), rules, identifier);
         var values = PortabilizationValueRecipe.Generate(rules, identifier);
         var source = session.Documents.Single(document => document.RelativePath.Equals(RuntimeSourcePolicy.LauncherPath, StringComparison.OrdinalIgnoreCase));
+        var originalGeneratedSource = source.Text;
+        var originalGeneratedSha256 = Hash(Encoding.UTF8.GetBytes(originalGeneratedSource));
+        var scanFragments = parents ? Array.Empty<OwnedScanFragment>() : BuildOwnedScanFragments(originalGeneratedSource, originalGeneratedSha256, cfg.Owner).ToArray();
+        if (!parents)
+        {
+            source.Text = InstrumentPrivateRefusalTrace(originalGeneratedSource, originalGeneratedSha256, values.Storage.Single().RuleId, cfg.Owner);
+            session.ApproveRuntimeSource(RuntimeSourcePolicy.LauncherPath, "launcher");
+        }
         var normalSource = source.Text; var normalHash = Hash(Encoding.UTF8.GetBytes(normalSource));
-        WriteNew(customPath, normalSource); await GeneratedWindowsIni.WriteAsync(launcherPath, launch.Serialize(), token).ConfigureAwait(false);
+        await GeneratedWindowsIni.WriteAsync(launcherPath, launch.Serialize(), token).ConfigureAwait(false);
         WriteNew(Path.Combine(package, Path.GetDirectoryName(cfg.MainExecutable)!, "owned-value-mode.ini"),
             "[OwnedValue]\nRun=" + cfg.FixtureRunId + "\nKind=" + (parents ? "None" : kind) + "\nValue=" + (kind == "REG_DWORD" ? "23" : "portable-one") + "\nParents=" + (parents ? "true" : "false") + "\n");
         async Task<CompiledArtifact> Compile(string name)
         {
             var stage = Path.Combine(root, name); Directory.CreateDirectory(stage);
-            var result = await PalCompiler.CompileAsync(InputFor(cfg, session, profile, package), profile, package, stage, backendBase, token).ConfigureAwait(false);
+            var captured = MaterializeOwnedCompileInput(() => InputFor(cfg, session, profile, package));
+            var originalAbi = OwnedSystemAbiChecks.RequireSource(originalGeneratedSource, parents, false);
+            var rawAbi = OwnedSystemAbiChecks.RequireSource(captured.RawSource, parents, !parents);
+            var effectiveAbi = OwnedSystemAbiChecks.RequireSource(captured.EffectiveSource, parents, !parents);
+            var sourceCopy = Path.Combine(root, name + ".nsh"); WriteNew(sourceCopy, captured.RawSource);
+            var effectiveCopy = Path.Combine(root, name + ".effective.nsh"); WriteNew(effectiveCopy, captured.EffectiveSource);
+            WriteNew(Path.Combine(root, name + ".source-capture.private.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, rawSource = name + ".nsh", rawSha256 = Hash(Encoding.UTF8.GetBytes(captured.RawSource)),
+                effectiveSource = name + ".effective.nsh", effectiveSha256 = Hash(Encoding.UTF8.GetBytes(captured.EffectiveSource)),
+                capturedApprovals = captured.Input.RuntimeApprovals, originalGeneratedSource, originalGeneratedSha256,
+                originalAbi, rawAbi, effectiveAbi,
+                scanDiagnosticsSchema = parents ? 0 : 2, scanDiagnosticCategories = parents ? Array.Empty<string>() : new[] { "Allocation", "FindFirst", "ChildShape", "ForeignJournal", "FindNext", "AbsenceValidation", "LexicalPath" },
+                scanDiagnosticFragments = scanFragments.Select(fragment => new { fragment.Stage, fragment.RuleId, fragment.OriginalSha256, fragment.DiagnosticHandlers, fragment.RewrittenEdges, fragment.SuccessFallsThrough }),
+                refusalTraceSourceSha256 = normalHash, refusalTraceSites = parents ? Array.Empty<string>() : new[] { "readonly-stale", "pre", "post" },
+                traceOwner = cfg.Owner, traceRule = parents ? null : values.Storage.Single().RuleId
+            }, OwnedJson));
+            var result = await PalCompiler.CompileAsync(captured.Input, profile, package, stage, backendBase, token).ConfigureAwait(false);
             var copy = Path.Combine(root, name + ".bin"); CopyNew(result, copy);
-            var sourceCopy = Path.Combine(root, name + ".nsh"); WriteNew(sourceCopy, source.Text);
-            return new(copy, Hash(ReadBounded(copy, 16 * 1024 * 1024)), sourceCopy, Hash(Encoding.UTF8.GetBytes(source.Text)));
+            return new(copy, Hash(ReadBounded(copy, 16 * 1024 * 1024)), sourceCopy, Hash(Encoding.UTF8.GetBytes(captured.RawSource)));
         }
         var normal = await Compile("normal").ConfigureAwait(false);
         var phases = new Dictionary<string, CompiledArtifact>(StringComparer.Ordinal);
@@ -148,11 +173,22 @@ internal static partial class PortabilizationOwnedChecks
             {
                 source.Text = InstrumentPrivateSource(normalSource, normalHash, ruleId, phase, cfg.Owner);
                 session.ApproveRuntimeSource(RuntimeSourcePolicy.LauncherPath, "launcher");
-                File.WriteAllText(customPath, source.Text, new UTF8Encoding(false));
                 phases.Add(phase, await Compile("phase-" + phase).ConfigureAwait(false));
             }
         }
         return new(package, identifier + ".exe", normal, phases, ruleId, journal, current);
+    }
+    internal sealed record OwnedCompileInput(AppWrapInput Input, string RawSource, string EffectiveSource);
+    internal static OwnedCompileInput MaterializeOwnedCompileInput(Func<AppWrapInput> capture)
+    {
+        var input = capture();
+        var documents = input.AuthoredDocuments ?? throw new UserInputException("Owned compilation requires captured authored documents.");
+        var document = documents.Single(item => item.RelativePath.Equals(RuntimeSourcePolicy.LauncherPath, StringComparison.OrdinalIgnoreCase));
+        var effective = RuntimeSourcePolicy.Resolve(document, input.RuntimeApprovals ?? [], documents);
+        var path = Path.Combine(input.SourceFolder, PafLayout.LauncherCustomPath); InputRules.SafePath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, effective, new UTF8Encoding(false));
+        return new(input, document.Text, effective);
     }
     private static AppWrapInput InputFor(OwnedConfiguration cfg, ProjectSession session, PortableProfile profile, string package)
     {

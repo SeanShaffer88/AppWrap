@@ -10,13 +10,15 @@ namespace AppWrap.Build.Audit;
 public sealed partial class PortabilizationService
 {
     private sealed record NativeSelection(NativePortabilityCandidate Candidate, string DataSource);
+    internal enum NativeRefusalGuard { ExpectedConfigMissing, OutsideFileChanges, OutsideRegistryChanges, CounterContinuity, RelocationContinuity }
     private static string ExpandNative(string value, string data) => value.Replace("%PAL:DataDir%", data, StringComparison.Ordinal);
 
     private static async Task<NativeSelection?> TryNativeCandidate(ISandboxCaptureProvider capture, NativePortabilityCandidate? candidate,
         string recovered, string selected, ImmutableArray<string> exerciseArguments, string work, string evidence,
         PortabilizationLimits limits, ImmutableArray<PortabilizationCoverage>.Builder coverage,
         ImmutableArray<PortabilizationDecision>.Builder decisions, ImmutableArray<NativePortabilityEvidence>.Builder nativeEvidence,
-        List<CleanupOutcome> cleanup, PrivateRunContext runReceipts, CancellationToken token, ImmutableArray<PortabilizationValueRule> valueRules)
+        List<CleanupOutcome> cleanup, PrivateRunContext runReceipts, CancellationToken token, ImmutableArray<PortabilizationValueRule> valueRules,
+        IReadOnlyList<PortabilizationToolIdentity> plannedTools)
     {
         if (candidate == null) return null;
         var pe = FileVersionInfo.GetVersionInfo(Path.Combine(recovered, selected));
@@ -42,16 +44,21 @@ public sealed partial class PortabilizationService
         {
             lease = await capture.OpenCaptureAsync(SandboxieBoxSpec.LeakTest(boxRoot), limits, token).ConfigureAwait(false);
             var temporary = OwnedTemporaryEnvironment(OwnedFileRoot(lease));
-            var baseline = await Checkpoint(capture, lease, PortabilizationStage.Preparing, evidence, "native-before", token).ConfigureAwait(false);
-            RequireCapture(baseline);
+            var baseline = await InitializeNativeBaseline(capture, lease, temporary, evidence, runReceipts, plannedTools, token).ConfigureAwait(false);
             var package = Path.Combine(work, "native-probe"); var payload = Path.Combine(package, "App");
             CopyTree(recovered, payload, limits, token);
             var data = Path.Combine(package, "Data"); Directory.CreateDirectory(data);
+            string? lastNativeRun = null;
+            void Refuse(NativeRefusalGuard guard, string name, SandboxCaptureCheckpoint previous, SandboxCaptureCheckpoint current, string dataPath)
+            {
+                WriteNativeRefusal(evidence, candidate, guard, lease, baseline, previous, current, name, dataPath, temporary["TEMP"], lastNativeRun);
+            }
             async Task<SandboxCaptureCheckpoint> Run(string app, string dataPath, string name, SandboxCaptureCheckpoint previous)
             {
                 var environment = candidate.Environment.ToDictionary(entry => entry.Name, entry => ExpandNative(entry.Value, dataPath), StringComparer.OrdinalIgnoreCase);
                 var arguments = exerciseArguments.Concat(candidate.Arguments.Select(argument => ExpandNative(argument, dataPath))).ToArray();
                 var nativeReceipt = runReceipts.Next(PortabilizationStage.Exercising, PrivateRunAction.NativeExercise);
+                lastNativeRun = nativeReceipt.Id;
                 var result = await nativeReceipt.RunAsync(runToken => native.RunApplicationWithEnvironmentAsync(lease!, app, arguments, environment, temporary,
                     TimeSpan.FromSeconds(limits.ExerciseTimeoutSeconds), runToken), token).ConfigureAwait(false);
                 nativeReceipt.Require(result, "documented native configuration A/B exercise");
@@ -59,16 +66,29 @@ public sealed partial class PortabilizationService
                 RequireCapture(checkpoint);
                 foreach (var expected in candidate.ExpectedConfigPaths)
                     if (!checkpoint.Files.Any(file => file.DeletionState == "Present" && file.LogicalPath?.Equals(Path.Combine(dataPath, expected), StringComparison.OrdinalIgnoreCase) == true))
+                    {
+                        Refuse(NativeRefusalGuard.ExpectedConfigMissing, name, previous, checkpoint, dataPath);
                         throw new IncompleteCapture("The native option did not produce its exact documented portable configuration path.");
-                if (HasNativeFileChanges(previous, checkpoint, dataPath, temporary["TEMP"])
-                    || HasNewRegistryState(previous, checkpoint, valueRules))
+                    }
+                if (HasNativeFileChanges(previous, checkpoint, dataPath, temporary["TEMP"]))
+                {
+                    Refuse(NativeRefusalGuard.OutsideFileChanges, name, previous, checkpoint, dataPath);
                     throw new IncompleteCapture("The native option left new data outside its declared portable configuration; it was not selected.");
+                }
+                if (HasNewRegistryState(previous, checkpoint, valueRules))
+                {
+                    Refuse(NativeRefusalGuard.OutsideRegistryChanges, name, previous, checkpoint, dataPath);
+                    throw new IncompleteCapture("The native option left new data outside its declared portable configuration; it was not selected.");
+                }
                 return checkpoint;
             }
             var first = await Run(Path.Combine(payload, selected), data, "native-first", baseline).ConfigureAwait(false);
             var second = await Run(Path.Combine(payload, selected), data, "native-second", first).ConfigureAwait(false);
             if (!CounterAdvanced(ObservedPreferenceCounters(first, package), ObservedPreferenceCounters(second, package)))
+            {
+                Refuse(NativeRefusalGuard.CounterContinuity, "native-second", first, second, data);
                 throw new IncompleteCapture("The native option did not prove actual recognized preference continuity across two launches.");
+            }
             var captured = Path.Combine(evidence, "native-data.private");
             ExportPayload(lease, second, data, captured, limits, token);
             var relocated = Path.Combine(work, "native-relocated");
@@ -76,7 +96,10 @@ public sealed partial class PortabilizationService
             CopyTree(captured, Path.Combine(relocated, "Data"), limits, token);
             var third = await Run(Path.Combine(relocated, "App", selected), Path.Combine(relocated, "Data"), "native-relocated", second).ConfigureAwait(false);
             if (!CounterAdvanced(ObservedPreferenceCounters(second, package), ObservedPreferenceCounters(third, relocated)))
+            {
+                Refuse(NativeRefusalGuard.RelocationContinuity, "native-relocated", second, third, Path.Combine(relocated, "Data"));
                 throw new IncompleteCapture("Native preferences did not continue at the relocated configuration path.");
+            }
             selection = new(candidate, captured);
             nativeEvidence.Add(new(candidate.Id, PortabilizationCoverageState.Verified,
                 "Exact product/version and local documentation matched; actual application preferences advanced in portable Data through two launches and relocation, with no observed data outside the declared scope."));
@@ -95,17 +118,85 @@ public sealed partial class PortabilizationService
         {
             if (lease != null)
             {
-                var closed = await CloseCapture(capture, lease).ConfigureAwait(false); cleanup.Add(closed);
-                if (closed.Status == "Removed")
-                {
-                    // Preserve optional A/B recovery bytes privately before successful overall scratch cleanup.
-                    if (primaryFailure == null && Directory.Exists(boxRoot)) CopyTree(boxRoot, Path.Combine(evidence, "native-box.private"), limits, token);
-                }
-                else if (primaryFailure != null) OperationCleanup.Attach(primaryFailure, closed);
-                else throw new IncompleteCapture("The native A/B box could not be closed safely; no further build or validation stage was started.");
+                var closed = await CloseCapture(capture, lease).ConfigureAwait(false);
+                // Preserve optional A/B recovery bytes privately before successful overall scratch cleanup.
+                CompleteNativeCaptureRecovery(closed, primaryFailure, lease, boxRoot, evidence, cleanup,
+                    () => CopyTree(boxRoot, Path.Combine(evidence, "native-box.private"), limits, token));
             }
         }
         return selection;
+    }
+
+    internal static void WriteNativeRefusal(string evidence, NativePortabilityCandidate candidate, NativeRefusalGuard guard, SandboxCaptureLease lease,
+        SandboxCaptureCheckpoint baseline, SandboxCaptureCheckpoint previous, SandboxCaptureCheckpoint current, string checkpointName,
+        string dataRoot, string temporaryRoot, string? runId)
+    {
+        if (!Enum.IsDefined(guard) || checkpointName is not ("native-first" or "native-second" or "native-relocated")
+            || candidate.Id.Length > 128 || candidate.ExpectedConfigPaths.Length > 64 || candidate.ExpectedConfigPaths.Any(path => path.Length > 2048)
+            || dataRoot.Length > 2048 || temporaryRoot.Length > 2048 || runId == null || runId.Length > 128)
+            throw new IncompleteCapture("Native refusal evidence exceeds its controlled contract.");
+        foreach (var snapshot in new[] { baseline, previous, current })
+            if (snapshot.LeaseId != lease.LeaseId || snapshot.BoxName != lease.BoxName || snapshot.Roots != lease.Roots)
+                throw new IncompleteCapture("Native refusal checkpoint identity differs from its owned lease.");
+        WritePrivate(Path.Combine(evidence, "native-refusal.private.json"), new { SchemaVersion = 1, Code = "NativeCandidateRefused",
+            Guard = guard.ToString(), CandidateId = candidate.Id, DataRoot = dataRoot, OwnedTempRoot = temporaryRoot,
+            ExpectedConfigPaths = candidate.ExpectedConfigPaths, NativeExerciseRunId = runId,
+            OwnedLease = new { lease.LeaseId, lease.BoxName, lease.Roots },
+            Baseline = new { Name = "native-before", baseline.CheckpointId, baseline.CapturedAt },
+            Previous = new { Name = checkpointName == "native-first" ? "native-before" : checkpointName == "native-second" ? "native-first" : "native-second", previous.CheckpointId, previous.CapturedAt },
+            Current = new { Name = checkpointName, current.CheckpointId, current.CapturedAt } });
+    }
+
+    internal static void CompleteNativeCaptureRecovery(CleanupOutcome closed, Exception? primaryFailure, SandboxCaptureLease lease, string boxRoot,
+        string evidence, List<CleanupOutcome> cleanup, Action copy)
+    {
+        cleanup.Add(closed);
+        if (closed.Status != "Removed")
+        {
+            if (primaryFailure != null) { OperationCleanup.Attach(primaryFailure, closed); return; }
+            throw new IncompleteCapture("The native A/B box could not be closed safely; no further build or validation stage was started.");
+        }
+        if (primaryFailure != null || !Directory.Exists(boxRoot)) return;
+        var destination = Path.Combine(evidence, "native-box.private");
+        InputRules.SafePath(boxRoot); InputRules.SafePath(destination);
+        try { copy(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            cleanup.Add(new("Retained", [boxRoot, destination],
+                ["Optional native raw recovery copy was incomplete; owned source and partial private export remain retained."]));
+            try
+            {
+                WritePrivate(Path.Combine(evidence, "native-recovery-copy.private.json"), new { SchemaVersion = 1,
+                    Code = "NativeRawRecoveryCopyUnavailable", SourceRoot = boxRoot, PartialDestination = destination,
+                    ErrorType = Limit(error.GetType().FullName, 128), CloseStatus = closed.Status,
+                    OwnedLease = new { lease.LeaseId, lease.BoxName, lease.Roots } });
+            }
+            catch (Exception diagnosticError) when (diagnosticError is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    internal static async Task<SandboxCaptureCheckpoint> InitializeNativeBaseline(ISandboxCaptureProvider capture, SandboxCaptureLease lease,
+        IReadOnlyDictionary<string, string> temporary, string evidence, PrivateRunContext runReceipts,
+        IReadOnlyList<PortabilizationToolIdentity> plannedTools, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var exporters = plannedTools.Where(tool => tool.Role == "RegistryExport/Registry64").ToArray();
+        var expected = Path.Combine(Environment.SystemDirectory, "reg.exe");
+        if (exporters.Length != 1 || !Path.IsPathFullyQualified(exporters[0].Path)
+            || !Path.GetFullPath(exporters[0].Path).Equals(Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
+            throw new IncompleteCapture("Native baseline initialization requires the single planned native OS registry tool.");
+        var tool = exporters[0];
+        using var pin = PortabilizationFiles.Open(tool.Path);
+        if (!PortabilizationFiles.Hash(tool.Path, 256L * 1024 * 1024, token).Equals(tool.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new IncompleteCapture("The planned native baseline initialization tool changed.");
+        var receipt = runReceipts.Next(PortabilizationStage.Preparing, PrivateRunAction.NativeBaselineInitialization);
+        var outcome = await receipt.RunAsync(runToken => capture.RunCapturedAsync(lease, tool.Path, ["/?"], temporary,
+            TimeSpan.FromSeconds(30), runToken, SandboxCaptureRunPurpose.Extraction), token).ConfigureAwait(false);
+        receipt.Require(outcome, "owned native baseline initialization");
+        receipt.RequireCompleteNativeInitializationEvidence(outcome);
+        var baseline = await Checkpoint(capture, lease, PortabilizationStage.Preparing, evidence, "native-before", token).ConfigureAwait(false);
+        RequireCapture(baseline);
+        return baseline;
     }
 
     private static IsolatedProfileSynthesis NativeProfile(string selected, NativePortabilityCandidate candidate, IsolatedProfileSynthesis baseline)

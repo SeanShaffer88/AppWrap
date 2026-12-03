@@ -86,8 +86,30 @@ public sealed partial class PortabilizationService
         }
         return [];
     }
-    private static string DiscoverPayloadRoot(SandboxCaptureCheckpoint installed, string requested, PortabilizationMetadata metadata)
+    private static string DiscoverPayloadRoot(SandboxCaptureCheckpoint installed, string requested, PortabilizationMetadata metadata,
+        string? exactRelativeExecutable = null)
     {
+        if (exactRelativeExecutable != null)
+        {
+            ValidateRelativeExecutable(exactRelativeExecutable);
+            var segments = exactRelativeExecutable.Replace('\\', '/').Split('/');
+            var payload = installed.Files.Where(f => f.DeletionState == "Present" && IsBelow(f.LogicalPath, requested))
+                .Select(f => Path.GetFullPath(f.LogicalPath!)).ToArray();
+            var direct = Path.GetFullPath(Path.Combine(requested, Path.Combine(segments)));
+            if (payload.Contains(direct, StringComparer.OrdinalIgnoreCase)) return requested;
+            var anchoredRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var file in payload)
+            {
+                var relative = Path.GetRelativePath(requested, file).Replace('\\', '/').Split('/');
+                if (relative.Length <= segments.Length || !relative.TakeLast(segments.Length).SequenceEqual(segments, StringComparer.OrdinalIgnoreCase)) continue;
+                var root = file;
+                foreach (var unused in segments) root = Path.GetDirectoryName(root)!;
+                if (!root.Equals(Path.GetFullPath(requested), StringComparison.OrdinalIgnoreCase) && IsBelow(root, requested)) anchoredRoots.Add(root);
+            }
+            // A narrower MSI root must retain every present payload file, including companion data.
+            if (anchoredRoots.Count == 1 && payload.All(file => IsBelow(file, anchoredRoots.Single()))) return anchoredRoots.Single();
+            return requested; // Preserve the whole tree for the existing durable LaunchChoiceRequired recovery path.
+        }
         if (installed.Files.Any(f => f.DeletionState == "Present" && IsBelow(f.LogicalPath, requested))) return requested;
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in installed.Files.Where(f => f.DeletionState == "Present" && f.LogicalPath?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true))
