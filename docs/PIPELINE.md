@@ -14,6 +14,19 @@ what happens when a piece is missing.
 | 3 | Configuration & asset synthesis (draft profile, splash) | `docs/AUDIT.md` + this document |
 | 4 | Compilation (PAL / PAF) + Sandboxie leak verification | `docs/TEST-HARNESS.md` + this document |
 
+## Runtime dependency bundle
+
+The release payload is self-contained for Windows 11 x64. It includes the
+.NET and Windows Desktop runtimes and their notices, and AppWrap's required
+runtime packaging engines (Inno Setup, PortableApps Packaging Builder, and
+the PAL/NSIS compiler backends). The optional extraction engines in Stage 1
+are not required to create packages; when present, they are also copied into
+the payload.
+
+Windows system APIs and Windows PowerShell are supplied by the supported
+operating system, not AppWrap. Sandboxie's kernel driver requires the
+Windows UAC prompt; an installer cannot bundle or suppress that OS consent.
+
 ## Offline and isolation boundary
 
 AppWrap authoring/building and default AppWrap installation remain offline and require no signing certificate. Generated installers may perform only their explicitly configured runtime downloads. Developer preparation of pinned backends is a separate operation; distribution assembly reads prepared local inputs and never downloads missing dependencies.
@@ -21,6 +34,12 @@ AppWrap authoring/building and default AppWrap installation remain offline and r
 ## Stage 0 — explicit optional dependency setup
 
 Sandboxie-Plus is optional. Default AppWrap Setup does not download or install it. The unchecked component label explains that selecting it downloads an installer and installs a driver with administrator approval. Unattended administrators may explicitly select `/INSTALLSANDBOXIE`; unattended default installation leaves it unselected. Existing installations are detected before any download. Exact supported-version detection leaves them unchanged and is not runtime readiness proof. Unsupported, newer, unreadable or partial existing installations are retained with manual compatible-setup guidance; the bootstrap never upgrades, downgrades or repairs them automatically.
+
+- **Detection** uses the official installer's own facts: the Inno Setup
+  uninstall key `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1`
+  (its AppId is "Sandboxie-Plus"), the `SbieSvc` service key under
+  `HKLM\SYSTEM\CurrentControlSet\Services`, and `Start.exe` in the
+  install folder (default `C:\Program Files\Sandboxie-Plus`).
 
 A selected bootstrap uses the pinned architecture-specific official release URL and verifies the recorded SHA-256. The x64 installer hash matches the official release asset; hashes identify bytes and do not prove runtime readiness. No ARM64 hash is pinned, so that bootstrap remains refused. Failure leaves AppWrap installed, records the dependency failure locally, and makes requested isolated execution unavailable. There is no implicit host fallback or hidden elevation inside authoring/building.
 
@@ -40,6 +59,7 @@ three places (lock, script, this table) together.
 | x64 SHA-256 | `443B528766F4E6448632FD94AFA7DF5D9E1C52E13940DB79139D4070DA3AA384` — matched to the official v1.19.1 x64 Plus release asset; the optional bootstrap refuses a mismatch. This does not qualify installed file signatures, services, policy or runtime behavior. |
 | ARM64 SHA-256 | Not pinned (bootstrap refuses automatic install on ARM64) |
 | Silent form | Inno Setup: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` |
+| Source and license | GPL-3.0 source archive for pinned commit `bde0890108a563f5d72eb8e57085be2b37177218` and `LICENSE.Classic` are included |
 
 ## Stage 1 — ingestion engines
 
@@ -86,6 +106,8 @@ Harvested files map to host/PAL locations for draft synthesis. Offline boxed-reg
 
 An unavailable explicitly requested isolated route is refused. Direct host runtime observation requires its separate explicit acknowledged choice and retains the limits in [AUDIT.md](AUDIT.md).
 
+For `.zip`, the safe extractor unpacks to the requested payload folder; the user selects an executable, which runs once in the box with the payload folder as its working directory. The extracted payload is kept for the next build step.
+
 ## Stage 3 — synthesis extensions
 
 The draft-profile synthesizer (`docs/AUDIT.md`) gained the pipeline's
@@ -117,4 +139,15 @@ Package observation is a separate action through TestHarness. Both host and isol
 
 ## Evidence level
 
+**Configuration validated** on a non-Windows host (`PipelineChecks`):
+the locks' shape, engine planning, engine-backed audit through a fake
+runner, path mapping, box config generation and updates, zip runtime flow
+through a fake sandbox, registry failure reporting, harvest classification,
+the synthesis extensions, the splash spec, and the harness's Sandboxie
+verdict through a fake sandbox.
+
 The November28 remediation and targeted fixes have source-review evidence. Earlier fixture checks concern their original snapshots. No updated product build, test, probe, GUI, installer or lifecycle execution has occurred during this implementation phase. Native job ABI/lifetime, actual Sandboxie commands/readback/release, source-policy adverse compiler cases, package installer lifecycle/branding, resource/performance measurements and integrated GUI/CLI behavior remain pending the comprehensive final verification gate. Source inspection does not establish Windows or clean-machine readiness.
+
+**Unverified** (Windows-only runtime): driving SbieIni/Start.exe, the real
+engine processes, the imaging layer's splash rasterization, and all
+end-to-end behavior on a Windows machine.
