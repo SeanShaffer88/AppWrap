@@ -72,7 +72,7 @@ try{
  $stage='Reinstall'
  $results.Add((Invoke-ShippingPhase 'Reinstall' $c.setup.path $c.setup.sha256 $c $inputs))
  $state2=Assert-ShippingInstalled $c $inputs $extras
- if(($state2.registryAndShortcutFingerprint|ConvertTo-Json -Depth 15 -Compress)-cne($state1.registryAndShortcutFingerprint|ConvertTo-Json -Depth 15 -Compress)){throw 'Same-artifact reinstall changed phase1-bound registry/shortcut state; do not adopt it or uninstall.'}
+ if((Get-ShippingReinstallFingerprint $state2)-cne(Get-ShippingReinstallFingerprint $state1)-or$state2.uninstallerSha256-ne$state1.uninstallerSha256){throw 'Same-artifact reinstall changed phase1-bound registry/shortcut semantics or uninstaller; do not adopt it or uninstall.'}
  Write-QualificationJson (Join-Path $c.evidenceRoot 'phase2-owned-state.json') $state2
  $stage='ValidateBeforeUninstall'
  $before3=Assert-ShippingInstalled $c $inputs $extras

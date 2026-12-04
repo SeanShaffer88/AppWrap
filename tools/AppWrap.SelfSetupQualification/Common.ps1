@@ -34,6 +34,12 @@ function Get-QualificationProtectedFileHash([string]$Path){
  $stream=[IO.FileStream]::new([AppWrapArtifactIO]::Open($Path,$false),[IO.FileAccess]::Read)
  try{if($stream.Length-gt4MB){throw 'Protected shortcut budget exceeded.'};return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))}finally{$stream.Dispose()}
 }
+function Get-QualificationShortcutSemantic([string]$Path){
+ $null=Assert-ArtifactLocalPath $Path
+ $shell=New-Object -ComObject WScript.Shell;$link=$null
+ try{$link=$shell.CreateShortcut($Path);return [ordered]@{target=$link.TargetPath;arguments=$link.Arguments;workingDirectory=$link.WorkingDirectory;iconLocation=$link.IconLocation;description=$link.Description;hotkey=$link.Hotkey;windowStyle=$link.WindowStyle}}
+ finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
+}
 function Get-QualificationProtectedState {
  # Hash exact existing values/types/names with lengths; never persist values or shortcut bytes.
  $result=[Collections.Generic.List[object]]::new()
@@ -128,7 +134,21 @@ function Test-ShippingInputs($Config){
 function Read-ShippingShortcut([string]$Path,[string]$Target){
  if(-not(Get-QualificationPresence $Path)){throw 'Expected owned shortcut absent.'};$null=Assert-ArtifactLocalPath $Path
  $shell=New-Object -ComObject WScript.Shell;$link=$null
- try{$link=$shell.CreateShortcut($Path);if($link.TargetPath-ine$Target-or$link.Arguments-ne''){throw 'Owned shortcut target/arguments changed; never follow it.'};return @{path=$Path;target=$Target;arguments='';sha256=(Get-ShippingEphemeralHash $Path)}}finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
+ try{$link=$shell.CreateShortcut($Path);if($link.TargetPath-ine$Target-or$link.Arguments-ne''){throw 'Owned shortcut target/arguments changed; never follow it.'};return @{path=$Path;target=$Target;arguments='';semantic=(Get-QualificationShortcutSemantic $Path);sha256=(Get-ShippingEphemeralHash $Path)}}finally{if($link){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link)};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
+}
+function Get-ShippingReinstallFingerprint($State){
+ $links=@{};foreach($link in $State.links){
+  $semantic=[ordered]@{};foreach($key in $link.semantic.Keys){$semantic[$key]=$link.semantic[$key]}
+  if([IO.Path]::GetFileName($link.path)-ceq'Uninstall AppWrap.lnk'-and[StringComparer]::OrdinalIgnoreCase.Equals([string]$semantic.target,[string]$link.target)){$semantic.target=$link.target}
+  $links[$link.path]=$semantic
+ }
+ $records=@(foreach($item in $State.registryAndShortcutFingerprint){
+  $record=[ordered]@{}
+  foreach($name in @($item.Keys|Sort-Object)){if($item.kind-eq'Shortcut'-and$name-eq'sha256'){continue};$record[$name]=$item[$name]}
+  if($item.kind-eq'Shortcut'){if(-not$links.ContainsKey($item.path)){throw 'Missing exact shortcut semantics.'};$record.semantic=$links[$item.path]}
+  $record
+ })
+ return ($records|ConvertTo-Json -Depth 15 -Compress)
 }
 function Assert-ShippingExactRegistry($Key,[hashtable]$Expected){
  # A fingerprint does not grant ownership of unknown values or child keys.

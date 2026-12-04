@@ -144,8 +144,8 @@ public static class PipelineChecks
             && config.Contains(@"FileRootPath=C:\Scratch\box", StringComparison.Ordinal)
             && config.Contains("BlockNetworkFiles=y", StringComparison.Ordinal)
             && config.Contains("AutoRecover=n", StringComparison.Ordinal));
-        var refreshed = SandboxieBoxConfig.UpsertSection("[Other]\r\nEnabled=y\r\n\r\n[AppWrapProfile]\r\nFileRootPath=C:\\Old\\box\r\n",
-            SandboxieBoxSpec.Profiling(@"C:\New\box"));
+        var refreshed = SandboxieBoxConfig.UpsertSection("[Other]\r\nEnabled=y\r\n\r\n["+spec.BoxName+"]\r\nFileRootPath=C:\\Old\\box\r\n",
+            spec with {FileRootPath=@"C:\New\box"});
         check("fallback box config replaces the old root and keeps other boxes", refreshed.Contains("[Other]", StringComparison.Ordinal)
             && refreshed.Contains(@"FileRootPath=C:\New\box", StringComparison.Ordinal)
             && !refreshed.Contains(@"FileRootPath=C:\Old\box", StringComparison.Ordinal));
@@ -264,6 +264,25 @@ public static class PipelineChecks
             && File.Exists(Path.Combine(payloadOutput, "DemoApp.exe"))
             && zipSandbox.Runs.Any(run => Path.GetFileName(run.Executable) == "DemoApp.exe"
                 && run.WorkingDirectory is not null));
+        foreach(string releaseStatus in new[]{"Retained","Unknown","Throw","Removed"})
+        foreach(bool cancelled in new[]{false,true})
+        {
+            var retainedPayload=Path.Combine(root,"zip-failure-"+releaseStatus+"-"+cancelled);
+            using var cancellation=new CancellationTokenSource();
+            var failure=new FakeSandbox(false,runFailure:()=>
+            {
+                if(cancelled){cancellation.Cancel();throw new OperationCanceledException(cancellation.Token);}
+                throw new IOException("Owned fake-provider failure; no app was run.");
+            },releaseStatus:releaseStatus);
+            Exception? observed=null;
+            try{await RuntimeAuditor.RunSandboxedAsync(new RuntimeAuditRequest(zipPath,PayloadOutputDirectory:retainedPayload),failure,new WindowsMsiReader(),cancellation.Token);}
+            catch(Exception error)when(error is IOException or OperationCanceledException){observed=error;}
+            var cleanup=observed==null?null:OperationCleanup.GetOutcome(observed);
+            check("zip failure keeps original cancellation/failure identity: "+releaseStatus+"/"+cancelled,
+                cancelled?observed is OperationCanceledException:observed is IOException);
+            check("zip failure deletes payload only after confirmed sandbox removal: "+releaseStatus+"/"+cancelled,
+                releaseStatus=="Removed"?!Directory.Exists(retainedPayload):File.Exists(Path.Combine(retainedPayload,"DemoApp.exe"))&&cleanup?.RetainedPaths.Contains(retainedPayload,StringComparer.OrdinalIgnoreCase)==true);
+        }
         var unavailableSandbox = new FakeSandbox(leak: false, available: false);
         var sandboxMissingFailsClosed = false;
         try
@@ -302,7 +321,7 @@ public static class PipelineChecks
     /// harness's redirected profile (the sibling of the package copy),
     /// simulating an escape the verdict must catch.
     /// </summary>
-    private sealed class FakeSandbox(bool leak, bool available = true) : ISandboxProvider
+    private sealed class FakeSandbox(bool leak, bool available = true,Action? runFailure=null,string releaseStatus="Unknown") : ISandboxProvider
     {
         public List<(string Executable, string? WorkingDirectory)> Runs { get; } = [];
         public bool IsAvailable => available;
@@ -313,6 +332,7 @@ public static class PipelineChecks
         public Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token, string? workingDirectory)
         {
             Runs.Add((executable, workingDirectory));
+            runFailure?.Invoke();
             if (leak)
             {
                 var profile = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!, "..", "profile", "AppData", "Roaming", "Escaped"));
@@ -325,5 +345,8 @@ public static class PipelineChecks
         public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec) => [];
 
         public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token) => RegistrySnapshot.Empty;
+        public Task<CleanupOutcome> ReleaseAsync(SandboxieBoxSpec spec,CancellationToken token)=>releaseStatus=="Throw"
+            ? throw new IOException("Owned fake release failure.")
+            : Task.FromResult(new CleanupOutcome(releaseStatus,releaseStatus=="Removed"?[]:[spec.FileRootPath],[]));
     }
 }

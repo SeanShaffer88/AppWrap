@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.ComponentModel;
+using Microsoft.Win32.SafeHandles;
 using AppWrap.Build;
 using AppWrap.Build.Audit;
 using AppWrap.Build.Pipeline;
@@ -96,6 +98,10 @@ internal static class SandboxNativeCaptureChecks
     public static async Task RunAsync(Action<string, bool> check)
     {
         ActiveInventoryChecks.Run(check);
+        ActiveInventoryHandleChecks.Run(check);
+        LongDirectoryPinCases(check);
+        MsiSerializationChecks.Run(check);
+        MsiPayloadExtractionChecks.Run(check);
         PublisherIdentityCases(check);
         var assembly = typeof(SandboxieProvider).Assembly;
         var native = assembly.GetType("AppWrap.Build.Pipeline.PortabilizationSandboxNative", throwOnError: true)!;
@@ -161,6 +167,94 @@ internal static class SandboxNativeCaptureChecks
         check("application-only environment route rejects fabricated leases before any launch", await Refuses(() => provider.RunApplicationWithEnvironmentAsync(fake,
             @"C:\Unowned\fixture.exe", [], new Dictionary<string, string> { ["APPWRAP_FIXTURE"] = "nonsecret" }, new Dictionary<string, string>(), TimeSpan.FromSeconds(1), default)));
     }
+
+    private static void LongDirectoryPinCases(Action<string, bool> check)
+    {
+        static bool Refuses(Action action)
+        {
+            try { action(); return false; }
+            catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException) { return true; }
+        }
+        int invalidIndex = 0;
+        foreach (string invalid in new[] { "relative", @"C:relative", @"\rooted", @"\\server\share\folder", @"\\?\C:\owned", @"\\.\C:\owned",
+            @"C:\owned\..\other", @"C:\owned\.\other", @"C:\owned\\other", @"C:\owned\file:stream", @"C:\owned\wild*", @"C:\owned\question?",
+            @"C:\owned\trailing.", @"C:\owned\trailing ", @"C:\owned\NUL", "C:\\owned\\bad\nname", "C:\\owned\\bad\ud800", "C:\\" + new string('x', 32760) })
+            check("native directory prefix rejects unsupported spelling case " + invalidIndex++,
+                Refuses(() => PortabilizationSandboxNative.InventoryKernelDirectoryPath(invalid)));
+        const string normal = @"C:\owned\日本語-😀";
+        check("kernel-only prefix retains exact canonical Unicode DOS identity",
+            PortabilizationSandboxNative.InventoryKernelDirectoryPath(normal) == @"\\?\" + normal);
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Original long directory pin fixtures require Windows.");
+        string root = Directory.CreateTempSubdirectory("AppWrap.LongDirectoryPin.").FullName;
+        string child = root;
+        for (int index = 0; index < 5; index++) child = Path.Combine(child, "日本語-" + index + "-" + new string('x', 46));
+        string leaf = Path.Combine(child, "évidence-😀.txt");
+        string relative = Path.GetRelativePath(root, child);
+        try
+        {
+            Directory.CreateDirectory(child); File.WriteAllText(leaf, "owned");
+            check("long native fixture exceeds observed 269-character physical boundary", child.Length > 269);
+            foreach (bool exclusive in new[] { false, true })
+                using (var pin = PortabilizationSandboxNative.PinDirectory(child, exclusive, relative))
+                {
+                    var entries = PortabilizationSandboxNative.ReadDirectoryInventory(pin, child, root, default, () => { }).ToArray();
+                    check("long quiescent directory keeps normal identity and exact Unicode entries; exclusive=" + exclusive,
+                        entries.Any(entry => entry.Name == Path.GetFileName(leaf) && entry.Length == 5));
+                }
+            using (var pin = PortabilizationSandboxNative.PinActiveDirectory(child, root, relative))
+                check("long active directory keeps normal identity and exact Unicode entries",
+                    PortabilizationSandboxNative.ReadDirectoryInventory(pin, child, root, default, () => { }).Any(entry => entry.Name == Path.GetFileName(leaf)));
+            using (var deleteAccess = OpenLongDirectory(PortabilizationSandboxNative.InventoryKernelDirectoryPath(child), 0x10080, 7, 0, 3, 0x02200000, 0))
+            {
+                if (deleteAccess.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError(), "Original long directory DELETE fixture failed.");
+                check("long quiescent pin retains no-delete sharing", Refuses(() => { using var pin = PortabilizationSandboxNative.PinDirectory(child, true); }));
+                using var active = PortabilizationSandboxNative.PinActiveDirectory(child, root, relative);
+                check("long active pin retains delete-compatible sharing", !active.IsInvalid);
+            }
+            check("long regular file is refused by both directory pin routes",
+                Refuses(() => { using var pin = PortabilizationSandboxNative.PinDirectory(leaf, false); })
+                && Refuses(() => { using var pin = PortabilizationSandboxNative.PinActiveDirectory(leaf, root, Path.GetRelativePath(root, leaf)); }));
+            string absent = Path.Combine(child, "absent", "child");
+            foreach (bool active in new[] { false, true })
+            {
+                bool nativeMissing = false;
+                try { using var pin = active ? PortabilizationSandboxNative.PinActiveDirectory(absent, root, Path.GetRelativePath(root, absent)) : PortabilizationSandboxNative.PinDirectory(absent, false); }
+                catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3) { nativeMissing = true; }
+                check("long directory absence remains native failure; active=" + active, nativeMissing);
+            }
+            string link = Path.Combine(root, "link");
+            if (CreateDirectorySymbolicLink(link, PortabilizationSandboxNative.InventoryKernelDirectoryPath(child), 3))
+            {
+                try
+                {
+                    check("reparse directory remains refused by both native pin routes",
+                        Refuses(() => { using var pin = PortabilizationSandboxNative.PinDirectory(link, false); })
+                        && Refuses(() => { using var pin = PortabilizationSandboxNative.PinActiveDirectory(link, root, "link"); }));
+                }
+                finally { Directory.Delete(link); }
+            }
+            else
+            {
+                int error = Marshal.GetLastPInvokeError();
+                if (error != 1314) throw new Win32Exception(error, "Original directory symbolic-link fixture failed.");
+                Console.WriteLine("UNSUPPORTED: long-directory reparse fixture requires symbolic-link privilege (1314).");
+            }
+            string renamed = child + "-released"; Directory.Move(child, renamed); Directory.Move(renamed, child);
+            check("long directory success and failure release all no-delete pins", Directory.Exists(child));
+        }
+        finally
+        {
+            string full = Path.GetFullPath(root);
+            if (!full.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)
+                || !Path.GetFileName(full).StartsWith("AppWrap.LongDirectoryPin.", StringComparison.Ordinal))
+                throw new IOException("Original long directory fixture cleanup boundary changed.");
+            Directory.Delete(full, true);
+        }
+    }
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle OpenLongDirectory(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+    [DllImport("kernel32.dll", EntryPoint = "CreateSymbolicLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)] private static extern bool CreateDirectorySymbolicLink(string link, string target, uint flags);
 
     private static void MembershipProtocolCases(Type native, Action<string, bool> check)
     {
@@ -713,7 +807,7 @@ internal static class SandboxNativeCaptureChecks
         check("Start native reconstruction includes actual CWD and module native buffer limits", !Accept("x", new string('x', 1020)) && !Accept("x", cwd, new string('x', 260)));
         var ordinary = typeof(SandboxieProvider).GetMethod("SerializeOrdinaryStartLaunch", flags)!;
         bool ordinaryRejected = false;
-        try { ordinary.Invoke(null, [start, box.BoxName, @"C:\fixture.exe", new[] { new string('x', 16300) }]); }
+        try { ordinary.Invoke(null, [start, box.BoxName, @"C:\fixture.exe", new[] { new string('x', 16300) }, null]); }
         catch (TargetInvocationException error) when (error.InnerException is UserInputException) { ordinaryRejected = true; }
         check("ordinary sandbox launches share the native reconstruction bound before Start creation", ordinaryRejected);
     }

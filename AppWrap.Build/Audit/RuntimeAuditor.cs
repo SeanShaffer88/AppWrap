@@ -285,11 +285,14 @@ public static class RuntimeAuditor
             CleanupOutcome cleanup;
             try { cleanup = await sandbox.ReleaseAsync(spec, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception error) { cleanup = new("Retained", [workRoot], [error.Message]); }
+            bool sandboxRemoved = cleanup.Status == "Removed";
             // Retain the files if configuration/process cleanup is uncertain; do not delete active box state.
             cleanup = cleanup.Status == "Removed" ? OperationCleanup.Merge(cleanup, OperationCleanup.DeleteOwnedTree(workRoot))
                 : OperationCleanup.Merge(cleanup, new CleanupOutcome("Retained", [workRoot], []));
             if (isZip && !preservePayload && extractedPayload is not null)
-                cleanup = OperationCleanup.Merge(cleanup, OperationCleanup.DeleteOwnedTree(extractedPayload));
+                cleanup = OperationCleanup.Merge(cleanup, sandboxRemoved
+                    ? OperationCleanup.DeleteOwnedTree(extractedPayload)
+                    : new CleanupOutcome("Retained", [extractedPayload], ["Extracted payload retained because sandbox process/configuration removal is unconfirmed."]));
             if (primaryFailure is not null) OperationCleanup.Attach(primaryFailure, cleanup);
             if (result is not null) result = result with { Cleanup = cleanup, CleanupWarning = cleanup.Warnings.Count == 0 ? null : string.Join("\n", cleanup.Warnings) };
         }

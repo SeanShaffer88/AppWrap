@@ -163,7 +163,8 @@ internal static class CliChecks
         var refusedWrite = await CommandRouter.ExecuteAsync(
             CliArguments.Parse(["config", "set", fixture, "appinfo", "Details", "Publisher", "must not write", "--dry-run"]), environment, CancellationToken.None);
         check("cli dry-run cannot silently write a setting", refusedWrite.ExitCode == 2 &&
-            ProjectConfigWorkspace.Load(fixture).GetField(ProjectDocumentKind.AppInfo, "Details", "Publisher") == "CLI Test Publisher");
+            ProjectConfigWorkspace.Open(ProjectSession.Open(fixture)).GetField(ProjectDocumentKind.AppInfo, "Details", "Publisher") == "CLI Test Publisher"
+            && originalAppInfo.SequenceEqual(File.ReadAllBytes(Path.Combine(fixture, PafLayout.AppInfoPath))));
         var refusedAudit = await CommandRouter.ExecuteAsync(
             CliArguments.Parse(["audit", Path.Combine(evidence, "missing.exe"), "--runtime", "--dry-run"]), environment, CancellationToken.None);
         check("cli dry-run rejects runtime audit before dispatch", refusedAudit.ExitCode == 2);
@@ -229,6 +230,10 @@ internal static class CliChecks
         var before = TreeState(root);
         (string Root, string Name, string AppId, string SpecVersion) apiPlan = ProjectScaffolder.PlanBlank(nested, " API Preview ", "3.8");
         check("public PlanBlank exact API plans nested parents without mutation", apiPlan == (Path.GetFullPath(nested), "API Preview", "APIPreviewPortable", "3.8") && TreeState(root) == before);
+        bool invalidSpecRefused = false;
+        try { _ = ProjectScaffolder.PlanBlank(nested, "API Preview", "3.8\ninvalid"); }
+        catch (UserInputException) { invalidSpecRefused = true; }
+        check("public PlanBlank retains PAF specification validation without mutation", invalidSpecRefused && TreeState(root) == before);
         var blank = await Preview("project", "create", nested, "--name", "Preview App", "--advanced", "--dry-run", "--json");
         check("blank preview returns complete identity without creating any tree", blank.ExitCode == 0 && blank.Data!["dryRun"]!.GetValue<bool>()
             && blank.Data["appId"]!.GetValue<string>() == "PreviewAppPortable" && blank.Data["advancedMode"]!.GetValue<bool>()

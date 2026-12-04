@@ -224,7 +224,7 @@ Function AppWrapFinishShow
   ${EndIf}
 FunctionEnd
 
-Function .onInit
+Function AppWrapCheckArchitecture
   ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "PROCESSOR_ARCHITECTURE"
   ${If} $0 != "AMD64"
     MessageBox MB_ICONSTOP "AppWrap supports Windows 11 x64 only. This installer requires x64 Windows."
@@ -612,6 +612,7 @@ SectionEnd
 ; Optional driver installation is off for interactive and unattended defaults.
 ; Unattended administrators may explicitly pass /INSTALLSANDBOXIE.
 Function .onInit
+  Call AppWrapCheckArchitecture
   StrCpy $SandboxieNote "AppWrap installed offline. Optional isolated execution needs an existing Sandboxie-Plus installation; it never falls back to host execution."
   ${GetParameters} $R0
   ClearErrors

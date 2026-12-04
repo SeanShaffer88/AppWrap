@@ -89,7 +89,7 @@ internal static partial class PortabilizationOwnedChecks
         {
             token.ThrowIfCancellationRequested();
             if (running.IsCompleted) { await running.ConfigureAwait(false); throw new IOException("Owned PAL ended before its durable pause marker."); }
-            if (Directory.Exists(ownedBoxRoot)) foreach (var path in Enumerate(ownedBoxRoot).Where(path => Path.GetFileName(path) == "OwnedPause-" + scenario.Owner + ".ini"))
+            foreach (var path in EnumeratePauseCandidates(ownedBoxRoot, scenario.LauncherFile, token).Where(path => Path.GetFileName(path) == "OwnedPause-" + scenario.Owner + ".ini"))
             {
                 string text; try { text = ReadText(path, 2048); } catch (IOException) { continue; }
                 var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -106,7 +106,7 @@ internal static partial class PortabilizationOwnedChecks
     private static async Task RunRefusal(OwnedCase scenario, OwnedConfiguration cfg, SandboxieProvider provider, SandboxCaptureLease lease,
         string key, Dictionary<string, string> frame, SandboxCapturedFile journal, byte[] originalJournal, SandboxCaptureCheckpoint paused,
         string image, IReadOnlyDictionary<string, string> environment, Func<string[], Task> reg,
-        Func<string, Task<SandboxCaptureCheckpoint>> snapshot, List<object> events, CancellationToken token)
+        Func<string, Task<SandboxCaptureCheckpoint>> snapshot, List<object> events, OwnedCaseOutcomeRecorder recorder, CancellationToken token)
     {
         if (scenario.Fault == "Conflict") await reg(["ADD", key, "/v", "SharedSetting", "/t", "REG_SZ", "/d", "owned-conflict-" + cfg.Owner, "/f", "/reg:64"]).ConfigureAwait(false);
         switch (scenario.Fault)
@@ -129,6 +129,8 @@ internal static partial class PortabilizationOwnedChecks
         var before = await snapshot("refusal-input").ConfigureAwait(false);
         var beforeKey = JsonSerializer.Serialize(KeyValues(before, key), OwnedJson);
         var result = await provider.RunCapturedAsync(lease, image, [], environment, TimeSpan.FromSeconds(15), token, SandboxCaptureRunPurpose.Exercise).ConfigureAwait(false);
+        recorder.RecordBeforeExistingGuard("recovery-refusal", image, [], SandboxCaptureRunPurpose.Exercise, result, observed =>
+        { if (observed.ExitCode == 0 || observed.TimedOut || observed.ForcedTermination || !observed.LifetimeComplete) throw new IOException("Expected conservative recovery refusal was not a normal nonzero exit."); });
         if (result.ExitCode == 0 || result.TimedOut || result.ForcedTermination || !result.LifetimeComplete) throw new IOException("Expected conservative recovery refusal was not a normal nonzero exit.");
         var after = await snapshot("refusal-retained").ConfigureAwait(false);
         var retained = Captured(after, journal.LogicalPath!) ?? throw new IOException("Refused recovery discarded the journal.");

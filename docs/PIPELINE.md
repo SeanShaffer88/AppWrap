@@ -59,7 +59,7 @@ three places (lock, script, this table) together.
 | x64 SHA-256 | `443B528766F4E6448632FD94AFA7DF5D9E1C52E13940DB79139D4070DA3AA384` — matched to the official v1.19.1 x64 Plus release asset; the optional bootstrap refuses a mismatch. This does not qualify installed file signatures, services, policy or runtime behavior. |
 | ARM64 SHA-256 | Not pinned (bootstrap refuses automatic install on ARM64) |
 | Silent form | Inno Setup: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` |
-| Source and license | GPL-3.0 source archive for pinned commit `bde0890108a563f5d72eb8e57085be2b37177218` and `LICENSE.Classic` are included |
+| Source and license | Separate GPL-3.0 vendor dependency. This AppWrap release does not embed its installer or source archive. The explicit optional setup component downloads the pinned official installer; that vendor distribution supplies its license and source information. |
 
 ## Stage 1 — ingestion engines
 

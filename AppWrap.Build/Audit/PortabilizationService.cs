@@ -20,7 +20,10 @@ public sealed partial class PortabilizationService(string baseDirectory, string 
         string? LaunchExecutable, string? HelpArgument, string? HelpReason, NativePortabilityCandidate? NativeCandidate,
         ImmutableArray<PortabilizationValueRule> ValueRules);
     private sealed record PreparedPlan(PortabilizationPlan Plan, Recipe Recipe, string? RecipeHash,
-        string Parent, DateTime ParentCreatedUtc, ImmutableArray<PortabilizationToolIdentity> Tools, string WorkRoot, string VirtualInstall);
+        string Parent, DateTime ParentCreatedUtc, ImmutableArray<PortabilizationToolIdentity> Tools, string WorkRoot, string VirtualInstall)
+    {
+        internal MsiExtractorSnapshot? MsiExtractor { get; init; }
+    }
 
     public Task<PortabilizationPlan> PlanAsync(PortabilizationRequest request, CancellationToken cancellationToken = default) =>
         Task.Run(() => PlanCore(request, cancellationToken), cancellationToken);
@@ -87,6 +90,27 @@ public sealed partial class PortabilizationService(string baseDirectory, string 
             else decisions.Add(new("BuildToolMissing", "Use a complete AppWrap distribution with the pinned offline build tools."));
         }
         if (!tools.Any(t => t.Role == ExtractionEngineKind.SevenZip.ToString())) decisions.Add(new("ExtractorMissing", "The prepared offline 7-Zip extractor is required."));
+        MsiExtractorSnapshot? msiExtractor = null;
+        if (family == PortabilizationInputFamily.Msi)
+        {
+            decisions.Add(new("MsiPayloadExtractionOnly", "Extract MSI payload files inside the owned box; Windows Installer, custom actions, services, shortcuts and setup configuration are not executed.", false));
+            if (recipe.InstallerArguments.Length > 0)
+                decisions.Add(new("MsiInstallerArgumentsUnsupported", "MSI payload extraction cannot apply installer switches, properties or transforms. Supply an MSI that works without installer actions and leave installer arguments empty."));
+            var available = EngineBackend.Locate(baseDirectory);
+            if (!EnginePlanner.PlanMsi(available.Executables.Keys.ToArray()).HasEngine)
+                decisions.Add(new("MsiExtractorMissing", "The prepared offline lessMSI extractor is required for MSI payload conversion."));
+            else
+            {
+                try
+                {
+                    msiExtractor = MsiExtractorCohort.Capture(Path.Combine(EngineBackend.Root(baseDirectory), EngineBackend.FolderName(ExtractionEngineKind.LessMsi)), token);
+                    foreach (var file in msiExtractor.Files)
+                        tools.Add(new("MsiExtractorFile/" + file.RelativePath, Path.Combine(msiExtractor.Root, file.RelativePath.Replace('/', Path.DirectorySeparatorChar)), file.Sha256, "prepared lessMSI cohort"));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or UserInputException or System.ComponentModel.Win32Exception)
+                { decisions.Add(new("MsiExtractorUnavailable", "The complete prepared lessMSI cohort could not be pinned within its file, path and byte limits. Review offline tool readiness.")); }
+            }
+        }
         IReadOnlyDictionary<string, string>? properties = null;
         if (family == PortabilizationInputFamily.Msi && File.Exists(frozen.SourcePath)) properties = new WindowsMsiReader().ReadProperties(frozen.SourcePath);
         var metadata = PortabilizationMetadataInference.Infer(frozen, properties);
@@ -94,8 +118,10 @@ public sealed partial class PortabilizationService(string baseDirectory, string 
         var workRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp", "awp-" + id.ToString("N")[..10]);
         var virtualInstall = @"C:\AppWrapCapture\" + id.ToString("N"); // Logical boxed destination only; never created on the host.
         var privateSource = Path.Combine(workRoot, "input" + extension);
-        var command = family is PortabilizationInputFamily.InnoSetup or PortabilizationInputFamily.Nsis or PortabilizationInputFamily.Msi || recipe.InstallerArguments.Length > 0
+        var command = family != PortabilizationInputFamily.Msi && (family is PortabilizationInputFamily.InnoSetup or PortabilizationInputFamily.Nsis || recipe.InstallerArguments.Length > 0)
             ? InstallerCommand(family, recipe.InstallerArguments, privateSource, virtualInstall) : (Executable: "", Arguments: (IReadOnlyList<string>)[]);
+        if (family == PortabilizationInputFamily.Msi)
+            command = (tools.FirstOrDefault(tool => tool.Role == ExtractionEngineKind.LessMsi.ToString())?.Path ?? "", EngineBackend.LessMsiArguments(privateSource, virtualInstall));
         var plan = new PortabilizationPlan(id, frozen, sourceHash, family, readiness.Available, readiness.Summary, metadata)
         {
             Decisions = decisions.ToImmutable(), Tools = tools.ToImmutable(), SelectedLaunchExecutable = recipe.LaunchExecutable,
@@ -108,11 +134,16 @@ public sealed partial class PortabilizationService(string baseDirectory, string 
                 new(PortabilizationStage.Building, "Build with the canonical offline PAL plan."),
                 new(PortabilizationStage.Validating, "Check the portable launcher, settings restoration and relocation in a fresh second box.")]
         };
-        if (recipe.HelpArgument != null)
+        if (family == PortabilizationInputFamily.Msi)
+            plan = plan with { Actions = plan.Actions.SetItem(1, new(PortabilizationStage.Extracting, "Extract the MSI payload with the pinned lessMSI cohort inside the owned box; do not execute installer actions.")
+                { Executable = command.Executable.Length == 0 ? null : command.Executable, Arguments = command.Arguments.ToImmutableArray(), TimeoutSeconds = limits.InstallerTimeoutSeconds,
+                    Reason = "Payload extraction only; installer custom actions, service registration, shortcuts and setup state are not executed." })
+                .SetItem(2, new(PortabilizationStage.Exercising, "Take extracted-payload, first-launch and second-launch file/registry checkpoints.")) };
+        if (recipe.HelpArgument != null && family != PortabilizationInputFamily.Msi)
             plan = plan with { Actions = plan.Actions.Insert(2, new(PortabilizationStage.DiscoveringHelp,
                 "If inert extraction yields no usable payload, run this explicit help request only in a disposable owned box; installation uses a fresh box.")
                 { Executable = privateSource, Arguments = [recipe.HelpArgument], TimeoutSeconds = Math.Min(30, limits.InstallerTimeoutSeconds), Reason = recipe.HelpReason }) };
-        lock (plans) plans.Add(plan.Id, new(plan, recipe, recipeHash, parent, Directory.Exists(parent) ? Directory.GetCreationTimeUtc(parent) : default, plan.Tools, workRoot, virtualInstall));
+        lock (plans) plans.Add(plan.Id, new(plan, recipe, recipeHash, parent, Directory.Exists(parent) ? Directory.GetCreationTimeUtc(parent) : default, plan.Tools, workRoot, virtualInstall) { MsiExtractor = msiExtractor });
         return plan;
     }
 
