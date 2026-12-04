@@ -11,6 +11,14 @@ namespace AppWrap.Build;
 public sealed record UpgradeRetirementFile(string RelativePath, string Sha256, long Bytes, uint VolumeSerialNumber, ulong FileId);
 public sealed record UpgradeRetirementDirectory(string RelativePath, uint VolumeSerialNumber, ulong FileId);
 public sealed record UpgradeRetentionDiagnostic(string RelativePath, string Code, string Message);
+public sealed record UpgradeRetirementFileRule(string RelativePath, string Sha256, long Bytes);
+public sealed record UpgradeRetirementRules(string PredecessorManifestSha256, string CandidateManifestSha256,
+    string PredecessorVersion, string CandidateVersion, IReadOnlyList<UpgradeRetirementFileRule> Files,
+    IReadOnlyList<string> DirectoryCandidates, IReadOnlyList<UpgradeRetentionDiagnostic> Retained)
+{
+    public int SchemaVersion => 1;
+    public string Guidance => "Frozen manifest rules only; no installed state was inspected and no deletion is authorized. An installer must authenticate the exact predecessor manifest/version, recheck each regular file's old hash and length without following links, preserve Data and uncertain paths, and remove directories only when empty. Native execution and setup integration are deferred.";
+}
 public sealed record UpgradeRetirementPlan(string PredecessorVersion, string CandidateVersion, bool InspectionComplete,
     IReadOnlyList<UpgradeRetirementFile> Files, IReadOnlyList<UpgradeRetirementDirectory> EmptyDirectories,
     IReadOnlyList<UpgradeRetentionDiagnostic> Retained)
@@ -26,6 +34,46 @@ public static class UpgradeRetirementPlanner
     private sealed record OwnedFile(string Path, long Bytes, string Hash);
     private sealed record Manifest(string Version, Dictionary<string, OwnedFile> Files, HashSet<string> Directories);
 
+    /// <summary>Pure rule derivation from copied, hash-pinned manifest bytes. Performs no filesystem or native calls.</summary>
+    public static UpgradeRetirementRules CreateRules(ReadOnlyMemory<byte> predecessorManifest, string predecessorManifestSha256,
+        ReadOnlyMemory<byte> candidateManifest, string candidateManifestSha256)
+    {
+        var previous = ParsePinnedBytes(predecessorManifest, predecessorManifestSha256);
+        var candidate = ParsePinnedBytes(candidateManifest, candidateManifestSha256);
+        var required = RequiredPaths(candidate);
+        var retained = new List<UpgradeRetentionDiagnostic>();
+        var files = new List<UpgradeRetirementFileRule>();
+        foreach (var old in previous.Files.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
+        {
+            if (IsData(old.Path)) retained.Add(new(old.Path, "ProtectedData", "Data is user state even when listed in a predecessor manifest."));
+            else if (required.Contains(old.Path)) retained.Add(new(old.Path, "CandidatePath", "The candidate still requires this file or its path as a directory."));
+            else files.Add(new(old.Path, old.Hash.ToUpperInvariant(), old.Bytes));
+        }
+        var directories = previous.Directories.Where(p => !IsData(p) && !required.Contains(p))
+            .OrderByDescending(p => p.Count(c => c == '/')).ThenBy(p => p, StringComparer.Ordinal).ToArray();
+        foreach (var path in previous.Directories.Where(IsData).OrderBy(p => p, StringComparer.Ordinal))
+            retained.Add(new(path, "ProtectedData", "Data directories are excluded from retirement rules."));
+        return new(predecessorManifestSha256.ToUpperInvariant(), candidateManifestSha256.ToUpperInvariant(), previous.Version, candidate.Version,
+            Array.AsReadOnly(files.ToArray()), Array.AsReadOnly(directories), Array.AsReadOnly(retained.ToArray()));
+    }
+
+    private static Manifest ParsePinnedBytes(ReadOnlyMemory<byte> manifest, string expected)
+    {
+        if (!IsHash(expected)) throw new UserInputException("Supply the exact reviewed manifest SHA-256.");
+        if (manifest.Length is < 1 or > 2 * 1024 * 1024) throw new UserInputException("A manifest must be between 1 byte and 2 MiB.");
+        byte[] captured = manifest.ToArray();
+        if (!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(SHA256.HashData(captured)), expected)) throw new UserInputException("The manifest identity changed.");
+        using var stream = new MemoryStream(captured, false);
+        return ParseManifest(stream, CancellationToken.None);
+    }
+
+    private static HashSet<string> RequiredPaths(Manifest candidate)
+    {
+        var required = new HashSet<string>(candidate.Files.Keys.Concat(candidate.Directories), StringComparer.OrdinalIgnoreCase);
+        foreach (var path in required.ToArray()) foreach (var parent in Parents(path)) required.Add(parent);
+        return required;
+    }
+
     public static UpgradeRetirementPlan Plan(string installedRoot, string predecessorManifestPath, string predecessorManifestSha256,
         string candidateManifestPath, string candidateManifestSha256, CancellationToken token = default)
     {
@@ -33,8 +81,7 @@ public static class UpgradeRetirementPlanner
         token.ThrowIfCancellationRequested();
         var previous = ReadManifest(predecessorManifestPath, predecessorManifestSha256, token);
         var candidate = ReadManifest(candidateManifestPath, candidateManifestSha256, token);
-        var requiredPaths = new HashSet<string>(candidate.Files.Keys.Concat(candidate.Directories), StringComparer.OrdinalIgnoreCase);
-        foreach (var path in requiredPaths.ToArray()) foreach (var parent in Parents(path)) requiredPaths.Add(parent);
+        var requiredPaths = RequiredPaths(candidate);
         string root = LocalPath(installedRoot);
         using var ancestors = PinAncestors(root);
         using var rootPin = Open(root, false);
@@ -123,6 +170,11 @@ public static class UpgradeRetirementPlanner
         if (stream.Length is < 1 or > 2 * 1024 * 1024) throw new UserInputException("A manifest must be between 1 byte and 2 MiB.");
         if (!StringComparer.OrdinalIgnoreCase.Equals(Hash(stream, token), expected)) throw new UserInputException("The manifest identity changed.");
         stream.Position = 0;
+        return ParseManifest(stream, token);
+    }
+
+    private static Manifest ParseManifest(Stream stream, CancellationToken token)
+    {
         try
         {
             using var json = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 16 });
@@ -168,7 +220,7 @@ public static class UpgradeRetirementPlanner
     {
         if (string.IsNullOrEmpty(path) || path.Length > 240 || path.Contains('\\') || path.Any(char.IsControl)) throw new UserInputException("A canonical relative manifest path is required.");
         var parts = path.Split('/');
-        if (parts.Length > 32 || parts.Any(p => p is "" or "." or ".." || p.TrimEnd(' ', '.') != p || p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Device(p))) throw new UserInputException("Unsafe or ambiguous manifest path.");
+        if (parts.Length > 32 || parts.Any(p => p is "" or "." or ".." || p.TrimEnd(' ', '.') != p || p.IndexOfAny(['<', '>', ':', '"', '\\', '|', '?', '*']) >= 0 || Device(p))) throw new UserInputException("Unsafe or ambiguous manifest path.");
     }
     private static bool Device(string part)
     {

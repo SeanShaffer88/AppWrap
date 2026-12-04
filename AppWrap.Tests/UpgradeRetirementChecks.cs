@@ -23,6 +23,20 @@ internal static class UpgradeRetirementChecks
         string previous = Manifest("previous.json", oldFiles, oldDirs), candidate = Manifest("candidate.json", [Row("REQUIRED.BIN", "two"), Row("kept-parent/future.dll", "future")], []);
         UpgradeRetirementPlan Plan(string? next = null) => UpgradeRetirementPlanner.Plan(installed, previous, Hash(previous), next ?? candidate, Hash(next ?? candidate));
         void Refuses(string name, Action action) { try { action(); } catch (UserInputException) { check(name, true); return; } throw new Exception("Accepted invalid retirement input: " + name); }
+        byte[] previousBytes = File.ReadAllBytes(previous), candidateBytes = File.ReadAllBytes(candidate);
+        var rules = UpgradeRetirementPlanner.CreateRules(previousBytes, Hash(previous), candidateBytes, Hash(candidate));
+        check("pure retirement rules bind both exact manifest identities and versions", rules.SchemaVersion == 1 && rules.PredecessorManifestSha256 == Hash(previous) && rules.CandidateManifestSha256 == Hash(candidate) && rules.PredecessorVersion == "previous.json" && rules.CandidateVersion == "candidate.json");
+        check("pure retirement rules are manifest difference rather than installed-state claims", rules.Files.Any(f => f.RelativePath == "missing.bin") && rules.Files.Any(f => f.RelativePath == "modified.bin") && rules.Files.All(f => !f.RelativePath.Equals("required.bin", StringComparison.OrdinalIgnoreCase)));
+        check("pure retirement rules carry predecessor content hash and length", rules.Files.Single(f => f.RelativePath == "retire.bin") is { Bytes: 3 } rule && rule.Sha256 == Hash(Path.Combine(installed, "retire.bin")));
+        check("pure retirement rules exclude Data and candidate implicit parents", rules.Files.All(f => !f.RelativePath.StartsWith("Data/", StringComparison.OrdinalIgnoreCase)) && !rules.DirectoryCandidates.Contains("Data") && !rules.DirectoryCandidates.Contains("kept-parent") && rules.Retained.Any(d => d.Code == "ProtectedData"));
+        check("pure directory rules remain unexecuted emptiness candidates", rules.DirectoryCandidates.Contains("nonempty-owned") && rules.Guidance.Contains("no installed state was inspected", StringComparison.Ordinal));
+        check("pure retirement output collections are immutable", ((IList<UpgradeRetirementFileRule>)rules.Files).IsReadOnly && ((IList<string>)rules.DirectoryCandidates).IsReadOnly);
+        previousBytes.AsSpan().Fill(0); candidateBytes.AsSpan().Fill(0);
+        check("pure retirement results do not retain mutable caller byte buffers", rules.Files.Any(f => f.RelativePath == "retire.bin") && rules.CandidateVersion == "candidate.json");
+        Refuses("pure rules reject predecessor pin mismatch", () => UpgradeRetirementPlanner.CreateRules(File.ReadAllBytes(previous), new string('0', 64), File.ReadAllBytes(candidate), Hash(candidate)));
+        Refuses("pure rules reject candidate pin mismatch", () => UpgradeRetirementPlanner.CreateRules(File.ReadAllBytes(previous), Hash(previous), File.ReadAllBytes(candidate), new string('0', 64)));
+        Refuses("pure rules reject empty manifests before parsing", () => UpgradeRetirementPlanner.CreateRules(ReadOnlyMemory<byte>.Empty, new string('0', 64), File.ReadAllBytes(candidate), Hash(candidate)));
+        Refuses("pure rules enforce bounded manifest bytes", () => UpgradeRetirementPlanner.CreateRules(new byte[2 * 1024 * 1024 + 1], new string('0', 64), File.ReadAllBytes(candidate), Hash(candidate)));
         var plan = Plan();
         check("retirement computes case-insensitive predecessor minus candidate", plan.Files.Count == 1 && plan.Files[0].RelativePath == "retire.bin");
         check("retirement binds exact predecessor hash length and native file identity", plan.Files[0].Bytes == 3 && plan.Files[0].Sha256 == Hash(Path.Combine(installed, "retire.bin")) && plan.Files[0].FileId != 0);
@@ -52,6 +66,7 @@ internal static class UpgradeRetirementChecks
         }
         string duplicate = Manifest("duplicate.json", [Row("same.bin", "old"), Row("SAME.bin", "old")], []);
         Refuses("retirement rejects case-alias manifest ownership", () => Plan(duplicate));
+        Refuses("pure rules share case-alias ownership validation", () => UpgradeRetirementPlanner.CreateRules(File.ReadAllBytes(previous), Hash(previous), File.ReadAllBytes(duplicate), Hash(duplicate)));
         string ancestor = Manifest("ancestor.json", [Row("file", "old"), Row("file/child", "old")], []);
         Refuses("retirement rejects file-ancestor ownership", () => Plan(ancestor));
         string wrongLength = Manifest("negative.json", [new { path = "negative", bytes = -1, sha256 = new string('A', 64) }], []);
@@ -63,6 +78,7 @@ internal static class UpgradeRetirementChecks
         check("candidate type migration never becomes file retirement", Plan(fileToDirectory).Files.All(f => f.RelativePath != "retire.bin"));
         string implicitDirectory = Manifest("implicit-directory.json", [Row("retire.bin/future.dll", "future")], []);
         check("implicit candidate directory migration remains retained", Plan(implicitDirectory).Files.All(f => f.RelativePath != "retire.bin"));
+        check("pure rules preserve implicit file-to-directory candidate paths", UpgradeRetirementPlanner.CreateRules(File.ReadAllBytes(previous), Hash(previous), File.ReadAllBytes(implicitDirectory), Hash(implicitDirectory)).Files.All(f => f.RelativePath != "retire.bin"));
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel(); bool stopped = false;
