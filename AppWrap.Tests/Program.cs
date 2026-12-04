@@ -41,6 +41,13 @@ internal static class Program
         if (args.FirstOrDefault() == "--fail") return 7;
         try
         {
+            if (args.FirstOrDefault() == "--retirement-planner-checks")
+            {
+                if (args.Length != 2) throw new UserInputException("Usage: AppWrap.Tests --retirement-planner-checks <owned-evidence-directory>");
+                UpgradeRetirementChecks.Run(args[1], Check);
+                Console.WriteLine($"PASS: {Passed.Count} focused retirement checks.");
+                return 0;
+            }
             if (args.FirstOrDefault() is "--prepare-owned-portabilization" or "--run-owned-portabilization" or "--run-owned-portabilization-remaining17" or "--run-owned-portabilization-parents2" or "--run-owned-portabilization-parents1")
             {
                 if (args.Length != 4 || args[3] != "--trusted-owned")
@@ -272,6 +279,7 @@ internal static class Program
         AuditChecks.Run(evidence, Check, Reject);
         await PipelineChecks.RunAsync(evidence, Check, Reject);
         SetupDeliveryChecks.Run(root, Check);
+        UpgradeRetirementChecks.Run(evidence, Check);
         await SandboxNativeCaptureChecks.RunAsync(Check);
         OwnedHiveArtifactChecks.Run(evidence, Check);
         PrivateCaptureDiagnosticsChecks.Run(evidence, Check);

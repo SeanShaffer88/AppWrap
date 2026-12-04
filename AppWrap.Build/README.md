@@ -5,6 +5,8 @@ contracts are documented in [PROCESS-LAUNCH.md](PROCESS-LAUNCH.md).
 
 Windows .NET 10 execution module, MIT original code. Depends on Core, Generators and Imaging; no hidden downloads, telemetry or certificate requirement. Explicit installed tool backends are separate from runtime dependencies of packaged applications.
 
+`UpgradeRetirementPlanner.Plan(installedRoot, predecessorManifestPath, predecessorManifestSha256, candidateManifestPath, candidateManifestSha256, token)` is read-only. It validates pinned schema2 distribution manifests, computes predecessor-minus-candidate ownership, and inspects the exact local installation without following links. Only unchanged single-link regular files with the predecessor hash and byte length, and currently empty predecessor-owned directories no longer required by the candidate, become review proposals. Data, modified, untracked, linked and uncertain paths produce retention diagnostics. Incomplete inspection withholds all proposals. Returned file/directory identities describe this snapshot; they grant no future deletion or restoration authority. No cleanup runs, no rollback is claimed, and setup integration is deferred until a separately reviewed execution/revalidation contract exists. Existing beta setup behavior is unchanged.
+
 BuildPlanningService.CreatePlanAsync is the read-only preflight shared by GUI, CLI --dry-run and actual builds. BuildService.ExecutePlanAsync consumes its frozen snapshot, rechecks plan/input/output identities, captures source/branding/tools into owned local scratch and publishes transactionally. Legacy BuildAsync/BuildBothAsync are adapters to this same plan, without a second validation path.
 
 ```csharp
