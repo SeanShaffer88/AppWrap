@@ -18,10 +18,13 @@ Authoring and builds use local tools. Optional Sandboxie setup is opt-in; no run
 - Choose shared artwork or separate application/setup icons and installer left-pane artwork. Converted previews use the build conversion. PAF exports retain artwork and an AppWrap recipe for a private branded backend; the stock PortableApps wizard has different artwork behavior.
 - Review one complete build plan before execution. Batch builds, organization policies, optional local scratch storage, progress, cancellation and recovery use the same planning and publication boundaries.
 - Explicitly test or audit a package afterward. A host observation is identified as such. A request for Sandboxie isolation must not silently become a host run.
+- Audit a portable `.zip` under Sandboxie isolation: its selected app runs in the box and the extracted payload is kept for the next build. A missing Sandboxie install stops the audit; it never falls back to the host.
 
 These are the remediation's delivery requirements. Their implementation and verification status is tracked in the linked checklist, rather than inferred from this overview.
 
 ## Offline operation and trust
+
+Setup's optional Sandboxie component is unchecked by default; selecting it downloads the pinned x64 Sandboxie-Plus release, verifies its SHA-256, and installs it (Windows still asks for UAC approval for its kernel driver). AppWrap works without it; sandboxed audits stop when Sandboxie is unavailable.
 
 AppWrap authoring and building require no account, cloud service, certificate or network access. Required compiler/backend files must already be present and match recorded identities. AppWrap has no telemetry. Generated installers may perform explicitly configured runtime downloads or open an optional developer website.
 

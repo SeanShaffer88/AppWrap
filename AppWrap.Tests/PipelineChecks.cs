@@ -1,5 +1,7 @@
 using System.IO;
+using System.IO.Compression;
 using AppWrap.Build;
+using AppWrap.Build.Audit;
 using AppWrap.Build.Pipeline;
 using AppWrap.Cli;
 using AppWrap.Core;
@@ -142,6 +144,11 @@ public static class PipelineChecks
             && config.Contains(@"FileRootPath=C:\Scratch\box", StringComparison.Ordinal)
             && config.Contains("BlockNetworkFiles=y", StringComparison.Ordinal)
             && config.Contains("AutoRecover=n", StringComparison.Ordinal));
+        var refreshed = SandboxieBoxConfig.UpsertSection("[Other]\r\nEnabled=y\r\n\r\n["+spec.BoxName+"]\r\nFileRootPath=C:\\Old\\box\r\n",
+            spec with {FileRootPath=@"C:\New\box"});
+        check("fallback box config replaces the old root and keeps other boxes", refreshed.Contains("[Other]", StringComparison.Ordinal)
+            && refreshed.Contains(@"FileRootPath=C:\New\box", StringComparison.Ordinal)
+            && !refreshed.Contains(@"FileRootPath=C:\Old\box", StringComparison.Ordinal));
         reject("box config rejects unsafe box names", () => SandboxieBoxConfig.Generate(new SandboxieBoxSpec("bad]name", @"C:\Scratch\box")));
         var harvest = SandboxieHarvest.FromBoxFiles(
             [@"user\Test\AppData\Roaming\VendorX\settings.ini", @"user\Test\AppData\Local\VendorY\cache.db",
@@ -169,6 +176,14 @@ public static class PipelineChecks
         var hiveFindings = RuntimeFindings.FromRegistryChanges(hiveChanges);
         check("box hive changes become registry findings", hiveFindings.Count == 2
             && hiveFindings.Any(f => f.RegistryKeyPath == @"HKCU\Software\Vendor" && f.RegistryValueData == "dark"));
+        var failedRegistryLoad = false;
+        try { SandboxieProvider.EnsureSuccessfulExit("load the Sandboxie registry hive", 1, timedOut: false); }
+        catch (BuildFailureException error) { failedRegistryLoad = error.Message.Contains("stopped instead of claiming a clean result", StringComparison.Ordinal); }
+        check("failed registry-hive loads stop the audit", failedRegistryLoad);
+        var timedOutRegistryLoad = false;
+        try { SandboxieProvider.EnsureSuccessfulExit("load the Sandboxie registry hive", null, timedOut: true); }
+        catch (BuildFailureException) { timedOutRegistryLoad = true; }
+        check("timed-out registry-hive loads stop the audit", timedOutRegistryLoad);
 
         // --- synthesis extensions ------------------------------------------------------------
         var hostReport = new AuditReport(AuditReport.CurrentSchemaVersion, msiPath, AuditSourceKind.MsiPackage, null, "SampleApp.exe",
@@ -229,6 +244,59 @@ public static class PipelineChecks
         check("sandboxie leak test fails on an escaped write", leakyRun.Report.Verdict == TestVerdict.Fail
             && leakyRun.Report.Violations.Any(w => w.Category == WriteCategory.ProfileLeakage));
 
+        // --- sandboxed portable-zip runtime audit ---------------------------------------------
+        var zipPath = Path.Combine(root, "sample.zip");
+        using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+        {
+            var entry = archive.CreateEntry("DemoApp.exe");
+            using var stream = entry.Open();
+            stream.WriteByte(0x4D);
+            stream.WriteByte(0x5A);
+        }
+        var payloadOutput = Path.Combine(root, "zip-payload-output");
+        var zipSandbox = new FakeSandbox(leak: false);
+        var zipRuntime = await RuntimeAuditor.RunSandboxedAsync(
+            new RuntimeAuditRequest(zipPath, PayloadOutputDirectory: payloadOutput),
+            zipSandbox, new WindowsMsiReader(), CancellationToken.None);
+        check("zip runtime audit launches its main executable in the sandbox and keeps payload",
+            zipRuntime.Report.MainExecutable == "DemoApp.exe"
+            && zipRuntime.Report.PayloadFolder == payloadOutput
+            && File.Exists(Path.Combine(payloadOutput, "DemoApp.exe"))
+            && zipSandbox.Runs.Any(run => Path.GetFileName(run.Executable) == "DemoApp.exe"
+                && run.WorkingDirectory is not null));
+        foreach(string releaseStatus in new[]{"Retained","Unknown","Throw","Removed"})
+        foreach(bool cancelled in new[]{false,true})
+        {
+            var retainedPayload=Path.Combine(root,"zip-failure-"+releaseStatus+"-"+cancelled);
+            using var cancellation=new CancellationTokenSource();
+            var failure=new FakeSandbox(false,runFailure:()=>
+            {
+                if(cancelled){cancellation.Cancel();throw new OperationCanceledException(cancellation.Token);}
+                throw new IOException("Owned fake-provider failure; no app was run.");
+            },releaseStatus:releaseStatus);
+            Exception? observed=null;
+            try{await RuntimeAuditor.RunSandboxedAsync(new RuntimeAuditRequest(zipPath,PayloadOutputDirectory:retainedPayload),failure,new WindowsMsiReader(),cancellation.Token);}
+            catch(Exception error)when(error is IOException or OperationCanceledException){observed=error;}
+            var cleanup=observed==null?null:OperationCleanup.GetOutcome(observed);
+            check("zip failure keeps original cancellation/failure identity: "+releaseStatus+"/"+cancelled,
+                cancelled?observed is OperationCanceledException:observed is IOException);
+            check("zip failure deletes payload only after confirmed sandbox removal: "+releaseStatus+"/"+cancelled,
+                releaseStatus=="Removed"?!Directory.Exists(retainedPayload):File.Exists(Path.Combine(retainedPayload,"DemoApp.exe"))&&cleanup?.RetainedPaths.Contains(retainedPayload,StringComparer.OrdinalIgnoreCase)==true);
+        }
+        var unavailableSandbox = new FakeSandbox(leak: false, available: false);
+        var sandboxMissingFailsClosed = false;
+        try
+        {
+            await RuntimeAuditor.RunSandboxedAsync(
+                new RuntimeAuditRequest(zipPath, PayloadOutputDirectory: Path.Combine(root, "not-created")),
+                unavailableSandbox, new WindowsMsiReader(), CancellationToken.None);
+        }
+        catch (BuildFailureException error)
+        {
+            sandboxMissingFailsClosed = error.Message.Contains("will not fall back", StringComparison.OrdinalIgnoreCase);
+        }
+        check("missing Sandboxie never runs zip app on host", sandboxMissingFailsClosed && unavailableSandbox.Runs.Count == 0);
+
         // --- cli flags ----------------------------------------------------------------------------
         check("cli parses the new audit flags", CliArguments.Parse(["audit", "setup.exe", "--runtime", "--sandboxie"]).Has("sandboxie")
             && CliArguments.Parse(["audit", "setup.exe", "--engines"]).Has("engines")
@@ -253,12 +321,18 @@ public static class PipelineChecks
     /// harness's redirected profile (the sibling of the package copy),
     /// simulating an escape the verdict must catch.
     /// </summary>
-    private sealed class FakeSandbox(bool leak) : ISandboxProvider
+    private sealed class FakeSandbox(bool leak, bool available = true,Action? runFailure=null,string releaseStatus="Unknown") : ISandboxProvider
     {
-        public bool IsAvailable => true;
+        public List<(string Executable, string? WorkingDirectory)> Runs { get; } = [];
+        public bool IsAvailable => available;
 
         public Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token)
+            => RunAsync(spec, executable, arguments, timeout, token, null);
+
+        public Task<SandboxRunOutcome> RunAsync(SandboxieBoxSpec spec, string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken token, string? workingDirectory)
         {
+            Runs.Add((executable, workingDirectory));
+            runFailure?.Invoke();
             if (leak)
             {
                 var profile = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!, "..", "profile", "AppData", "Roaming", "Escaped"));
@@ -271,5 +345,8 @@ public static class PipelineChecks
         public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec) => [];
 
         public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token) => RegistrySnapshot.Empty;
+        public Task<CleanupOutcome> ReleaseAsync(SandboxieBoxSpec spec,CancellationToken token)=>releaseStatus=="Throw"
+            ? throw new IOException("Owned fake release failure.")
+            : Task.FromResult(new CleanupOutcome(releaseStatus,releaseStatus=="Removed"?[]:[spec.FileRootPath],[]));
     }
 }

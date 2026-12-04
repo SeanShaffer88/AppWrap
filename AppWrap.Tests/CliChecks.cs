@@ -141,6 +141,34 @@ internal static class CliChecks
         var profileBad = await CommandRouter.ExecuteAsync(CliArguments.Parse(["profile", "validate", badProfile]), environment, CancellationToken.None);
         check("cli profile invalid is validation failure", profileBad.ExitCode == 3 && profileBad.Diagnostics.Any(d => d.Code == "UnknownSection"));
 
+        // --- Project previews and fail-closed dry-run dispatch -----------------
+        var previewParent = Path.Combine(evidence, "plan-only-parent");
+        var preview = Path.Combine(previewParent, "blank");
+        var blankPlan = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["project", "create", preview, "--name", "Preview App", "--advanced", "--dry-run", "--json"]), environment, CancellationToken.None);
+        check("cli blank template preview is read-only", blankPlan.ExitCode == 0 &&
+            blankPlan.Data!["appId"]!.GetValue<string>() == "PreviewAppPortable" &&
+            blankPlan.Data["advancedMode"]!.GetValue<bool>() &&
+            blankPlan.Data["dryRun"]!.GetValue<bool>() && !Directory.Exists(previewParent));
+        var blocked = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["project", "create", fixture, "--dry-run"]), environment, CancellationToken.None);
+        check("cli blank template preview rejects a non-empty destination", blocked.ExitCode == 3);
+        var wrapped = Path.Combine(evidence, "wrapped-preview");
+        Directory.CreateDirectory(wrapped);
+        var wrappedPlan = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["project", "create", wrapped, "--template", "wrapped", "--dry-run"]), environment, CancellationToken.None);
+        check("cli wrapped template preview is read-only", wrappedPlan.ExitCode == 0 &&
+            wrappedPlan.Data!["inferred"]!.GetValue<bool>() &&
+            wrappedPlan.Data["dryRun"]!.GetValue<bool>() && !File.Exists(ProjectStore.PathFor(wrapped)));
+        var refusedWrite = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["config", "set", fixture, "appinfo", "Details", "Publisher", "must not write", "--dry-run"]), environment, CancellationToken.None);
+        check("cli dry-run cannot silently write a setting", refusedWrite.ExitCode == 2 &&
+            ProjectConfigWorkspace.Open(ProjectSession.Open(fixture)).GetField(ProjectDocumentKind.AppInfo, "Details", "Publisher") == "CLI Test Publisher"
+            && originalAppInfo.SequenceEqual(File.ReadAllBytes(Path.Combine(fixture, PafLayout.AppInfoPath))));
+        var refusedAudit = await CommandRouter.ExecuteAsync(
+            CliArguments.Parse(["audit", Path.Combine(evidence, "missing.exe"), "--runtime", "--dry-run"]), environment, CancellationToken.None);
+        check("cli dry-run rejects runtime audit before dispatch", refusedAudit.ExitCode == 2);
+
         // --- Dry-run build writes nothing ------------------------------------
         var source = Path.Combine(evidence, "cli-source");
         Directory.CreateDirectory(source);
@@ -168,6 +196,7 @@ internal static class CliChecks
         var describedBuild = commandHelp.Data!["commands"]!.AsArray().Single()!;
         check("cli JSON command help lists the options", commandHelp.ExitCode == 0
             && describedBuild["name"]!.GetValue<string>() == "build"
+            && describedBuild["supportsDryRun"]!.GetValue<bool>()
             && describedBuild["options"]!.AsArray().Any(option =>
                 option!["name"]!.GetValue<string>() == "--source" && option["takesValue"]!.GetValue<bool>()));
 
@@ -201,6 +230,10 @@ internal static class CliChecks
         var before = TreeState(root);
         (string Root, string Name, string AppId, string SpecVersion) apiPlan = ProjectScaffolder.PlanBlank(nested, " API Preview ", "3.8");
         check("public PlanBlank exact API plans nested parents without mutation", apiPlan == (Path.GetFullPath(nested), "API Preview", "APIPreviewPortable", "3.8") && TreeState(root) == before);
+        bool invalidSpecRefused = false;
+        try { _ = ProjectScaffolder.PlanBlank(nested, "API Preview", "3.8\ninvalid"); }
+        catch (UserInputException) { invalidSpecRefused = true; }
+        check("public PlanBlank retains PAF specification validation without mutation", invalidSpecRefused && TreeState(root) == before);
         var blank = await Preview("project", "create", nested, "--name", "Preview App", "--advanced", "--dry-run", "--json");
         check("blank preview returns complete identity without creating any tree", blank.ExitCode == 0 && blank.Data!["dryRun"]!.GetValue<bool>()
             && blank.Data["appId"]!.GetValue<string>() == "PreviewAppPortable" && blank.Data["advancedMode"]!.GetValue<bool>()

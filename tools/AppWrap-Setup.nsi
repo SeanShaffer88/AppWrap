@@ -74,8 +74,8 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) Sean Shaffer. MIT License."
 
 Var SandboxieNote
 
-!define MUI_ICON "..\AppWrap.Gui\Assets\AppWrap.ico"
-!define MUI_UNICON "..\AppWrap.Gui\Assets\AppWrap.ico"
+!define MUI_ICON "../AppWrap.Gui/Assets/AppWrap.ico"
+!define MUI_UNICON "../AppWrap.Gui/Assets/AppWrap.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\AppWrap.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open AppWrap"
 
@@ -221,6 +221,14 @@ FunctionEnd
 Function AppWrapFinishShow
   ${If} $SandboxieNote != ""
     SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:$SandboxieNote"
+  ${EndIf}
+FunctionEnd
+
+Function .onInit
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "PROCESSOR_ARCHITECTURE"
+  ${If} $0 != "AMD64"
+    MessageBox MB_ICONSTOP "AppWrap supports Windows 11 x64 only. This installer requires x64 Windows."
+    Abort
   ${EndIf}
 FunctionEnd
 

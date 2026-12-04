@@ -11,7 +11,8 @@ internal static class MsiSerializationChecks
         string msi = Path.Combine(Environment.SystemDirectory, "msiexec.exe");
         const string source = @"C:\owned package\input.msi";
         var method = typeof(SandboxieProvider).GetMethod("SerializeOrdinaryStartLaunch", BindingFlags.NonPublic | BindingFlags.Static)!;
-        string Text(string executable, params string[] arguments) => (string)method.Invoke(null, [start, box, executable, arguments])!;
+        string WithDirectory(string executable, string[] arguments, string? directory) => (string)method.Invoke(null, [start, box, executable, arguments, directory])!;
+        string Text(string executable, params string[] arguments) => WithDirectory(executable, arguments, null);
         string Expected(string executable, string tail) => "/box:" + box + " /wait \"" + executable + "\" " + tail;
         bool Refused(string executable, params string[] arguments)
         {
@@ -47,6 +48,19 @@ internal static class MsiSerializationChecks
         int capacity = 16384 - nativePrefix.Length - baseTail.Length - 1;
         check("MSI final reconstruction accepts its exact existing aggregate boundary", Text(msi, "/i", source, safe + new string('x', capacity)).Length > 0);
         check("MSI final reconstruction refuses one unit beyond the existing bound", Refused(msi, "/i", source, safe + new string('x', capacity + 1)));
+        check("ordinary null directory retains the original Start directory reconstruction", Text(msi, "/i", source)
+            == WithDirectory(msi, ["/i", source], Path.GetDirectoryName(start)));
+        check("ordinary explicit payload directory preserves typed MSI command text", WithDirectory(msi, ["/i", source, "NAME=Acme Widgets"], @"C:\owned payload")
+            == Text(msi, "/i", source, "NAME=Acme Widgets"));
+        bool DirectoryRefused(string directory, params string[] selectedArguments)
+        {
+            try { _ = WithDirectory(msi, selectedArguments.Length == 0 ? ["/i", source] : selectedArguments, directory); return false; }
+            catch (TargetInvocationException error) when (error.InnerException is UserInputException) { return true; }
+        }
+        check("ordinary explicit directory participates in Start reconstruction bounds", DirectoryRefused(@"C:\" + new string('x', 1017)));
+        check("ordinary directory accepts its exact native path boundary", !DirectoryRefused(@"C:\" + new string('x', 1016)));
+        check("ordinary longer directory cannot bypass the aggregate command bound",
+            DirectoryRefused(Path.GetDirectoryName(start)! + @"\payload-directory", "/i", source, safe + new string('x', capacity)));
         // These are source/grammar fixtures. Actual owned MSI installation remains a separate runtime gate.
     }
 }

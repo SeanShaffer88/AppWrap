@@ -413,7 +413,7 @@ public sealed partial class SandboxieProvider
 
     private async Task<SandboxRunOutcome> RunCapturedCoreAsync(SandboxCaptureLease lease, string executable, IReadOnlyList<string> arguments,
         IReadOnlyDictionary<string, string> environment, TimeSpan timeout, CancellationToken token, SandboxCaptureRunPurpose purpose,
-        IReadOnlyDictionary<string, string>? applicationEnvironment)
+        IReadOnlyDictionary<string, string>? applicationEnvironment, string? startWorkingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(lease); ArgumentNullException.ThrowIfNull(arguments); ArgumentNullException.ThrowIfNull(environment);
         if (!Enum.IsDefined(purpose)) throw new UserInputException("Choose a declared isolated run purpose.");
@@ -449,7 +449,7 @@ public sealed partial class SandboxieProvider
             if (state.Spec.RegistryDeletionMode == RegistryDeletionMode.PackagedValidationV2 && purpose == SandboxCaptureRunPurpose.Exercise)
                 state.ValidationLaunchAttempted = true; // Sticky per-issued lease; canonical helpers use Extraction.
             run = applicationEnvironment == null
-                ? ProcessRunner.RunIsolatedRawWithRootExitAsync(StartExe, SerializeOrdinaryStartLaunch(StartExe, lease.BoxName, executable, arguments), installPath!, deadline.Token, timeout, env,
+                ? ProcessRunner.RunIsolatedRawWithRootExitAsync(StartExe, SerializeOrdinaryStartLaunch(StartExe, lease.BoxName, executable, arguments, startWorkingDirectory), startWorkingDirectory ?? installPath!, deadline.Token, timeout, env,
                     exit => launcherExited.TrySetResult(exit))
                 : ProcessRunner.RunIsolatedRawWithRootExitAsync(StartExe, SerializeBoxedApplicationLaunch(StartExe, lease.BoxName, executable, arguments, innerEnvironment!),
                     installPath!, deadline.Token, timeout, env, exit => launcherExited.TrySetResult(exit));
@@ -618,14 +618,14 @@ public sealed partial class SandboxieProvider
         ValidateStartReconstruction(pinnedStart, Path.GetDirectoryName(pinnedStart)!, boxName, child.ToString());
         return "/box:" + boxName + " /wait " + child;
     }
-    private static string SerializeOrdinaryStartLaunch(string pinnedStart, string boxName, string executable, IReadOnlyList<string> arguments)
+    private static string SerializeOrdinaryStartLaunch(string pinnedStart, string boxName, string executable, IReadOnlyList<string> arguments, string? currentDirectory = null)
     {
         var child = new StringBuilder(QuoteWindowsArgument(executable));
         if (executable.Equals(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), StringComparison.OrdinalIgnoreCase))
             child.Append(' ').Append(SerializeMsiInstallArguments(arguments));
         else
             foreach (var argument in arguments) child.Append(' ').Append(QuoteWindowsArgument(argument));
-        ValidateStartReconstruction(pinnedStart, Path.GetDirectoryName(pinnedStart)!, boxName, child.ToString());
+        ValidateStartReconstruction(pinnedStart, currentDirectory ?? Path.GetDirectoryName(pinnedStart)!, boxName, child.ToString());
         return "/box:" + boxName + " /wait " + child;
     }
     private static string SerializeMsiInstallArguments(IReadOnlyList<string> arguments)

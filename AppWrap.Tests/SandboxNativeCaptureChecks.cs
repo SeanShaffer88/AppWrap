@@ -807,7 +807,7 @@ internal static class SandboxNativeCaptureChecks
         check("Start native reconstruction includes actual CWD and module native buffer limits", !Accept("x", new string('x', 1020)) && !Accept("x", cwd, new string('x', 260)));
         var ordinary = typeof(SandboxieProvider).GetMethod("SerializeOrdinaryStartLaunch", flags)!;
         bool ordinaryRejected = false;
-        try { ordinary.Invoke(null, [start, box.BoxName, @"C:\fixture.exe", new[] { new string('x', 16300) }]); }
+        try { ordinary.Invoke(null, [start, box.BoxName, @"C:\fixture.exe", new[] { new string('x', 16300) }, null]); }
         catch (TargetInvocationException error) when (error.InnerException is UserInputException) { ordinaryRejected = true; }
         check("ordinary sandbox launches share the native reconstruction bound before Start creation", ordinaryRejected);
     }
