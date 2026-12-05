@@ -100,6 +100,16 @@ internal static class Program
                 Console.WriteLine("RESULT: " + Passed.Count + " PAL argument and inert source-bundle checks passed. Evidence: " + evidence);
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--check-pal-source-regressions")
+            {
+                var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+                var evidence = Path.GetFullPath(Path.Combine(root, "../AppWrap-verification", "pal-source-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
+                InputRules.SafePath(evidence); Directory.CreateDirectory(evidence);
+                PalChecks.Run(Check, Reject);
+                BundleChecks.RunAsync(evidence, Check).GetAwaiter().GetResult();
+                Console.WriteLine("RESULT: " + Passed.Count + " PAL argument and inert source-bundle checks passed. Evidence: " + evidence);
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--check-portabilization-failures")
             {
                 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
