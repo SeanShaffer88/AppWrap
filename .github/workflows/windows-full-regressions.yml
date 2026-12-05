@@ -99,7 +99,7 @@ jobs:
             New-Item -ItemType Directory -Path $parent -Force | Out-Null
             Copy-Item -LiteralPath $file.FullName -Destination $target
           }
-          $required = @('innosetup\ISCC.exe', 'engines\7zip\7za.exe', 'portableapps\AppWrapPackagingBuilder.exe', 'portableapps\App\nsis\makensis.exe', 'pal\App\NSIS\makensis.exe')
+          $required = @('innosetup\ISCC.exe', 'portableapps\AppWrapPackagingBuilder.exe', 'portableapps\App\nsis\makensis.exe', 'pal\App\NSIS\makensis.exe')
           foreach ($relative in $required) {
             if (-not (Test-Path -LiteralPath (Join-Path $targetThirdParty $relative) -PathType Leaf)) { throw "Required pinned compiler/tool is missing: $relative" }
           }
@@ -108,7 +108,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tests = Join-Path $env:GITHUB_WORKSPACE 'AppWrap.Tests\bin\Release\net10.0-windows\AppWrap.Tests.exe'
-          $sevenZip = Join-Path $env:GITHUB_WORKSPACE 'third_party\engines\7zip\7za.exe'
+          $sevenZipCommand = Get-Command '7z.exe' -CommandType Application -ErrorAction SilentlyContinue
+          if ($null -eq $sevenZipCommand) { throw 'The hosted Windows image needs full 7-Zip to inspect the NSIS PAF package; bundled 7za has reduced format support.' }
+          $sevenZip = $sevenZipCommand.Source
+          $sevenZipDll = Join-Path ([IO.Path]::GetDirectoryName($sevenZip)) '7z.dll'
+          if (-not (Test-Path -LiteralPath $sevenZipDll -PathType Leaf)) { throw 'The hosted full 7-Zip console is missing 7z.dll.' }
+          Write-Output "Using full 7-Zip console: $sevenZip"
           $testLog = Join-Path $env:RUNNER_TEMP 'appwrap-full-regression.log'
           & $tests $env:GITHUB_WORKSPACE $sevenZip 2>&1 | Tee-Object -FilePath $testLog
           $testExit = $LASTEXITCODE
