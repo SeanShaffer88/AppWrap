@@ -268,6 +268,8 @@ internal static class Program
         {
             var extracted = Path.Combine(evidence, "extracted");
             var extract = await ProcessRunner.RunAsync(args[1], ["x", "-y", "-o" + extracted, custom.OutputPath], evidence, CancellationToken.None);
+            if (extract.ExitCode != 0)
+                Console.Error.WriteLine($"Portable archive extraction failed with exit code {extract.ExitCode}:{Environment.NewLine}{extract.Log}");
             Check("portable static archive extraction", extract.ExitCode == 0);
             foreach (var path in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
             {
