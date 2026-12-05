@@ -13,7 +13,7 @@ jobs:
   compile:
     name: Release compile
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -37,3 +37,8 @@ jobs:
       - name: Compile Release
         shell: pwsh
         run: dotnet build AppWrap.sln -c Release --no-restore -p:NuGetAudit=false --disable-build-servers
+      - name: Run Windows regression suite
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE\AppWrap.Tests\bin\Release\net10.0-windows\AppWrap.Tests.exe" "$env:GITHUB_WORKSPACE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
