@@ -99,7 +99,7 @@ jobs:
             New-Item -ItemType Directory -Path $parent -Force | Out-Null
             Copy-Item -LiteralPath $file.FullName -Destination $target
           }
-          $required = @('innosetup\ISCC.exe', 'portableapps\AppWrapPackagingBuilder.exe', 'portableapps\App\nsis\makensis.exe', 'pal\App\NSIS\makensis.exe')
+          $required = @('innosetup\ISCC.exe', 'engines\7zip\7za.exe', 'portableapps\AppWrapPackagingBuilder.exe', 'portableapps\App\nsis\makensis.exe', 'pal\App\NSIS\makensis.exe')
           foreach ($relative in $required) {
             if (-not (Test-Path -LiteralPath (Join-Path $targetThirdParty $relative) -PathType Leaf)) { throw "Required pinned compiler/tool is missing: $relative" }
           }
@@ -108,12 +108,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tests = Join-Path $env:GITHUB_WORKSPACE 'AppWrap.Tests\bin\Release\net10.0-windows\AppWrap.Tests.exe'
-          $sevenZipCommand = Get-Command '7z.exe' -CommandType Application -ErrorAction SilentlyContinue
-          if ($null -eq $sevenZipCommand) { throw 'The hosted Windows image needs full 7-Zip to inspect the NSIS PAF package; bundled 7za has reduced format support.' }
-          $sevenZip = $sevenZipCommand.Source
-          $sevenZipDll = Join-Path ([IO.Path]::GetDirectoryName($sevenZip)) '7z.dll'
-          if (-not (Test-Path -LiteralPath $sevenZipDll -PathType Leaf)) { throw 'The hosted full 7-Zip console is missing 7z.dll.' }
-          Write-Output "Using full 7-Zip console: $sevenZip"
+          $extractor = Join-Path $env:GITHUB_WORKSPACE 'third_party\engines\7zip\7za.exe'
+          $archiveUrl = 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe'
+          $expectedArchiveSha256 = '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'
+          $archivePath = Join-Path $env:RUNNER_TEMP '7z2606-x64.exe'
+          $extractRoot = Join-Path $env:RUNNER_TEMP 'appwrap-full-7zip-26.06'
+          if ((Test-Path -LiteralPath $archivePath) -or (Test-Path -LiteralPath $extractRoot)) { throw 'Use fresh temporary paths for the pinned 7-Zip files.' }
+          Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath
+          $archiveSha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($archiveSha256 -ne $expectedArchiveSha256) { throw 'Official 7-Zip x64 asset SHA-256 mismatch; do not extract or run it.' }
+          New-Item -ItemType Directory -Path $extractRoot | Out-Null
+          $extractLog = Join-Path $env:RUNNER_TEMP 'extract-pinned-7zip.log'
+          & $extractor 'x' '-y' "-o$extractRoot" $archivePath 2>&1 | Tee-Object -FilePath $extractLog
+          $extractExit = $LASTEXITCODE
+          if ($extractExit -ne 0) { throw "Pinned 7-Zip asset extraction failed with exit code $extractExit." }
+          $sevenZipCandidates = @(Get-ChildItem -LiteralPath $extractRoot -Filter '7z.exe' -File -Recurse -Force | Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName '7z.dll') -PathType Leaf })
+          if ($sevenZipCandidates.Count -ne 1) { throw 'Pinned x64 7-Zip asset did not yield exactly one complete 7z.exe and 7z.dll pair.' }
+          $sevenZip = $sevenZipCandidates[0].FullName
+          Write-Output "Using hash-verified full 7-Zip console: $sevenZip"
           $testLog = Join-Path $env:RUNNER_TEMP 'appwrap-full-regression.log'
           & $tests $env:GITHUB_WORKSPACE $sevenZip 2>&1 | Tee-Object -FilePath $testLog
           $testExit = $LASTEXITCODE
