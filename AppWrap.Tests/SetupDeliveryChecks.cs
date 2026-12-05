@@ -9,10 +9,20 @@ internal static class SetupDeliveryChecks
         var script = File.ReadAllText(Path.Combine(repository, "tools", "AppWrap-Setup.nsi"));
         var pin = SandboxieLock.Pinned;
         var x64 = pin.AssetFor("x64")!;
-        check("optional setup version URL and hash mirror the supported canonical pin",
+        check("optional setup publishes only the supported x64 URL and hash",
             script.Contains($"!define SBIE_VERSION \"{pin.Version}\"", StringComparison.Ordinal)
             && script.Contains($"!define SBIE_URL_X64 \"{x64.DownloadUrl}\"", StringComparison.Ordinal)
-            && script.Contains($"!define SBIE_SHA256_X64 \"{x64.Sha256}\"", StringComparison.Ordinal));
+            && script.Contains($"!define SBIE_SHA256_X64 \"{x64.Sha256}\"", StringComparison.Ordinal)
+            && !script.Contains("SBIE_URL_ARM64", StringComparison.Ordinal)
+            && !script.Contains("Sandboxie-Plus-ARM64", StringComparison.Ordinal));
+        var architectureStart = script.IndexOf("Function AppWrapCheckArchitecture", StringComparison.Ordinal);
+        var architectureEnd = architectureStart < 0 ? -1 : script.IndexOf("FunctionEnd", architectureStart, StringComparison.Ordinal);
+        var architectureBody = architectureEnd > architectureStart ? script[architectureStart..architectureEnd] : "";
+        check("AppWrap setup refuses non-AMD64 hosts before installation",
+            architectureBody.Contains("PROCESSOR_ARCHITECTURE", StringComparison.Ordinal)
+            && architectureBody.Contains("${If} $0 != \"AMD64\"", StringComparison.Ordinal)
+            && architectureBody.Contains("Abort", StringComparison.Ordinal)
+            && script.Contains("Call AppWrapCheckArchitecture", StringComparison.Ordinal));
         check("optional setup stays unchecked and is labelled missing-only with network driver effects",
             script.Contains("Section /o \"Optional Sandboxie-Plus (missing only; download/driver/admin)\"", StringComparison.Ordinal)
             && script.Contains("${GetOptions} $R0 \"/INSTALLSANDBOXIE\" $R1", StringComparison.Ordinal));

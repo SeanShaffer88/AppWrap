@@ -88,6 +88,16 @@ internal static class Program
             }
             if (args.Length == 1 && args[0] == "--check-sandbox-publisher")
             { SandboxNativeCaptureChecks.PublisherIdentityCases(Check); return 0; }
+            if (args.Length == 1 && args[0] == "--check-x64-only")
+            {
+                var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));
+                var evidence = Path.GetFullPath(Path.Combine(root, "../AppWrap-verification", "x64-only-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmss") + "-" + Guid.NewGuid().ToString("N")[..6]));
+                InputRules.SafePath(evidence); Directory.CreateDirectory(evidence);
+                PipelineChecks.RunAsync(evidence, Check, Reject).GetAwaiter().GetResult();
+                SetupDeliveryChecks.Run(root, Check);
+                Console.WriteLine("RESULT: " + Passed.Count + " x64 architecture and setup checks passed. Evidence: " + evidence);
+                return 0;
+            }
             if (args.Length == 1 && args[0] == "--check-pal-arguments")
             {
                 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../"));

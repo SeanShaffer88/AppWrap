@@ -46,6 +46,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $tests '--check-sandbox-publisher'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $tests '--check-x64-only'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $tests '--check-pal-source-regressions'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $tests '--check-portabilization-failures'
