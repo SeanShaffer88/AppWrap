@@ -38,7 +38,11 @@ internal static class OwnedSystemAbiChecks
 
     internal static void Run(string evidence, Action<string, bool> check)
     {
-        PluginIdentityCases(evidence, check);
+        var backend = Path.Combine(Environment.CurrentDirectory, "third_party", "pal");
+        if (File.Exists(Path.Combine(backend, PalSystemPlugin.RelativePath)))
+            PluginIdentityCases(evidence, check);
+        else
+            Console.WriteLine("SKIP: exact pinned PAL System.dll identity and shadow-path checks require the prepared PAL backend.");
         foreach (var kind in new[] { "REG_SZ", "REG_DWORD" })
         {
             var generated = PortabilizationValueRecipe.Generate([new("HKCU\\Software\\OwnedSystemAbi\\Shared", "Setting", kind, "Shared",
