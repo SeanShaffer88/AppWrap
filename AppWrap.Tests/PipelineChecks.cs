@@ -36,7 +36,8 @@ public static class PipelineChecks
         check("sandboxie x64 asset matches the official supported release hash", x64.FileName == "Sandboxie-Plus-x64-v1.19.1.exe"
             && x64.DownloadUrl.EndsWith("/v1.19.1/Sandboxie-Plus-x64-v1.19.1.exe", StringComparison.Ordinal)
             && string.Equals(x64.Sha256, "443B528766F4E6448632FD94AFA7DF5D9E1C52E13940DB79139D4070DA3AA384", StringComparison.OrdinalIgnoreCase) && x64.Sha256Verified);
-        check("sandboxie arm64 asset has no pinned hash yet", sbie.AssetFor("ARM64") is { Sha256: null });
+        check("sandboxie lock offers x64 only and declines other architectures",
+            sbie.Assets.Count == 1 && sbie.AssetFor("ARM64") is null && sbie.AssetFor("x86") is null);
         check("sandboxie detection facts match the official installer", sbie.UninstallKeyPath.EndsWith(@"Uninstall\Sandboxie-Plus_is1", StringComparison.Ordinal)
             && sbie.ServiceKeyPath.EndsWith(@"Services\SbieSvc", StringComparison.Ordinal));
         check("engine lock pins all three engines", ExtractionEngineLock.Pinned.Count == 3

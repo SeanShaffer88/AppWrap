@@ -64,11 +64,10 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) Sean Shaffer. MIT License."
 
 ; --- Sandboxie-Plus bootstrap pin (pipeline stage 0) ---------------------
 ; These values mirror SandboxieLock.Pinned and the exact supported 1.19.1/core 5.74.1 adapter.
-; The x64 SHA256 matches the official release asset; no ARM64 adapter/hash is qualified.
+; Only Windows x64 is supported; non-AMD64 hosts are refused before optional bootstrap.
 ; This download is optional setup runtime work, never authoring/building.
 !define SBIE_VERSION "1.19.1"
 !define SBIE_URL_X64 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-x64-v1.19.1.exe"
-!define SBIE_URL_ARM64 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-ARM64-v1.19.1.exe"
 !define SBIE_SHA256_X64 "443b528766f4e6448632fd94afa7df5d9e1c52e13940db79139d4070da3aa384"
 !define SBIE_SILENT_ARGS "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"
 

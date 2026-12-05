@@ -10,11 +10,11 @@ public enum ExtractionEngineKind { SevenZip, InnoExtract, LessMsi }
 /// identity is not runtime qualification. The setup download occurs only when
 /// the user explicitly selects the optional network/driver component; existing
 /// unsupported, partial or unreadable installations are retained for manual
-/// compatible setup. No ARM64 hash/adapter is qualified, so it is not bootstrapped.
+/// compatible setup. Only the verified x64 installer is offered; other architectures are refused.
 /// </summary>
 public sealed record SandboxieAsset(string Architecture, string FileName, string DownloadUrl, string? Sha256, bool Sha256Verified);
 
-/// <summary>The Sandboxie-Plus pin: exact supported version, per-architecture installers, detection and silent-install facts.</summary>
+/// <summary>The Sandboxie-Plus pin: supported x64 installer, detection and silent-install facts.</summary>
 public sealed record SandboxieLock(
     string Version,
     string ReleaseTag,
@@ -34,9 +34,6 @@ public sealed record SandboxieLock(
             new SandboxieAsset("x64", "Sandboxie-Plus-x64-v1.19.1.exe",
                 "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-x64-v1.19.1.exe",
                 "443b528766f4e6448632fd94afa7df5d9e1c52e13940db79139d4070da3aa384", Sha256Verified: true),
-            new SandboxieAsset("ARM64", "Sandboxie-Plus-ARM64-v1.19.1.exe",
-                "https://github.com/sandboxie-plus/Sandboxie/releases/download/v1.19.1/Sandboxie-Plus-ARM64-v1.19.1.exe",
-                null, Sha256Verified: false),
         ],
         "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-",
         @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sandboxie-Plus_is1",

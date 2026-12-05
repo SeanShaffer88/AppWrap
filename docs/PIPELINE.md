@@ -41,7 +41,7 @@ Sandboxie-Plus is optional. Default AppWrap Setup does not download or install i
   `HKLM\SYSTEM\CurrentControlSet\Services`, and `Start.exe` in the
   install folder (default `C:\Program Files\Sandboxie-Plus`).
 
-A selected bootstrap uses the pinned architecture-specific official release URL and verifies the recorded SHA-256. The x64 installer hash matches the official release asset; hashes identify bytes and do not prove runtime readiness. No ARM64 hash is pinned, so that bootstrap remains refused. Failure leaves AppWrap installed, records the dependency failure locally, and makes requested isolated execution unavailable. There is no implicit host fallback or hidden elevation inside authoring/building.
+The optional bootstrap supports Windows x64 only. It downloads the pinned official x64 release and verifies its SHA-256 before launch; every non-AMD64 host is refused before download. A matching hash identifies the bytes, not runtime readiness. Failure leaves AppWrap installed, records the dependency failure locally, and makes requested isolated execution unavailable. There is no implicit host fallback or hidden elevation inside authoring/building.
 
 ### The Sandboxie lock
 
@@ -53,11 +53,10 @@ three places (lock, script, this table) together.
 | Fact | Value |
 | --- | --- |
 | Pinned release | Sandboxie-Plus **1.19.1** (Classic core 5.74.1), exact supported x64 adapter |
+| Supported architecture | Windows x64 only |
 | Release page | https://github.com/sandboxie-plus/Sandboxie/releases/tag/v1.19.1 |
 | x64 asset | `Sandboxie-Plus-x64-v1.19.1.exe` |
-| ARM64 asset | `Sandboxie-Plus-ARM64-v1.19.1.exe` (name per the official installer script's OutputBaseFilename pattern) |
 | x64 SHA-256 | `443B528766F4E6448632FD94AFA7DF5D9E1C52E13940DB79139D4070DA3AA384` — matched to the official v1.19.1 x64 Plus release asset; the optional bootstrap refuses a mismatch. This does not qualify installed file signatures, services, policy or runtime behavior. |
-| ARM64 SHA-256 | Not pinned (bootstrap refuses automatic install on ARM64) |
 | Silent form | Inno Setup: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` |
 | Source and license | Separate GPL-3.0 vendor dependency. This AppWrap release does not embed its installer or source archive. The explicit optional setup component downloads the pinned official installer; that vendor distribution supplies its license and source information. |
 
