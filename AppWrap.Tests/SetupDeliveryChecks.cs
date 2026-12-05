@@ -84,9 +84,12 @@ internal static class SetupDeliveryChecks
         check("canonical distribution inventories root source-access notice with original notices",
             publisher.Contains("@('README.md','LICENSE','THIRD-PARTY-NOTICES.md','SOURCE-AVAILABILITY.md')", StringComparison.Ordinal));
         var version = XDocument.Load(Path.Combine(repository, "Directory.Build.props")).Descendants("Version").Single().Value;
-        var sourceUrl = $"https://github.com/SeanShaffer88/AppWrap/releases/download/v{version}/AppWrap-{version}-source.zip";
+        var sourceUrl = $"https://github.com/SeanShaffer88/AppWrap/releases/download/v{version}/AppWrap-source.zip";
+        var checksumUrl = $"https://github.com/SeanShaffer88/AppWrap/releases/download/v{version}/SHA256SUMS-v{version}.txt";
         foreach (var relative in new[] { "SOURCE-AVAILABILITY.md", "third_party/sources/README.md", "third_party/sources/manifest.json" })
-            check("source-access notice targets the current release: " + relative,
+            check("source-access notice targets the published source asset: " + relative,
                 File.ReadAllText(Path.Combine(repository, relative)).Contains(sourceUrl, StringComparison.Ordinal));
+        check("source-access notice targets the published checksums",
+            File.ReadAllText(Path.Combine(repository, "SOURCE-AVAILABILITY.md")).Contains(checksumUrl, StringComparison.Ordinal));
     }
 }

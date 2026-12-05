@@ -93,7 +93,7 @@
   ],
   "sourceAvailability": {
     "notice": "SOURCE-AVAILABILITY.md",
-    "releaseSourceUrl": "https://github.com/SeanShaffer88/AppWrap/releases/download/v0.4.0-beta.1/AppWrap-0.4.0-beta.1-source.zip",
+    "releaseSourceUrl": "https://github.com/SeanShaffer88/AppWrap/releases/download/v0.4.0-beta.1/AppWrap-source.zip",
     "wixArchiveSha256": "7704D8BBA066EAED184BCA4C8D50D2130DEF5DB8DEF18485E0513F8AFCB56FB9",
     "wixLicense": "CPL-1.0",
     "wixModifiedByAppWrap": false,

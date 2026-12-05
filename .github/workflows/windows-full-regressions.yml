@@ -95,7 +95,7 @@ jobs:
               }
               continue
             }
-            $parent = Split-Path -LiteralPath $target -Parent
+            $parent = [IO.Path]::GetDirectoryName($target)
             New-Item -ItemType Directory -Path $parent -Force | Out-Null
             Copy-Item -LiteralPath $file.FullName -Destination $target
           }
