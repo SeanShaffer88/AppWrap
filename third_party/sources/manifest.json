@@ -68,7 +68,7 @@
     },
     {
       "component": "WiX historical CVS",
-      "version": "Available official CVS history; exact 2.0.2110 revision not established",
+      "version": "Available official CVS history; version declaration at RCS revision 1.13; exact binary-source revision remains unverified",
       "archive": "wix-cvs-history.zip",
       "sourceUrl": "https://sourceforge.net/code-snapshots/cvs/w/wi/wix.zip",
       "sha256Observed": "7704D8BBA066EAED184BCA4C8D50D2130DEF5DB8DEF18485E0513F8AFCB56FB9",
@@ -85,7 +85,22 @@
         "revision": "1.1",
         "path": "third_party/engines/lessmsi/licenses/WiX.CPL-1.0.txt",
         "extraction": "Exact full RCS revision 1.1 text body; @@ escapes decoded; no RCS metadata included"
-      }
+      },
+      "versionMetadata": {
+        "rcsPath": "wix/wix/src/common/Attic/wixv2ver.cs,v",
+        "revision": "1.13",
+        "timestamp": "2004-09-10 15:49:07",
+        "author": "robmen",
+        "declares": "AssemblyVersion 2.0.2110.0",
+        "symbolicNames": []
+      },
+      "lessmsiBinaryMatch": {
+        "repository": "activescott/lessmsi",
+        "tag": "v2.12.9",
+        "wixDllGitBlob": "32edd2d625d4a19290c0a5a51a965691f1f0e67b",
+        "wixcabDllGitBlob": "39760562889230510d2871db2caf666721009647"
+      },
+      "fullBinarySourceRevisionVerified": false
     }
   ],
   "unresolved": [
