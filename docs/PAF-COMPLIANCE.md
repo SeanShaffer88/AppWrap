@@ -25,4 +25,10 @@ Configuration is validated through one build plan. Guided and Advanced views sha
 
 Runtime tests are separate explicit operations. An unavailable requested isolated backend fails closed. Separately authorized host observation is named as such. Limited file/registry coverage, descendant lifetime and cleanup evidence govern incomplete results; no observed change is not proof of confinement. Packaging does not establish arbitrary application portability.
 
+## Local static compatibility adapter
+
+`appwrap paf inspect <folder-or-project-file> [--json]` exposes the versioned local PAF adapter. Its JSON `result` follows [`paf-inspection-result.v1.schema.json`](schemas/paf-inspection-result.v1.schema.json). Contract version 1 reports the detected project target, the pinned PAF/Installer/Launcher versions, ordered validator diagnostics and a compatibility status (`compatible`, `review-required` or `blocked`).
+
+Inspection reads local project and PAF metadata only. It does not download tools, execute installers or write to the inspected folder. `runtimeQualification` is always `not-assessed`; a structurally compatible report is not runtime or portability qualification.
+
 See [branding capture and recipe contract](branding-capture-recipe.md), [source preparation receipt](branding-backend-preparation-20261128.json), [PAL preparation receipt](pal-backend-preparation-20261128.json) and [remediation architecture](audit-remediation-plan.md). No executable verification is asserted by these source documents.
