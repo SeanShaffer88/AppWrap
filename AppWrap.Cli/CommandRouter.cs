@@ -144,6 +144,7 @@ public static partial class CommandRouter
                 "build" => await BuildAsync(invocation, environment, token).ConfigureAwait(false),
                 "recipe build" => await BuildRecipeAsync(invocation, environment, token).ConfigureAwait(false),
                 "recovery inspect" => InspectRecovery(invocation),
+                "paf inspect" => PafInspect(invocation),
                 "project validate" => ProjectValidate(invocation),
                 "project export-sources" => ExportProjectSources(invocation, token),
                 "project info" => ProjectInfo(invocation),
@@ -211,6 +212,35 @@ public static partial class CommandRouter
             return Path.GetDirectoryName(full) ?? throw new UserInputException("The project file has no containing folder.");
         }
         return full;
+    }
+
+    private static CliResult PafInspect(CliInvocation invocation)
+    {
+        var result = new CliResult { Command = invocation.CommandKey };
+        var root = ResolveProjectRoot(invocation.Positionals[0]);
+        var report = PafCompatibilityAdapter.Inspect(root);
+        result.Diagnostics.AddRange(report.Diagnostics.Select(FromPafDiagnostic));
+        result.Data = new JsonObject
+        {
+            ["contractVersion"] = report.ContractVersion,
+            ["assessmentScope"] = report.AssessmentScope,
+            ["status"] = report.Status,
+            ["root"] = report.Root,
+            ["projectFilePresent"] = report.ProjectFilePresent,
+            ["projectName"] = report.ProjectName,
+            ["targetPafSpecVersion"] = report.TargetPafSpecVersion,
+            ["toolchain"] = new JsonObject
+            {
+                ["pafSpecVersion"] = report.Toolchain.PafSpecVersion,
+                ["installerVersion"] = report.Toolchain.InstallerVersion,
+                ["launcherVersion"] = report.Toolchain.LauncherVersion,
+            },
+            ["runtimeQualification"] = report.RuntimeQualification,
+        };
+        AddDiagnosticLines(result);
+        result.Lines.Add($"PAF static inspection: {report.Status}. Runtime qualification: not assessed.");
+        if (report.Status == PafCompatibilityAdapter.StatusBlocked) result.ExitCode = 3;
+        return result;
     }
 
     private static CliResult ProjectValidate(CliInvocation invocation)

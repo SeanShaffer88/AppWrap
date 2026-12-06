@@ -60,7 +60,7 @@ public static class PafValidator
             Add(PafDiagnosticSeverity.Info, "MissingOtherDirectory", PafLayout.OtherDirectory, null, null,
                 "The project has no Other folder.", "Other is optional; it holds source and license material when present.");
 
-        var pluginPath = "App/AppInfo/plugininstaller.ini";
+        var pluginPath = PafLayout.PluginInstallerIniPath;
         var pluginMetadata = project?.Authoring?.PackageKind is PortablePackageKind.AppPlugin or PortablePackageKind.CommonFilesPlugin
             || (!File.Exists(Path.Combine(fullRoot, PafLayout.AppInfoPath)) && (File.Exists(Path.Combine(fullRoot, pluginPath)) || inMemoryDocuments?.ContainsKey(pluginPath) == true));
         var metadataPath = pluginMetadata ? pluginPath : PafLayout.AppInfoPath;

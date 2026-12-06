@@ -80,7 +80,7 @@ public sealed class CliInvocation
 /// </summary>
 public static class CliArguments
 {
-    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery", "portabilize"];
+    private static readonly string[] Roots = ["build", "batch", "test", "gui", "project", "config", "profile", "audit", "recipe", "recovery", "portabilize", "paf"];
     private static readonly string[] GlobalSwitches = ["json", "dry-run", "verbose", "help", "version"];
 
     public static bool SupportsDryRun(string command) => command is "build" or "batch" or "project create" or "portabilize";
@@ -149,6 +149,10 @@ public static class CliArguments
         ["recipe build"] = new("recipe build", "appwrap recipe build <recipe.json> --sha256 <reviewed-hash> --output <file> [--overwrite]", "Compile an exported canonical PAF recipe fully offline.",
             [Value("sha256", "Required independently reviewed SHA-256 of this exact recipe."), Value("output", "Destination .paf.exe file."), Value("scratch", "Existing short local scratch folder without links, separate from source/backend/output. Uses a unique owned child."), Value("approve-sources", "Exact current-invocation runtime source review JSON; saved trust is never imported."), Flag("overwrite", "Explicitly review replacement of the current output identity.")], 1, 1, "<recipe.json>"),
         ["recovery inspect"] = new("recovery inspect", "appwrap recovery inspect <publication-map.json>", "Read a retained publication map and recovery guidance; makes no changes.", [], 1, 1, "<publication-map.json>"),
+        ["paf inspect"] = new("paf inspect",
+            "appwrap paf inspect <folder-or-project-file>",
+            "Inspect PAF metadata against the pinned local toolchain; runtime qualification is not assessed.",
+            [], 1, 1, "<folder-or-project-file>"),
         ["project validate"] = new("project validate",
             "appwrap project validate <folder-or-project-file>",
             "Run the PAF validator over a project folder and print field-level diagnostics.",
