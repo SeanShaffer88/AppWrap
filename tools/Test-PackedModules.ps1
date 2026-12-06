@@ -91,7 +91,8 @@ internal static class Program
         var pafInspection = PafCompatibilityAdapter.Inspect(scaffoldPath);
         Check(pafInspection.ContractVersion == 1
             && pafInspection.AssessmentScope == "static-only"
-            && pafInspection.Status != PafCompatibilityAdapter.StatusBlocked
+            && (pafInspection.Status == PafCompatibilityAdapter.StatusCompatible
+                || pafInspection.Status == PafCompatibilityAdapter.StatusReviewRequired)
             && pafInspection.Root == Path.GetFullPath(scaffoldPath)
             && pafInspection.ProjectFilePresent
             && pafInspection.ProjectName == "Packed Scaffold"
