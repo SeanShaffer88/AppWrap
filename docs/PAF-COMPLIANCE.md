@@ -27,7 +27,7 @@ Runtime tests are separate explicit operations. An unavailable requested isolate
 
 ## Local static compatibility adapter
 
-`appwrap paf inspect <folder-or-project-file> [--json]` exposes the versioned local PAF adapter. Its JSON `result` follows [`paf-inspection-result.v1.schema.json`](schemas/paf-inspection-result.v1.schema.json). Contract version 1 reports the detected project target, the pinned PAF/Installer/Launcher versions, ordered validator diagnostics and a compatibility status (`compatible`, `review-required` or `blocked`).
+`appwrap paf inspect <folder-or-project-file> [--json]` exposes the versioned local PAF adapter. Its JSON `result` follows [`paf-inspection-result.v1.schema.json`](schemas/paf-inspection-result.v1.schema.json); the standard CLI `diagnostics` array remains alongside `result` in the outer envelope. Contract version 1 reports the detected project target, the pinned PAF/Installer/Launcher versions and a compatibility status (`compatible`, `review-required` or `blocked`). The Core report also exposes the ordered validator diagnostics.
 
 Inspection reads local project and PAF metadata only. It does not download tools, execute installers or write to the inspected folder. `runtimeQualification` is always `not-assessed`; a structurally compatible report is not runtime or portability qualification.
 
