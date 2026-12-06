@@ -52,14 +52,16 @@ try{
         Run-Dotnet (@('restore',$project,'--configfile',$offlineConfig,'--packages',$PackageCache)+$artifactProperties) "restore-$module"
         Run-Dotnet (@('pack',$project,'-c','Release','--no-restore','-o',$PackageOutputDirectory)+$artifactProperties) "pack-$module"
     }
-    @'
+    $consumerProjectContents = @'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>__TARGET_FRAMEWORK__</TargetFramework><UseWPF>true</UseWPF><EnableDefaultCompileItems>false</EnableDefaultCompileItems><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><NuGetAudit>false</NuGetAudit></PropertyGroup>
   <ItemGroup><Compile Include="Program.cs"/></ItemGroup>
   <ItemGroup><PackageReference Include="AppWrap.Core" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Generators" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Imaging" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Build" Version="__PACKAGE_VERSION__"/></ItemGroup>
 </Project>
-'@.Replace('__TARGET_FRAMEWORK__',$targetFramework).Replace('__PACKAGE_VERSION__',$version) | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Consumer.csproj')
-    @'
+'@
+    $consumerProjectContents = $consumerProjectContents.Replace('__TARGET_FRAMEWORK__',$targetFramework).Replace('__PACKAGE_VERSION__',$version)
+    Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Consumer.csproj') -Value $consumerProjectContents
+    $consumerProgram = @'
 using AppWrap.Core;
 using AppWrap.Generators;
 using AppWrap.Imaging;
@@ -87,6 +89,23 @@ internal static class Program
         var scaffold = ProjectScaffolder.CreateBlank(scaffoldPath, "Packed Scaffold", advancedMode: true, token: CancellationToken.None);
         Check(scaffold.Root == scaffoldPath && scaffold.Project.Authoring?.Complexity == ComplexityMode.Advanced
             && File.Exists(ProjectStore.PathFor(scaffoldPath)), "packed existing CreateBlank API retains canonical creation");
+        var pafInspectionBefore = TreeState(scaffoldPath);
+        var pafInspection = PafCompatibilityAdapter.Inspect(scaffoldPath);
+        Check(pafInspection.ContractVersion == 1
+            && pafInspection.AssessmentScope == "static-only"
+            && pafInspection.Status == PafCompatibilityAdapter.StatusReviewRequired
+            && pafInspection.Diagnostics.Any(d => d.Severity == PafDiagnosticSeverity.Warning)
+            && pafInspection.Root == Path.GetFullPath(scaffoldPath)
+            && pafInspection.ProjectFilePresent
+            && pafInspection.ProjectName == "Packed Scaffold"
+            && pafInspection.TargetPafSpecVersion == PafLayout.DefaultPafSpecVersion
+            && pafInspection.Toolchain.PafSpecVersion == "3.9"
+            && pafInspection.Toolchain.InstallerVersion == "3.9.24"
+            && pafInspection.Toolchain.LauncherVersion == "2.2.9"
+            && pafInspection.RuntimeQualification == "not-assessed",
+            "packed Core PAF adapter exposes versioned static contract and pinned tools");
+        Check(TreeState(scaffoldPath) == pafInspectionBefore,
+            "packed Core PAF inspection leaves project files unchanged");
         var source = Path.Combine(root, "payload"); Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "Sample.exe"), "Inert fixture; never executed.");
         var output = Path.Combine(root, "existing.exe"); File.WriteAllText(output, "Preserve me");
@@ -188,10 +207,24 @@ internal static class Program
         public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec) => throw new Exception("Packed Plan must not capture");
         public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token) => throw new Exception("Packed Plan must not inspect host registry");
     }
+    private static string TreeState(string folder)
+    {
+        var entries = Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        return string.Join("\n", entries.Select(path =>
+        {
+            var relative = Path.GetRelativePath(folder, path).Replace('\\', '/');
+            if (Directory.Exists(path)) return "D:" + relative;
+            using var stream = File.OpenRead(path);
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+            return "F:" + relative + ":" + stream.Length + ":" + digest;
+        }));
+    }
     private static void Check(bool success, string description)
     { if (!success) throw new Exception(description); Console.WriteLine("PASS: " + description); }
 }
-'@ | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Program.cs')
+'@
+    Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Program.cs') -Value $consumerProgram
     $consumerPackages=Join-Path $ConsumerDirectory 'packages'
     $consumerConfig=Join-Path $ConsumerDirectory 'NuGet.Config'
     Write-ArtifactNuGetConfig $consumerConfig @($PackageOutputDirectory,$PackageCache)
