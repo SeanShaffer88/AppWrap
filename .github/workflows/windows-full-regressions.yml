@@ -146,8 +146,10 @@ jobs:
           if (Test-Path -LiteralPath $runRoot) { throw 'Use a fresh packed-consumer root.' }
           New-Item -ItemType Directory -Path $runRoot | Out-Null
           $packageCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
-          & (Join-Path $env:GITHUB_WORKSPACE 'tools\Test-PackedModules.ps1') `\
-            -PackageOutputDirectory (Join-Path $runRoot 'packages') `\
-            -ConsumerDirectory (Join-Path $runRoot 'consumer') `\
-            -PackageCache $packageCache
+          $consumerArguments = @{
+            PackageOutputDirectory = Join-Path $runRoot 'packages'
+            ConsumerDirectory = Join-Path $runRoot 'consumer'
+            PackageCache = $packageCache
+          }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\Test-PackedModules.ps1') @consumerArguments
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Independent offline consumer packed and consumed Core, Generators, Imaging, and Build; PAF adapter API and read-only behavior were exercised.'
