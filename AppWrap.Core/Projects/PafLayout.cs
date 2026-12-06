@@ -16,6 +16,8 @@ public static class PafLayout
     /// pinned Installer 3.9.24 backend.
     /// </summary>
     public const string DefaultPafSpecVersion = "3.9";
+    public const string PinnedPortableAppsInstallerVersion = "3.9.24";
+    public const string PinnedPortableAppsLauncherVersion = "2.2.9";
 
     public const string AppDirectory = "App";
     public const string DataDirectory = "Data";
@@ -23,6 +25,9 @@ public static class PafLayout
 
     /// <summary>Package metadata, written by PortableBuild to App/AppInfo/appinfo.ini.</summary>
     public const string AppInfoPath = "App/AppInfo/appinfo.ini";
+
+    /// <summary>Metadata path for App/CommonFiles plugin packages.</summary>
+    public const string PluginInstallerIniPath = "App/AppInfo/plugininstaller.ini";
 
     /// <summary>
     /// Installer settings. The pinned installer reads installer.ini beside appinfo.ini
