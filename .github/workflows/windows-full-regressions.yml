@@ -57,7 +57,14 @@ jobs:
           skip-lts-prepass: true
       - name: Restore solution
         shell: pwsh
-        run: dotnet restore AppWrap.sln -p:NuGetAudit=false
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageCache = Join-Path $env:RUNNER_TEMP "appwrap-nuget-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $packageCache) { throw 'Use a fresh local package cache.' }
+          New-Item -ItemType Directory -Path $packageCache | Out-Null
+          $env:NUGET_PACKAGES = $packageCache
+          "NUGET_PACKAGES=$packageCache" >> $env:GITHUB_ENV
+          dotnet restore AppWrap.sln -p:NuGetAudit=false
       - name: Compile Release
         shell: pwsh
         run: dotnet build AppWrap.sln -c Release --no-restore -p:NuGetAudit=false --disable-build-servers
@@ -145,7 +152,8 @@ jobs:
           $runRoot = Join-Path $env:RUNNER_TEMP "appwrap-packed-consumer-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           if (Test-Path -LiteralPath $runRoot) { throw 'Use a fresh packed-consumer root.' }
           New-Item -ItemType Directory -Path $runRoot | Out-Null
-          $packageCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+          $packageCache = $env:NUGET_PACKAGES
+          if ([string]::IsNullOrWhiteSpace($packageCache) -or -not (Test-Path -LiteralPath $packageCache -PathType Container)) { throw 'Solution restore did not create its declared local package cache.' }
           $consumerArguments = @{
             PackageOutputDirectory = Join-Path $runRoot 'packages'
             ConsumerDirectory = Join-Path $runRoot 'consumer'
