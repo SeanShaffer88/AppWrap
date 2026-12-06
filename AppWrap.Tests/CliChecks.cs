@@ -32,6 +32,7 @@ internal static class CliChecks
         var bare = BuildCommandOptions.FromInvocation(CliArguments.Parse(["build", "--source", "X"]));
         check("cli build defaults", bare.Mode == "installer" && bare.Style == PackageNamingStyle.NameVersionSetup && !bare.Overwrite);
         check("cli parse subcommand", CliArguments.Parse(["project", "validate", "Somewhere"]).CommandKey == "project validate");
+        check("cli parse PAF inspection subcommand", CliArguments.Parse(["paf", "inspect", "Somewhere"]).CommandKey == "paf inspect");
         check("cli parse equals form", CliArguments.Parse(["build", "--source=X"]).Value("source") == "X");
         check("cli build version option shadows global flag", BuildCommandOptions.FromInvocation(
             CliArguments.Parse(["build", "--source", "X", "--version", "2.5"])).Version == "2.5");
@@ -74,6 +75,59 @@ internal static class CliChecks
         var environment = new CliEnvironment(evidence, Path.Combine(evidence, "cli-state"), "test");
         var fixture = Path.Combine(evidence, "cli-project");
         ProjectScaffolder.CreateBlank(fixture, "Cli Fixture");
+
+        var inspectionBefore = TreeState(fixture);
+        var adapterReport = PafCompatibilityAdapter.Inspect(fixture);
+        check("PAF adapter exposes a versioned static contract and pinned tools", adapterReport.ContractVersion == PafCompatibilityAdapter.CurrentContractVersion
+            && adapterReport.AssessmentScope == PafCompatibilityAdapter.StaticAssessmentScope
+            && adapterReport.Toolchain.PafSpecVersion == PafLayout.DefaultPafSpecVersion
+            && adapterReport.Toolchain.InstallerVersion == PafLayout.PinnedPortableAppsInstallerVersion
+            && adapterReport.Toolchain.LauncherVersion == PafLayout.PinnedPortableAppsLauncherVersion
+            && adapterReport.RuntimeQualification == PafCompatibilityAdapter.RuntimeQualificationNotAssessed
+            && adapterReport.Status != PafCompatibilityAdapter.StatusBlocked);
+        var pafInspect = await CommandRouter.ExecuteAsync(CliArguments.Parse(["paf", "inspect", fixture, "--json"]), environment, CancellationToken.None);
+        check("paf inspect returns the same versioned static contract without writes", pafInspect.ExitCode == 0
+            && pafInspect.Data!["contractVersion"]!.GetValue<int>() == 1
+            && pafInspect.Data["assessmentScope"]!.GetValue<string>() == "static-only"
+            && pafInspect.Data["status"]!.GetValue<string>() == adapterReport.Status
+            && pafInspect.Data["runtimeQualification"]!.GetValue<string>() == "not-assessed"
+            && pafInspect.Data["toolchain"]!["pafSpecVersion"]!.GetValue<string>() == PafLayout.DefaultPafSpecVersion
+            && pafInspect.Data["toolchain"]!["installerVersion"]!.GetValue<string>() == PafLayout.PinnedPortableAppsInstallerVersion
+            && pafInspect.Data["toolchain"]!["launcherVersion"]!.GetValue<string>() == PafLayout.PinnedPortableAppsLauncherVersion
+            && TreeState(fixture) == inspectionBefore);
+        var repeatedPafInspect = await CommandRouter.ExecuteAsync(CliArguments.Parse(["paf", "inspect", fixture, "--json"]), environment, CancellationToken.None);
+        check("paf inspection JSON is deterministic for unchanged inputs", pafInspect.ToJson() == repeatedPafInspect.ToJson());
+
+        var pluginRoot = Path.Combine(evidence, "paf-plugin-inspection");
+        Directory.CreateDirectory(Path.Combine(pluginRoot, "App", "AppInfo"));
+        File.WriteAllText(Path.Combine(pluginRoot, PafLayout.PluginInstallerIniPath.Replace('/', Path.DirectorySeparatorChar)), """
+            [Format]
+            Type=PortableApps.comFormat
+            Version=4.0
+            [Details]
+            Name=Plugin Fixture
+            PluginName=Plugin Fixture
+            AppID=PluginFixturePlugin
+            Publisher=AppWrap tests
+            Category=Utilities
+            Description=Inert plugin fixture
+            Homepage=https://example.invalid/
+            [Version]
+            PackageVersion=1.0.0.0
+            DisplayVersion=1.0
+            """);
+        var pluginBefore = TreeState(pluginRoot);
+        var pluginReport = PafCompatibilityAdapter.Inspect(pluginRoot);
+        check("plugin metadata inference finds its PAF version without saving a project", !pluginReport.ProjectFilePresent
+            && pluginReport.ProjectName == "Plugin Fixture" && pluginReport.TargetPafSpecVersion == "4.0"
+            && pluginReport.Diagnostics.Any(d => d.Code == "SpecVersionMismatch" && d.Severity == PafDiagnosticSeverity.Warning)
+            && !File.Exists(ProjectStore.PathFor(pluginRoot)) && TreeState(pluginRoot) == pluginBefore);
+
+        var mismatchedRoot = Path.Combine(evidence, "paf-version-review");
+        ProjectScaffolder.CreateBlank(mismatchedRoot, "Future Spec Fixture", "4.0");
+        var mismatchedReport = PafCompatibilityAdapter.Inspect(mismatchedRoot);
+        check("PAF adapter marks out-of-pin project targets for review", mismatchedReport.Status == PafCompatibilityAdapter.StatusReviewRequired
+            && mismatchedReport.Diagnostics.Any(d => d.Code == "SpecVersionMismatch" && d.Severity == PafDiagnosticSeverity.Warning));
 
         var validate = await CommandRouter.ExecuteAsync(CliArguments.Parse(["project", "validate", fixture, "--json"]), environment, CancellationToken.None);
         check("cli validate clean scaffold", validate.ExitCode == 0 && validate.Ok);
@@ -326,6 +380,7 @@ internal static class CliChecks
         {
             ["recipe build"] = ["recipe", "build", Path.Combine(root, "missing-recipe.json"), "--sha256", new string('0', 64), "--output", Path.Combine(root, "recipe-output.exe")],
             ["recovery inspect"] = ["recovery", "inspect", Path.Combine(root, "missing-recovery.json")],
+            ["paf inspect"] = ["paf", "inspect", Path.Combine(root, "missing-paf-folder")],
             ["project validate"] = ["project", "validate", source], ["project info"] = ["project", "info", source],
             ["project export-sources"] = ["project", "export-sources", source, "--output", Path.Combine(root, "export")],
             ["config list"] = ["config", "list", source], ["config get"] = ["config", "get", source, "appinfo", "Details", "Name"],
