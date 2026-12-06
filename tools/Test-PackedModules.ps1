@@ -87,6 +87,22 @@ internal static class Program
         var scaffold = ProjectScaffolder.CreateBlank(scaffoldPath, "Packed Scaffold", advancedMode: true, token: CancellationToken.None);
         Check(scaffold.Root == scaffoldPath && scaffold.Project.Authoring?.Complexity == ComplexityMode.Advanced
             && File.Exists(ProjectStore.PathFor(scaffoldPath)), "packed existing CreateBlank API retains canonical creation");
+        var pafInspectionBefore = TreeState(scaffoldPath);
+        var pafInspection = PafCompatibilityAdapter.Inspect(scaffoldPath);
+        Check(pafInspection.ContractVersion == 1
+            && pafInspection.AssessmentScope == "static-only"
+            && pafInspection.Status != PafCompatibilityAdapter.StatusBlocked
+            && pafInspection.Root == Path.GetFullPath(scaffoldPath)
+            && pafInspection.ProjectFilePresent
+            && pafInspection.ProjectName == "Packed Scaffold"
+            && pafInspection.TargetPafSpecVersion == PafLayout.DefaultPafSpecVersion
+            && pafInspection.Toolchain.PafSpecVersion == "3.9"
+            && pafInspection.Toolchain.InstallerVersion == "3.9.24"
+            && pafInspection.Toolchain.LauncherVersion == "2.2.9"
+            && pafInspection.RuntimeQualification == "not-assessed",
+            "packed Core PAF adapter exposes versioned static contract and pinned tools");
+        Check(TreeState(scaffoldPath) == pafInspectionBefore,
+            "packed Core PAF inspection leaves project files unchanged");
         var source = Path.Combine(root, "payload"); Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "Sample.exe"), "Inert fixture; never executed.");
         var output = Path.Combine(root, "existing.exe"); File.WriteAllText(output, "Preserve me");
@@ -187,6 +203,19 @@ internal static class Program
             => throw new Exception("Packed Plan must not execute any process");
         public IReadOnlyList<string> HarvestFiles(SandboxieBoxSpec spec) => throw new Exception("Packed Plan must not capture");
         public RegistrySnapshot CaptureBoxRegistry(SandboxieBoxSpec spec, CancellationToken token) => throw new Exception("Packed Plan must not inspect host registry");
+    }
+    private static string TreeState(string folder)
+    {
+        var entries = Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        return string.Join("\n", entries.Select(path =>
+        {
+            var relative = Path.GetRelativePath(folder, path).Replace('\\', '/');
+            if (Directory.Exists(path)) return "D:" + relative;
+            using var stream = File.OpenRead(path);
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+            return "F:" + relative + ":" + stream.Length + ":" + digest;
+        }));
     }
     private static void Check(bool success, string description)
     { if (!success) throw new Exception(description); Console.WriteLine("PASS: " + description); }
