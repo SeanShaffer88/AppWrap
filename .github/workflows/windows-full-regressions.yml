@@ -160,4 +160,16 @@ jobs:
             PackageCache = $packageCache
           }
           & (Join-Path $env:GITHUB_WORKSPACE 'tools\Test-PackedModules.ps1') @consumerArguments
+          $consumerResultPath = Join-Path $consumerArguments.ConsumerDirectory 'result.json'
+          $consumerResult = Get-Content -LiteralPath $consumerResultPath -Raw | ConvertFrom-Json
+          if ($consumerResult.Passed -ne $true) { throw 'Packed consumer did not report a passing result.' }
+          foreach ($command in @($consumerResult.Steps)) {
+            Write-Output "=== $($command.label): exit $($command.exitCode) ==="
+            foreach ($stream in @('stdout', 'stderr')) {
+              $streamPath = [string]$command.$stream
+              if ([string]::IsNullOrWhiteSpace($streamPath) -or -not (Test-Path -LiteralPath $streamPath -PathType Leaf)) { throw "Packed consumer $stream log is missing for $($command.label)." }
+              Write-Output "--- $stream ---"
+              Get-Content -LiteralPath $streamPath
+            }
+          }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Independent offline consumer packed and consumed Core, Generators, Imaging, and Build; PAF adapter API and read-only behavior were exercised.'
