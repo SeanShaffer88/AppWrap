@@ -31,4 +31,6 @@ Runtime tests are separate explicit operations. An unavailable requested isolate
 
 Inspection reads local project and PAF metadata only. It does not download tools, execute installers or write to the inspected folder. `runtimeQualification` is always `not-assessed`; a structurally compatible report is not runtime or portability qualification.
 
+The Windows compiler-backed regression workflow also runs `tools/Test-PackedModules.ps1`. It packs Core, Generators, Imaging and Build to a local feed, then restores, builds and runs a separate `PackageReference`-only consumer offline. That consumer calls the PAF adapter from the packed Core package and checks its v1 contract, pinned versions, `not-assessed` runtime marker and unchanged project-file tree. This validates package consumption only; it does not qualify installer or application runtime behavior.
+
 See [branding capture and recipe contract](branding-capture-recipe.md), [source preparation receipt](branding-backend-preparation-20261128.json), [PAL preparation receipt](pal-backend-preparation-20261128.json) and [remediation architecture](audit-remediation-plan.md). No executable verification is asserted by these source documents.
