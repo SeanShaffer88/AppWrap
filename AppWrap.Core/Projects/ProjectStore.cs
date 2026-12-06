@@ -94,9 +94,8 @@ public static class ProjectStore
 
     /// <summary>
     /// Infers a project from a bare folder: the name and targeted PAF version come from
-    /// an existing App/AppInfo/appinfo.ini when the folder already carries one (its
-    /// [Details] Name and [Format] Version), otherwise from the folder name and the
-    /// toolchain default. A fresh source snapshot is taken when the tree is in bounds.
+    /// appinfo.ini, or plugininstaller.ini when no appinfo.ini exists. Metadata remains
+    /// read-only; snapshot capture is optional and never writes to the source folder.
     /// </summary>
     public static PafProject Infer(string root, string? template = null, CancellationToken token = default, bool captureSnapshot = true)
     {
@@ -105,11 +104,14 @@ public static class ProjectStore
         if (!Directory.Exists(fullRoot)) throw new UserInputException("Choose an application folder that still exists.");
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullRoot));
         var spec = PafLayout.DefaultPafSpecVersion;
-        var appInfoPath = Path.Combine(fullRoot, "App", "AppInfo", "appinfo.ini");
-        if (File.Exists(appInfoPath) && new FileInfo(appInfoPath).Length <= 65536)
+        var appInfoPath = Path.Combine(fullRoot, PafLayout.AppInfoPath.Replace('/', Path.DirectorySeparatorChar));
+        var pluginPath = Path.Combine(fullRoot, PafLayout.PluginInstallerIniPath.Replace('/', Path.DirectorySeparatorChar));
+        var metadataPath = File.Exists(appInfoPath) ? appInfoPath : pluginPath;
+        if (File.Exists(metadataPath) && new FileInfo(metadataPath).Length <= 65536)
         {
-            var document = IniDocument.Parse(File.ReadAllText(appInfoPath));
+            var document = IniDocument.Parse(File.ReadAllText(metadataPath));
             var existingName = document.GetValue("Details", "Name");
+            if (string.IsNullOrWhiteSpace(existingName)) existingName = document.GetValue("Details", "PluginName");
             if (!string.IsNullOrWhiteSpace(existingName)) name = existingName.Trim();
             var existingSpec = document.GetValue("Format", "Version");
             if (!string.IsNullOrWhiteSpace(existingSpec)) spec = existingSpec.Trim();
