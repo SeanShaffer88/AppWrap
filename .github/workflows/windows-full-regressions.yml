@@ -138,3 +138,16 @@ jobs:
           $receipt = Get-Content -LiteralPath $resultsPath -Raw | ConvertFrom-Json
           if ($receipt.passed -ne $reportedCount -or @($receipt.checks).Count -ne $reportedCount -or $receipt.installersExecuted -ne $false) { throw 'Full-test result receipt does not match the runner summary or claims an installer ran.' }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Full compiler-backed regression passed: $reportedCount checks. Generated installers were not executed."
+      - name: Verify packed modules with an independent offline consumer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runRoot = Join-Path $env:RUNNER_TEMP "appwrap-packed-consumer-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $runRoot) { throw 'Use a fresh packed-consumer root.' }
+          New-Item -ItemType Directory -Path $runRoot | Out-Null
+          $packageCache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+          & (Join-Path $env:GITHUB_WORKSPACE 'tools\Test-PackedModules.ps1') `\
+            -PackageOutputDirectory (Join-Path $runRoot 'packages') `\
+            -ConsumerDirectory (Join-Path $runRoot 'consumer') `\
+            -PackageCache $packageCache
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Independent offline consumer packed and consumed Core, Generators, Imaging, and Build; PAF adapter API and read-only behavior were exercised.'
