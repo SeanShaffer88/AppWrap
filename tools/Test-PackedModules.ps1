@@ -52,14 +52,16 @@ try{
         Run-Dotnet (@('restore',$project,'--configfile',$offlineConfig,'--packages',$PackageCache)+$artifactProperties) "restore-$module"
         Run-Dotnet (@('pack',$project,'-c','Release','--no-restore','-o',$PackageOutputDirectory)+$artifactProperties) "pack-$module"
     }
-    @'
+    $consumerProjectContents = @'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>__TARGET_FRAMEWORK__</TargetFramework><UseWPF>true</UseWPF><EnableDefaultCompileItems>false</EnableDefaultCompileItems><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><TreatWarningsAsErrors>true</TreatWarningsAsErrors><NuGetAudit>false</NuGetAudit></PropertyGroup>
   <ItemGroup><Compile Include="Program.cs"/></ItemGroup>
   <ItemGroup><PackageReference Include="AppWrap.Core" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Generators" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Imaging" Version="__PACKAGE_VERSION__"/><PackageReference Include="AppWrap.Build" Version="__PACKAGE_VERSION__"/></ItemGroup>
 </Project>
-'@.Replace('__TARGET_FRAMEWORK__',$targetFramework).Replace('__PACKAGE_VERSION__',$version) | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Consumer.csproj')
-    @'
+'@
+    $consumerProjectContents = $consumerProjectContents.Replace('__TARGET_FRAMEWORK__',$targetFramework).Replace('__PACKAGE_VERSION__',$version)
+    Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Consumer.csproj') -Value $consumerProjectContents
+    $consumerProgram = @'
 using AppWrap.Core;
 using AppWrap.Generators;
 using AppWrap.Imaging;
@@ -91,8 +93,8 @@ internal static class Program
         var pafInspection = PafCompatibilityAdapter.Inspect(scaffoldPath);
         Check(pafInspection.ContractVersion == 1
             && pafInspection.AssessmentScope == "static-only"
-            && (pafInspection.Status == PafCompatibilityAdapter.StatusCompatible
-                || pafInspection.Status == PafCompatibilityAdapter.StatusReviewRequired)
+            && pafInspection.Status == PafCompatibilityAdapter.StatusReviewRequired
+            && pafInspection.Diagnostics.Any(d => d.Severity == PafDiagnosticSeverity.Warning)
             && pafInspection.Root == Path.GetFullPath(scaffoldPath)
             && pafInspection.ProjectFilePresent
             && pafInspection.ProjectName == "Packed Scaffold"
@@ -221,7 +223,8 @@ internal static class Program
     private static void Check(bool success, string description)
     { if (!success) throw new Exception(description); Console.WriteLine("PASS: " + description); }
 }
-'@ | Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Program.cs')
+'@
+    Set-Content -LiteralPath (Join-Path $ConsumerDirectory 'Program.cs') -Value $consumerProgram
     $consumerPackages=Join-Path $ConsumerDirectory 'packages'
     $consumerConfig=Join-Path $ConsumerDirectory 'NuGet.Config'
     Write-ArtifactNuGetConfig $consumerConfig @($PackageOutputDirectory,$PackageCache)
