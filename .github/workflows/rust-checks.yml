@@ -35,7 +35,14 @@ jobs:
         shell: pwsh
         run: |
           cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath windows-test-output.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Get-Content windows-test-output.txt -Tail 150 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
+            exit $testExit
+          }
       - name: Upload Windows test output
         if: failure()
         uses: actions/upload-artifact@v4
