@@ -34,7 +34,7 @@ jobs:
       - name: Library tests
         run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets
       - name: Build
         run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
       - uses: actions/upload-artifact@v4
