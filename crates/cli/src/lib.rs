@@ -376,7 +376,8 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
         }
         "recommend" => {
             let manifest = load_manifest(positional(parsed, 0)?)?;
-            let feedback = load_feedback("appwrap-recommendations.json");
+            let feedback_path = appwrap_core::paths::app_data_dir()?.join("recommendations.json");
+            let feedback = load_feedback(&feedback_path);
             let recommendations = recommend(&manifest, &EvaluationContext::default(), &feedback)?;
             print_output(
                 parsed,
@@ -394,23 +395,21 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
         }
         "telemetry" => {
             let action = positional(parsed, 0)?;
-            let directory = parsed.options.get("directory").cloned().unwrap_or_else(|| {
-                appwrap_core::paths::local_app_data()
-                    .map(|path| {
-                        path.join("AppWrap")
-                            .join("Telemetry")
-                            .to_string_lossy()
-                            .into_owned()
-                    })
-                    .unwrap_or_else(|_| ".".into())
-            });
+            let directory = match parsed.options.get("directory").cloned() {
+                Some(directory) => directory,
+                None => appwrap_core::paths::app_data_dir()?
+                    .join("Telemetry")
+                    .to_string_lossy()
+                    .into_owned(),
+            };
             let mut options = appwrap_core::manifest::TelemetryOptions::default();
             options.opt_in = matches!(action, "enable");
-            let store = TelemetryStore::new(directory, &options)?;
+            let store = TelemetryStore::new(&directory, &options)?;
             match action {
                 "enable" | "disable" => {
+                    fs::create_dir_all(&directory)?;
                     fs::write(
-                        "appwrap-telemetry.json",
+                        Path::new(&directory).join("preferences.json"),
                         serde_json::to_vec(
                             &serde_json::json!({ "enabled": options.opt_in, "local_only": true }),
                         )?,

@@ -30,7 +30,8 @@ AppWrapPortable/
 `AppWrapPortable.exe` is MIT-licensed AppWrap source, not PortableApps.com
 Launcher (PAL) or NSIS. It forwards arguments to `App\AppWrap.exe`, waits for the
 application to exit, and redirects AppData, ProgramData, temporary, and WebView2
-state below `Data`.
+state below `Data`. AppWrap preferences, recommendation feedback, telemetry, and
+CLI logs follow the redirected `LOCALAPPDATA` path.
 
 ## Build
 
@@ -51,6 +52,10 @@ python scripts/package_release.py --version 1.1.0 `
 On Windows, omit `--signing-key` to use the default ignored local key path, or
 supply a reviewed key path. The script refuses to replace an existing output
 directory unless `--overwrite` is passed.
+
+The `Publish v1.1.0 assets` GitHub Actions workflow performs the Windows MSVC
+build, stages a signed Microsoft WebView2 loader, runs this packaging script, and
+publishes exactly the two release assets. It only runs from the `v1.1.0` tag.
 
 The output directory also contains a combined `AppWrap-v<version>-x64-Release.zip`,
 build record, inspection JSON, public key, release notes, and checksum evidence.

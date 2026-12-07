@@ -15,7 +15,9 @@ Last updated: 2026-12-07.
 
 The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler, linker, resource, and archive wrappers. They validate Rust type/config integration and PE production in this environment; they do **not** validate MSVC linking, GNU binutils behavior, or Windows runtime behavior.
 
-### v1.1.0 Windows-GNU artifacts
+### Pre-release v1.1.0 Windows-GNU candidate artifacts
+
+The following hashes record the earlier Linux cross-build candidate. The published v1.1.0 assets are rebuilt by the Windows release workflow; their final SHA-256 values are recorded in the GitHub release body.
 
 - Optimized `appwrap.exe`: 5,918,208 bytes, PE32+ x86-64, Windows GUI subsystem 6.0.
 - Release executable SHA-256: `eb3b16b110ac2e4524d32bdbc7e521a4c8f78dd6563daae910189481d3e99bf5`.
@@ -42,15 +44,16 @@ The sample has **not** been executed on Windows and has **not** received an Auth
 
 ### v1.1.0 release packaging
 
-`scripts/package_release.py` built the installer from the optimized runtime and a reviewed manifest, then built the PortableApps.com-format ZIP.
+`scripts/package_release.py` builds the installer from the optimized runtime and a reviewed manifest, then builds the PortableApps.com-format ZIP. The Windows release workflow runs the same script and publishes exactly the installer and portable ZIP.
 
 - Installer overlay signature verified against the separately supplied release public key.
 - Runtime hash `eb3b16b110ac2e4524d32bdbc7e521a4c8f78dd6563daae910189481d3e99bf5` matches both the reviewed runtime and the archived `payload/app/AppWrap.exe`.
 - Archive hash, manifest hash, all 21 archive chunks representing 16 files, and the six-chunk application payload verified.
 - Portable ZIP integrity, metadata, layout, and all 29 package checksum entries verified.
-- Final asset hashes are recorded in the ignored `artifacts/release/v1.1.0/SHA256SUMS-v1.1.0.txt` evidence file rather than embedded in the packaged documentation.
+- Final published asset hashes are recorded in the GitHub release body; the ignored `artifacts/release/v1.1.0/SHA256SUMS-v1.1.0.txt` evidence file remains a local packaging record.
 - Portable metadata declares `PortableApps.comFormat` 3.9, AppID `AppWrapPortable`, package version `1.1.0.0`, and display version `1.1.0`.
 - Portable layout includes `AppWrapPortable.exe`, `AppInfo/appinfo.ini`, `AppInfo/appicon.ico`, `App/`, `Data/`, `Other/Help/`, and `Other/Source/`.
+- Portable preferences, recommendation feedback, telemetry, logs, temporary files, and WebView2 state resolve below `Data` through the launcher's `LOCALAPPDATA` redirect.
 - All 29 entries in the portable package checksum manifest verified.
 - The local combined release ZIP is a packaging convenience only; the GitHub release is limited to the installer and portable ZIP.
 
