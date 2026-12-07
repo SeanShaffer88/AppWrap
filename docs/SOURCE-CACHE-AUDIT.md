@@ -39,7 +39,7 @@ Each package below was previously represented by source from a different version
 
 The regex packages were taken from the `regex 1.13.2` tag, which contains those exact subcrate versions. The Jiff core package was taken from the commit where `jiff-core` declares `0.1.8`.
 
-The cache retains one historical unused directory, `embed-resource 2.5.2`, after the application standardized on `embed-resource 3.0.12`; it is not selected by the current lockfile.
+The cache retains one historical unused directory, `embed-resource 2.5.2`; the Tauri build selects `embed-resource 3.0.12`, so the older directory is not selected by the current lockfile.
 
 After replacement, the full Windows-GNU all-target check, release cross-build, and 22 platform-neutral tests passed again.
 
