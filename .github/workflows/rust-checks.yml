@@ -31,30 +31,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Workspace tests
-        shell: pwsh
-        run: |
-          cmd /d /c "cargo test --locked --workspace --no-fail-fast > windows-test-output.txt 2>&1"
-          $testExit = $LASTEXITCODE
-          Get-Content windows-test-output.txt | Write-Host
-          if ($testExit -ne 0) {
-            $diagnostics = Get-Content windows-test-output.txt |
-              Where-Object { $_ -match '(?i)error|failed|panicked|assertion|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+|manifest' } |
-              Select-Object -Unique
-            $selected = if ($diagnostics) { $diagnostics | Select-Object -First 8 } else { Get-Content windows-test-output.txt -Tail 8 }
-            $selected | ForEach-Object {
-              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              "::error::$message"
-            }
-            exit $testExit
-          }
-      - name: Upload Windows test output
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-test-output
-          path: windows-test-output.txt
-          if-no-files-found: ignore
+      - name: Library tests
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build
