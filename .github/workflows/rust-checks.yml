@@ -32,7 +32,17 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Workspace tests
-        run: cargo test --locked --workspace
+        shell: pwsh
+        run: |
+          cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath windows-test-output.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-output
+          path: windows-test-output.txt
+          if-no-files-found: ignore
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build
