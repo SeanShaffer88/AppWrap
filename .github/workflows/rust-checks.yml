@@ -38,7 +38,7 @@ jobs:
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) {
             $diagnostics = Get-Content windows-test-output.txt |
-              Where-Object { $_ -match '(?i)error|failed|panicked|assertion|not found|could not compile' } |
+              Where-Object { $_ -match '(?i)error|failed|panicked|assertion|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+|manifest' } |
               Select-Object -Unique
             ($diagnostics + (Get-Content windows-test-output.txt -Tail 150)) |
               Select-Object -Unique |
