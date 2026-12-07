@@ -34,6 +34,7 @@ jobs:
       - name: Workspace tests
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath windows-test-output.txt
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) {
