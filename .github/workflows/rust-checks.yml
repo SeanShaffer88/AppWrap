@@ -36,7 +36,22 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets
       - name: Build
-        run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
+        shell: pwsh
+        run: |
+          cmd /d /c "cargo build --locked --release -p appwrap -p appwrap-portable-launcher > windows-build-output.txt 2>&1"
+          $buildExit = $LASTEXITCODE
+          Get-Content windows-build-output.txt | Write-Host
+          if ($buildExit -ne 0) {
+            $diagnostics = Get-Content windows-build-output.txt |
+              Where-Object { $_ -match '(?i)error|failed|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+|manifest' } |
+              Select-Object -Unique
+            $selected = if ($diagnostics) { $diagnostics | Select-Object -First 8 } else { Get-Content windows-build-output.txt -Tail 8 }
+            $selected | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
+            exit $buildExit
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: appwrap-windows-x64
