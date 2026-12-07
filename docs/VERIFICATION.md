@@ -18,7 +18,7 @@ The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler
 ### v1.1.0 Windows-GNU artifacts
 
 - Optimized `appwrap.exe`: 5,919,232 bytes, PE32+ x86-64, Windows GUI subsystem 6.0.
-- Release executable SHA-256: `136e0da92a8cf4c95c1238260f1f5aaecb80f6b56a9d65fc40056ffb30a2964c`.
+- Release executable SHA-256: `c72618ed53a187349fa5ef1ecc92ab7c0d166c519ec2641311b32bb260d3cdc1`.
 - `AppWrapPortable.exe`: 344,064 bytes, PE32+ x86-64, Windows GUI subsystem 6.0; SHA-256 `7ca314580fd69ad3e430a7495598daaf93e3d4d18c08822888f28ec06feee526`.
 - Expected imports are present, including `WebView2Loader.dll` in the application.
 - `appwrap_lib.dll` exports exactly `aw_plugin_abi_version`, `aw_plugin_execute`, and `aw_plugin_free`.
@@ -45,7 +45,7 @@ The sample has **not** been executed on Windows and has **not** received an Auth
 `scripts/package_release.py` built the installer from the optimized runtime and a reviewed manifest, then built the PortableApps.com-format ZIP.
 
 - Installer overlay signature verified against the separately supplied release public key.
-- Runtime hash `136e0da92a8cf4c95c1238260f1f5aaecb80f6b56a9d65fc40056ffb30a2964c` matches both the reviewed runtime and the archived `payload/app/AppWrap.exe`.
+- Runtime hash `c72618ed53a187349fa5ef1ecc92ab7c0d166c519ec2641311b32bb260d3cdc1` matches both the reviewed runtime and the archived `payload/app/AppWrap.exe`.
 - Archive hash, manifest hash, all 21 archive chunks representing 16 files, and the six-chunk application payload verified.
 - Portable ZIP integrity, metadata, layout, and all 29 package checksum entries verified.
 - Final asset hashes are recorded in the ignored `artifacts/release/v1.1.0/SHA256SUMS-v1.1.0.txt` evidence file rather than embedded in the packaged documentation.

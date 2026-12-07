@@ -144,6 +144,7 @@ pub fn expand_tokens(
                 .unwrap_or_default(),
         )
         .replace('\\', std::path::MAIN_SEPARATOR_STR)
+        .replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
 pub fn safe_file_name(value: &str) -> String {
