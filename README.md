@@ -2,7 +2,7 @@
 
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
-> **Status:** v1.1.0 packages the Rust/Tauri compiler/runtime rewrite as a per-user installer and a PortableApps.com-format portable ZIP. All 22 platform-neutral tests pass, and the full Windows-GNU target check plus optimized cross-build succeed in the sandbox. The release installer's Ed25519 overlay, archive, manifest, runtime binding, and payload hashes were verified. Windows execution, MSVC linking, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md). Do not treat a successful cross-build as a shipping sign-off.
+> **Status:** v1.1.0 packages the Rust/Tauri compiler/runtime rewrite as a per-user installer and a PortableApps.com-format portable ZIP. All 22 platform-neutral tests pass, Windows CI passes library tests, Clippy, and the release build, and the release workflow packages the Windows x64 binaries. The installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and portable package checksums are verified during packaging. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
 
 ## Workspace
 

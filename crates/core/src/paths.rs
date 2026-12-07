@@ -80,6 +80,14 @@ pub fn local_app_data() -> Result<PathBuf> {
         .ok_or_else(|| Error::message("LOCALAPPDATA/HOME is not available"))
 }
 
+/// Root for AppWrap's mutable per-user preferences and diagnostics.
+///
+/// The portable launcher points `LOCALAPPDATA` below the package's `Data`
+/// directory, so this follows the same redirect without special cases in callers.
+pub fn app_data_dir() -> Result<PathBuf> {
+    Ok(local_app_data()?.join("AppWrap"))
+}
+
 pub fn program_data() -> Result<PathBuf> {
     std::env::var_os("PROGRAMDATA")
         .map(PathBuf::from)

@@ -284,16 +284,18 @@ fn recommendations(
 ) -> std::result::Result<Vec<appwrap_core::recommend::ComponentRecommendation>, String> {
     let manifest = PackageManifest::parse(&manifest_text, parse_format(&format)?)
         .map_err(|error| error.to_string())?;
-    let feedback: RecommendationFeedback = load_feedback("appwrap-recommendations.json");
+    let feedback_path = appwrap_core::paths::app_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("recommendations.json");
+    let feedback: RecommendationFeedback = load_feedback(&feedback_path);
     recommend(&manifest, &EvaluationContext::default(), &feedback)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
 fn set_telemetry(enabled: bool) -> std::result::Result<serde_json::Value, String> {
-    let directory = appwrap_core::paths::local_app_data()
+    let directory = appwrap_core::paths::app_data_dir()
         .map_err(|error| error.to_string())?
-        .join("AppWrap")
         .join("Telemetry");
     let options = appwrap_core::manifest::TelemetryOptions {
         opt_in: enabled,
@@ -301,6 +303,7 @@ fn set_telemetry(enabled: bool) -> std::result::Result<serde_json::Value, String
         ..Default::default()
     };
     let store = TelemetryStore::new(&directory, &options).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let path = directory.join("preferences.json");
     fs::write(
         &path,
