@@ -1,0 +1,183 @@
+use std::path::{Path, PathBuf};
+
+use crate::manifest::InstallScope;
+use crate::{Error, Result, Version};
+
+#[derive(Debug, Clone)]
+pub struct InstallPaths {
+    pub root: PathBuf,
+    pub staging: PathBuf,
+    pub state: PathBuf,
+    pub rollback: PathBuf,
+    pub logs: PathBuf,
+}
+
+impl InstallPaths {
+    pub fn resolve(
+        scope: InstallScope,
+        app_id: &str,
+        custom: Option<&Path>,
+        _version: &Version,
+    ) -> Result<Self> {
+        let root = match custom {
+            Some(path) => expand_user_path(path)?,
+            None => default_install_root(scope, app_id, _version)?,
+        };
+        if root.as_os_str().is_empty() || root.file_name().is_none() {
+            return Err(Error::Validation(
+                "installation root must name a folder".into(),
+            ));
+        }
+        let local = local_app_data()?;
+        let state_base = match scope {
+            InstallScope::PerUser => local.join("AppWrap").join("State"),
+            InstallScope::PerMachine => program_data()?.join("AppWrap").join("State"),
+        };
+        let state = state_base.join(app_id);
+        let staging = state.join("Staging");
+        let rollback = state.join("Versions");
+        let logs = state.join("Logs");
+        Ok(Self {
+            root,
+            staging,
+            state,
+            rollback,
+            logs,
+        })
+    }
+
+    pub fn version_backup(&self, version: &Version) -> PathBuf {
+        self.rollback
+            .join(version.to_string().replace(['+', '-'], "_"))
+    }
+
+    pub fn journal(&self) -> PathBuf {
+        self.state.join("install-journal.json")
+    }
+
+    pub fn receipt(&self) -> PathBuf {
+        self.state.join("install-receipt.json")
+    }
+}
+
+pub fn default_install_root(
+    scope: InstallScope,
+    app_id: &str,
+    _version: &Version,
+) -> Result<PathBuf> {
+    match scope {
+        InstallScope::PerUser => Ok(local_app_data()?.join("Programs").join(app_id)),
+        InstallScope::PerMachine => Ok(program_files()?.join(app_id)),
+    }
+}
+
+pub fn local_app_data() -> Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
+        .ok_or_else(|| Error::message("LOCALAPPDATA/HOME is not available"))
+}
+
+pub fn program_data() -> Result<PathBuf> {
+    std::env::var_os("PROGRAMDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("PROGRAMFILES").map(PathBuf::from))
+        .ok_or_else(|| Error::message("PROGRAMDATA is not available"))
+}
+
+pub fn program_files() -> Result<PathBuf> {
+    std::env::var_os("PROGRAMFILES")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("PROGRAMFILES(X86)").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("SystemDrive").map(|drive| PathBuf::from(drive).join("Program Files"))
+        })
+        .ok_or_else(|| Error::message("Program Files is not available"))
+}
+
+pub fn expand_user_path(path: impl AsRef<Path>) -> Result<PathBuf> {
+    let path = path.as_ref();
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or_else(|| Error::message("home directory is not available"))?;
+        return Ok(PathBuf::from(home).join(rest));
+    }
+    if text == "~" {
+        return std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::message("home directory is not available"));
+    }
+    Ok(path.to_path_buf())
+}
+
+pub fn expand_tokens(
+    value: &str,
+    root: &Path,
+    version: &Version,
+    arch: crate::Architecture,
+) -> String {
+    value
+        .replace("{app}", &root.to_string_lossy())
+        .replace("{version}", &version.to_string())
+        .replace("{arch}", arch.label())
+        .replace(
+            "{localappdata}",
+            &local_app_data()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+        .replace(
+            "{programdata}",
+            &program_data()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+        .replace(
+            "{programfiles}",
+            &program_files()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+        .replace('\\', std::path::MAIN_SEPARATOR_STR)
+}
+
+pub fn safe_file_name(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric()
+                || character == '-'
+                || character == '_'
+                || character == '.'
+            {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_expansion_is_deterministic() {
+        let version = Version::parse("1.2.3").unwrap();
+        assert_eq!(
+            expand_tokens(
+                "{app}\\{version}\\{arch}",
+                Path::new("C:/Demo"),
+                &version,
+                crate::Architecture::X64
+            ),
+            "C:/Demo/1.2.3/x64".replace('/', std::path::MAIN_SEPARATOR_STR)
+        );
+    }
+}

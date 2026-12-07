@@ -1,0 +1,170 @@
+use chacha20poly1305::{
+    aead::{Aead, KeyInit},
+    ChaCha20Poly1305, Nonce,
+};
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use hmac::Hmac;
+use pbkdf2::pbkdf2;
+use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
+
+use crate::archive::ArchiveCipher;
+use crate::error::IoContext;
+use crate::manifest::HardwareBinding;
+use crate::{Error, Result};
+
+const KEY_DOMAIN: &[u8] = b"appwrap-hardware-key-v1\0";
+
+pub fn generate_signing_key() -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut OsRng, &mut bytes);
+    bytes
+}
+
+pub fn parse_signing_key(path: impl AsRef<Path>) -> Result<SigningKey> {
+    let path = path.as_ref();
+    let bytes = fs::read(path).context(path)?;
+    let bytes = if bytes.len() == 32 {
+        bytes
+    } else {
+        let text = String::from_utf8(bytes).map_err(|_| {
+            Error::Crypto("signing key must be 32 raw bytes or 64 hex characters".into())
+        })?;
+        hex::decode(text.trim()).map_err(|_| {
+            Error::Crypto("signing key must be 32 raw bytes or 64 hex characters".into())
+        })?
+    };
+    let key: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| Error::Crypto("signing key must contain exactly 32 bytes".into()))?;
+    Ok(SigningKey::from_bytes(&key))
+}
+
+pub fn save_signing_key(path: impl AsRef<Path>, key: &SigningKey) -> Result<()> {
+    let path = path.as_ref();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).context(parent)?;
+    }
+    fs::write(path, hex::encode(key.to_bytes())).context(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).context(path)?;
+    }
+    Ok(())
+}
+
+pub fn parse_public_key(value: &str) -> Result<VerifyingKey> {
+    let bytes = hex::decode(value.trim())
+        .map_err(|_| Error::Crypto("public key must be hexadecimal".into()))?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| Error::Crypto("Ed25519 public key must contain 32 bytes".into()))?;
+    VerifyingKey::from_bytes(&bytes).map_err(|_| Error::Crypto("invalid Ed25519 public key".into()))
+}
+
+pub fn hardware_key(
+    binding: &HardwareBinding,
+    hardware_id: &str,
+    secret: Option<&str>,
+) -> Result<ArchiveCipher> {
+    if hardware_id.trim().is_empty() {
+        return Err(Error::Crypto("hardware identifier is empty".into()));
+    }
+    if binding.require_secret && secret.map(|value| value.is_empty()).unwrap_or(true) {
+        return Err(Error::Crypto(
+            "this payload requires the hardware binding secret".into(),
+        ));
+    }
+    let salt =
+        hex::decode(&binding.salt).map_err(|_| Error::Crypto("invalid hardware salt".into()))?;
+    if salt.len() != 16 {
+        return Err(Error::Crypto("hardware salt must contain 16 bytes".into()));
+    }
+    let mut password =
+        Vec::with_capacity(KEY_DOMAIN.len() + hardware_id.len() + secret.map_or(0, str::len));
+    password.extend_from_slice(KEY_DOMAIN);
+    password.extend_from_slice(hardware_id.as_bytes());
+    password.push(0);
+    if let Some(secret) = secret {
+        password.extend_from_slice(secret.as_bytes());
+    }
+    let mut key = [0u8; 32];
+    pbkdf2::<Hmac<Sha256>>(&password, &salt, binding.iterations.max(100_000), &mut key)
+        .map_err(|_| Error::Crypto("hardware key derivation failed".into()))?;
+    Ok(ArchiveCipher::new(key))
+}
+
+pub fn hardware_id_parts(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"appwrap-hardware-id-v1\0");
+    for part in parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
+pub fn encrypt_bytes(plain: &[u8], key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>> {
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let mut nonce = [0u8; 12];
+    rand::RngCore::fill_bytes(&mut OsRng, &mut nonce);
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            chacha20poly1305::aead::Payload { msg: plain, aad },
+        )
+        .map_err(|_| Error::Crypto("encryption failed".into()))?;
+    let mut output = Vec::with_capacity(12 + ciphertext.len());
+    output.extend_from_slice(&nonce);
+    output.extend_from_slice(&ciphertext);
+    Ok(output)
+}
+
+pub fn decrypt_bytes(stored: &[u8], key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>> {
+    if stored.len() < 12 {
+        return Err(Error::Crypto("ciphertext is truncated".into()));
+    }
+    let cipher = ChaCha20Poly1305::new(key.into());
+    cipher
+        .decrypt(
+            Nonce::from_slice(&stored[..12]),
+            chacha20poly1305::aead::Payload {
+                msg: &stored[12..],
+                aad,
+            },
+        )
+        .map_err(|_| Error::Crypto("authentication failed".into()))
+}
+
+pub fn constant_time_hex_eq(left: &[u8], right_hex: &str) -> bool {
+    let right = hex::decode(right_hex).unwrap_or_default();
+    crate::integrity::constant_time_eq(left, &right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::HardwareBinding;
+
+    #[test]
+    fn hardware_key_is_bound_and_authenticated() {
+        let binding = HardwareBinding {
+            salt: "00112233445566778899aabbccddeeff".into(),
+            require_secret: true,
+            memory_kib: 65536,
+            iterations: 100_000,
+        };
+        let key = hardware_key(&binding, "machine-a", Some("secret")).unwrap();
+        let other = hardware_key(&binding, "machine-b", Some("secret")).unwrap();
+        assert_ne!(format!("{key:?}"), format!("{other:?}"));
+        let data = encrypt_bytes(b"payload", &[3u8; 32], b"aad").unwrap();
+        assert_eq!(
+            decrypt_bytes(&data, &[3u8; 32], b"aad").unwrap(),
+            b"payload"
+        );
+        assert!(decrypt_bytes(&data, &[4u8; 32], b"aad").is_err());
+    }
+}

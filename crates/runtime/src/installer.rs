@@ -1,0 +1,1410 @@
+//! Transactional generated-installer runtime.
+//!
+//! Every host mutation is journaled. Payload and embedded signatures are
+//! verified before extraction, system integration is snapshotted before change,
+//! and failures restore the previous installation instead of leaving a partial
+//! application registered in Windows.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use appwrap_core::archive::{
+    asset_archive_path, payload_archive_path, ArchiveReader, OverlayInfo, ASSET_PREFIX,
+};
+use appwrap_core::crypto::{hardware_key, parse_public_key};
+use appwrap_core::health::{HealthLevel, HealthMonitor};
+use appwrap_core::journal::{InstallJournal, InstallReceipt, JournalStage};
+use appwrap_core::manifest::{
+    ActionPhase, ActionRunAs, CustomAction, CustomActionKind, EnvironmentOperation, FinishAction,
+    InstallScope, PackageManifest, RollbackAction, ShortcutDefinition,
+};
+use appwrap_core::paths::InstallPaths;
+use appwrap_core::planner::{create_plan, InstallPlan};
+use appwrap_core::preview::preview;
+use appwrap_core::profiler::Profiler;
+use appwrap_core::telemetry::TelemetryStore;
+use appwrap_core::update::{check_local_feed, scan_local_feed, UpdateCheckResult};
+use appwrap_core::{error::IoContext, Error, Result, Version};
+
+use crate::model::{
+    EventSink, InstallEvent, InstallRequest, InstallSummary, LoadedInstaller, RuntimeContext,
+};
+use crate::platform;
+use crate::plugin_host;
+use crate::transaction::{self, IntegrationSnapshot};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UninstallSummary {
+    pub app_id: String,
+    pub version: Version,
+    pub install_root: PathBuf,
+    pub removed_files: usize,
+}
+
+pub fn load_installer(
+    path: impl AsRef<Path>,
+    trusted_keys: &[[u8; 32]],
+) -> Result<LoadedInstaller> {
+    let path = path.as_ref();
+    let overlay = read_overlay(path)?;
+    let reader = ArchiveReader::open_overlay(path, &overlay)?;
+    let manifest = reader.manifest().clone();
+    let mut keys = trusted_keys.to_vec();
+    for key in &manifest.security.trusted_public_keys {
+        keys.push(parse_public_key(key)?.to_bytes());
+    }
+    let trusted = overlay.verify_signature(&keys)?;
+    Ok(LoadedInstaller {
+        path: path.to_path_buf(),
+        manifest,
+        trusted,
+        key_id: overlay.key_id,
+        public_key: hex::encode(overlay.public_key.to_bytes()),
+    })
+}
+
+pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallSummary> {
+    let mut profiler = Profiler::default();
+    profiler.start();
+    validate_request(&request)?;
+    sink.emit(InstallEvent::Log {
+        level: "info".into(),
+        message: "Verifying installer signature and archive".into(),
+    });
+    let loaded = profiler.measure("verify", 1, || {
+        load_installer(&request.installer, &request.trusted_keys)
+    })?;
+    sink.emit(InstallEvent::Trust {
+        trusted: loaded.trusted,
+        key_id: loaded.key_id.clone(),
+        public_key: loaded.public_key.clone(),
+    });
+    if loaded.manifest.security.require_payload_signature
+        && !loaded.trusted
+        && !request.allow_untrusted
+    {
+        return Err(Error::Validation("the payload signer is not pinned; verify the publisher key and explicitly allow this signer".into()));
+    }
+    if request.silent
+        && loaded.manifest.security.require_payload_signature
+        && !loaded.trusted
+        && !request.allow_untrusted
+    {
+        return Err(Error::Validation(
+            "silent installation refuses an untrusted payload signer".into(),
+        ));
+    }
+    let overlay = read_overlay(&request.installer)?;
+    let reader = ArchiveReader::open_overlay(&request.installer, &overlay)?;
+    let cipher = match &loaded.manifest.security.hardware_binding {
+        Some(binding) => Some(hardware_key(
+            binding,
+            &platform::hardware_id()?,
+            request.hardware_secret.as_deref(),
+        )?),
+        None => None,
+    };
+    profiler.measure_bytes(
+        "verify_archive",
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1),
+        fs::metadata(&request.installer)
+            .context(&request.installer)?
+            .len(),
+        || reader.verify(cipher.as_ref(), None),
+    )?;
+
+    let scope = request
+        .scope
+        .unwrap_or(loaded.manifest.install.default_scope);
+    let mut request = request;
+    request.scope = Some(scope);
+    request.install_root = Some(
+        request
+            .install_root
+            .clone()
+            .or_else(|| {
+                appwrap_core::paths::default_install_root(
+                    scope,
+                    &loaded.manifest.package.id,
+                    &loaded.manifest.package.version,
+                )
+                .ok()
+            })
+            .ok_or_else(|| Error::message("the default installation directory is unavailable"))?,
+    );
+    let elevated = platform::is_elevated();
+    if scope == InstallScope::PerMachine && !elevated {
+        return Err(Error::ElevationRequired);
+    }
+    let mut runtime_context = runtime_context()?;
+    runtime_context.evaluation.per_machine = scope == InstallScope::PerMachine;
+    let plan = create_plan(
+        &loaded.manifest,
+        &runtime_context.evaluation,
+        request.components.as_ref(),
+    )?;
+    let paths = InstallPaths::resolve(
+        scope,
+        &loaded.manifest.package.id,
+        request.install_root.as_deref(),
+        &loaded.manifest.package.version,
+    )?;
+    validate_install_root(&paths.root, &loaded.manifest)?;
+    request.install_root = Some(paths.root.clone());
+    let _mutex = platform::acquire_instance_mutex(
+        &loaded.manifest.package.id,
+        scope == InstallScope::PerMachine,
+    )?;
+    let mut health = HealthMonitor::default();
+    health.start();
+    let mut journal = match InstallJournal::load(paths.journal())? {
+        Some(journal) => {
+            if !request.resume {
+                return Err(Error::Validation("an interrupted installation exists; choose Resume or roll back before installing again".into()));
+            }
+            if journal.app_id != loaded.manifest.package.id
+                || journal.version != loaded.manifest.package.version
+            {
+                return Err(Error::Validation(
+                    "the interrupted installation belongs to a different package or version".into(),
+                ));
+            }
+            journal
+        }
+        None => {
+            if request.resume {
+                return Err(Error::Validation(
+                    "no interrupted installation was found".into(),
+                ));
+            }
+            InstallJournal::new(
+                &loaded.manifest.package.id,
+                loaded.manifest.package.version.clone(),
+                load_receipt(&paths.receipt())?.map(|receipt| receipt.version),
+                paths.root.clone(),
+                paths.staging.clone(),
+                paths.state.join("integration-before.json"),
+            )
+        }
+    };
+    journal.save(paths.journal())?;
+
+    if request.simulate {
+        return simulate(
+            &loaded,
+            &plan,
+            &paths,
+            scope,
+            reader,
+            cipher.as_ref(),
+            request.resume,
+            profiler,
+            health,
+            sink,
+        );
+    }
+
+    let previous_receipt = load_receipt(&paths.receipt())?;
+    let root_existed = paths.root.exists();
+    let mut root_backup = None;
+    if root_existed {
+        let receipt = previous_receipt.as_ref().ok_or_else(|| {
+            Error::Validation(
+                "the installation folder has no AppWrap receipt; refusing to overwrite it".into(),
+            )
+        })?;
+        if receipt.install_root != paths.root {
+            return Err(Error::Validation(
+                "the existing receipt points to a different installation folder".into(),
+            ));
+        }
+        if !request.update && receipt.version == loaded.manifest.package.version {
+            return Err(Error::Validation(
+                "this version is already installed; use update mode or uninstall it first".into(),
+            ));
+        }
+        stop_for_update(&loaded.manifest, &paths.root)?;
+        let backup = paths.version_backup(&receipt.version);
+        if backup.exists() {
+            fs::remove_dir_all(&backup).context(&backup)?;
+        }
+        profiler.measure("backup", 1, || transaction::copy_tree(&paths.root, &backup))?;
+        root_backup = Some(backup);
+    }
+
+    let extraction_result =
+        extract_payload(&plan, &paths, &reader, cipher.as_ref(), &mut health, sink);
+    if let Err(error) = extraction_result {
+        rollback_after_failure(
+            &paths,
+            root_existed,
+            root_backup.as_deref(),
+            &mut journal,
+            None,
+            sink,
+        );
+        return Err(error);
+    }
+    journal.stage = JournalStage::Integrating;
+    journal.save(paths.journal())?;
+
+    let shortcuts = selected_shortcuts(
+        &loaded.manifest,
+        &runtime_context.evaluation,
+        &request.shortcuts,
+    );
+    let snapshot = IntegrationSnapshot::capture(
+        &loaded.manifest,
+        &plan,
+        &paths.root,
+        scope,
+        &shortcuts,
+        &paths.state.join("ShortcutBackup"),
+        previous_receipt.clone(),
+    )?;
+    snapshot.save(&paths.state.join("integration-before.json"))?;
+    if let Some(backup) = &root_backup {
+        snapshot.save(&backup.join("integration.json"))?;
+    }
+
+    let mut completed_actions = Vec::new();
+    let result = (|| -> Result<InstallSummary> {
+        let installed =
+            install_files(&loaded.manifest, &plan, &paths, &runtime_context.evaluation)?;
+        sink.emit(InstallEvent::Progress {
+            stage: "integrating".into(),
+            completed: installed.1,
+            total: installed.1,
+        });
+        apply_integrations(
+            &loaded.manifest,
+            &plan,
+            &paths.root,
+            scope,
+            &runtime_context.evaluation,
+            &shortcuts,
+            sink,
+        )?;
+        journal.stage = JournalStage::Actions;
+        journal.save(paths.journal())?;
+        completed_actions.extend(run_actions(
+            &loaded.manifest,
+            &plan,
+            &paths.staging,
+            ActionPhase::Install,
+            &request,
+            sink,
+        )?);
+        let receipt = InstallReceipt {
+            schema_version: 1,
+            app_id: loaded.manifest.package.id.clone(),
+            name: loaded.manifest.package.name.clone(),
+            version: loaded.manifest.package.version.clone(),
+            publisher: loaded.manifest.package.publisher.clone(),
+            install_root: paths.root.clone(),
+            scope: scope.label().into(),
+            installed_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            uninstaller: ensure_uninstaller(&paths.state)?,
+            estimated_size: installed.1,
+            component_ids: plan.components.iter().cloned().collect(),
+            previous_version: previous_receipt
+                .as_ref()
+                .map(|receipt| receipt.version.clone()),
+            rollback_available: root_backup.is_some(),
+        };
+        platform::register_arp(&receipt)?;
+        appwrap_core::journal::atomic_write_json(&paths.receipt(), &receipt)?;
+        journal.stage = JournalStage::Complete;
+        journal.profile_path = Some(paths.state.join("profile.json"));
+        journal.save(paths.journal())?;
+        if request.launch && !request.no_launch && loaded.manifest.install.launch_after_install {
+            if let Some(executable) = &loaded.manifest.package.main_executable {
+                platform::launch_application(
+                    &paths.root,
+                    executable,
+                    &request.passthrough_arguments,
+                )?;
+            }
+        }
+        let telemetry = TelemetryStore::new(&paths.logs, &loaded.manifest.telemetry)?;
+        telemetry.record(
+            "install_complete",
+            &[
+                "app_version",
+                "installer_version",
+                "os_version",
+                "architecture",
+                "scope",
+                "duration_ms",
+                "result",
+                "component_count",
+            ],
+        )?;
+        let health_snapshot = health.snapshot(installed.1, installed.1, installed.0, installed.0);
+        sink.emit(InstallEvent::Health {
+            snapshot: health_snapshot.clone(),
+        });
+        let summary = InstallSummary {
+            app_id: loaded.manifest.package.id.clone(),
+            name: loaded.manifest.package.name.clone(),
+            version: loaded.manifest.package.version.clone(),
+            previous_version: previous_receipt
+                .as_ref()
+                .map(|receipt| receipt.version.clone()),
+            install_root: paths.root.clone(),
+            scope,
+            components: plan.components.clone(),
+            installed_files: installed.0,
+            installed_bytes: installed.1,
+            simulated: false,
+            resumed: request.resume,
+            profile: profiler.finish(0),
+            preview: None,
+            health: health_snapshot,
+        };
+        sink.emit(InstallEvent::Complete {
+            summary: summary.clone(),
+        });
+        Ok(summary)
+    })();
+
+    if let Err(error) = result {
+        for action in completed_actions.iter().rev() {
+            if let Some(rollback) = &action.rollback {
+                let _ =
+                    execute_rollback(&loaded.manifest, action, rollback, &paths.staging, &request);
+            }
+        }
+        rollback_after_failure(
+            &paths,
+            root_existed,
+            root_backup.as_deref(),
+            &mut journal,
+            Some(&snapshot),
+            sink,
+        );
+        return Err(error);
+    }
+
+    Ok(result.expect("checked result"))
+}
+
+fn simulate(
+    loaded: &LoadedInstaller,
+    plan: &InstallPlan,
+    paths: &InstallPaths,
+    scope: InstallScope,
+    reader: ArchiveReader,
+    cipher: Option<&appwrap_core::archive::ArchiveCipher>,
+    resumed: bool,
+    profiler: Profiler,
+    mut health: HealthMonitor,
+    sink: &dyn EventSink,
+) -> Result<InstallSummary> {
+    let unique = format!(
+        "appwrap-simulation-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let sandbox = std::env::temp_dir().join(unique);
+    let result = (|| -> Result<InstallSummary> {
+        let simulation_paths = InstallPaths {
+            root: paths.root.clone(),
+            staging: sandbox.clone(),
+            state: paths.state.clone(),
+            rollback: paths.rollback.clone(),
+            logs: paths.logs.clone(),
+        };
+        let extracted =
+            extract_payload(plan, &simulation_paths, &reader, cipher, &mut health, sink)?;
+        for path in extracted {
+            if path.strip_prefix(&sandbox).is_err() {
+                return Err(Error::Validation(
+                    "simulation escaped its virtual filesystem".into(),
+                ));
+            }
+        }
+        let preview_result = preview(&loaded.manifest, plan, &paths.root)?;
+        let bytes = plan.estimated_bytes;
+        let summary = InstallSummary {
+            app_id: loaded.manifest.package.id.clone(),
+            name: loaded.manifest.package.name.clone(),
+            version: loaded.manifest.package.version.clone(),
+            previous_version: None,
+            install_root: paths.root.clone(),
+            scope,
+            components: plan.components.clone(),
+            installed_files: plan.files.len(),
+            installed_bytes: bytes,
+            simulated: true,
+            resumed,
+            profile: profiler.finish(0),
+            preview: Some(preview_result),
+            health: health.snapshot(bytes, bytes, plan.files.len(), plan.files.len()),
+        };
+        sink.emit(InstallEvent::Complete {
+            summary: summary.clone(),
+        });
+        Ok(summary)
+    })();
+    let _ = fs::remove_dir_all(&sandbox);
+    result
+}
+
+fn extract_payload(
+    plan: &InstallPlan,
+    paths: &InstallPaths,
+    reader: &ArchiveReader,
+    cipher: Option<&appwrap_core::archive::ArchiveCipher>,
+    health: &mut HealthMonitor,
+    sink: &dyn EventSink,
+) -> Result<Vec<PathBuf>> {
+    if paths.staging.exists() {
+        fs::remove_dir_all(&paths.staging).context(&paths.staging)?;
+    }
+    fs::create_dir_all(&paths.staging).context(&paths.staging)?;
+    let selected: BTreeSet<String> = plan
+        .files
+        .iter()
+        .map(|file| payload_archive_path(&file.destination))
+        .collect::<Result<_>>()?;
+    let callback = |done: u64, total: u64| {
+        let stage = if done < total {
+            "extracting"
+        } else {
+            "extracted"
+        };
+        sink.emit(InstallEvent::Progress {
+            stage: stage.into(),
+            completed: done,
+            total,
+        });
+    };
+    let extracted = reader.extract(
+        &paths.staging,
+        cipher,
+        |path| path.starts_with(ASSET_PREFIX) || selected.contains(path),
+        Some(&callback),
+    )?;
+    health.record(
+        HealthLevel::Good,
+        "extract",
+        format!("Extracted {} files", extracted.len()),
+    );
+    Ok(extracted)
+}
+
+fn install_files(
+    manifest: &PackageManifest,
+    plan: &InstallPlan,
+    paths: &InstallPaths,
+    context: &appwrap_core::EvaluationContext,
+) -> Result<(usize, u64)> {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for file in &plan.files {
+        if !manifest.file_is_selected(file, &plan.components, context) {
+            continue;
+        }
+        let archive_path = payload_archive_path(&file.destination)?;
+        let staged = appwrap_core::archive::safe_join(&paths.staging, &archive_path)?;
+        let destination = destination_root(&paths.root, &file.destination)?;
+        fs::create_dir_all(&destination).context(&destination)?;
+        let relative = relative_destination(&file.destination)?;
+        let target = appwrap_core::archive::safe_join(&destination, &relative)?;
+        transaction::copy_file(&staged, &target)?;
+        count += 1;
+        bytes += file.size.unwrap_or(0);
+    }
+    Ok((count, bytes))
+}
+
+fn destination_root(install_root: &Path, destination: &str) -> Result<PathBuf> {
+    let normalized = destination.replace('\\', "/");
+    if normalized.starts_with("{app}") {
+        return Ok(install_root.to_path_buf());
+    }
+    if normalized.starts_with("{localappdata}") {
+        return appwrap_core::paths::local_app_data();
+    }
+    if normalized.starts_with("{programdata}") {
+        return appwrap_core::paths::program_data();
+    }
+    if normalized.starts_with("{programfiles}") {
+        return appwrap_core::paths::program_files();
+    }
+    Ok(install_root.to_path_buf())
+}
+
+fn relative_destination(destination: &str) -> Result<String> {
+    let normalized = destination.replace('\\', "/");
+    for token in ["{app}", "{localappdata}", "{programdata}", "{programfiles}"] {
+        if normalized == token {
+            return Err(Error::Validation(
+                "a file destination cannot be only a root token".into(),
+            ));
+        }
+        if let Some(rest) = normalized.strip_prefix(token) {
+            let rest = rest.trim_start_matches('/');
+            appwrap_core::archive::validate_archive_path(rest)?;
+            return Ok(rest.to_owned());
+        }
+    }
+    appwrap_core::archive::validate_archive_path(&normalized)?;
+    Ok(normalized)
+}
+
+fn apply_integrations(
+    manifest: &PackageManifest,
+    plan: &InstallPlan,
+    root: &Path,
+    scope: InstallScope,
+    context: &appwrap_core::EvaluationContext,
+    shortcuts: &[ShortcutDefinition],
+    sink: &dyn EventSink,
+) -> Result<()> {
+    for entry in manifest.registry.iter().filter(|entry| {
+        entry.condition.evaluate(context)
+            && entry
+                .component
+                .as_ref()
+                .map(|id| plan.components.contains(id))
+                .unwrap_or(true)
+    }) {
+        platform::write_registry(entry.hive, &entry.path, &entry.name, &entry.value)?;
+    }
+    for entry in manifest.environment.iter().filter(|entry| {
+        entry.condition.evaluate(context)
+            && entry
+                .component
+                .as_ref()
+                .map(|id| plan.components.contains(id))
+                .unwrap_or(true)
+    }) {
+        if entry.scope == appwrap_core::manifest::EnvironmentScope::Machine
+            && !platform::is_elevated()
+        {
+            return Err(Error::ElevationRequired);
+        }
+        platform::apply_environment(&entry.name, &entry.value, entry.scope, entry.operation)?;
+    }
+    for association in manifest.associations.iter().filter(|entry| {
+        entry.condition.evaluate(context)
+            && entry
+                .component
+                .as_ref()
+                .map(|id| plan.components.contains(id))
+                .unwrap_or(true)
+    }) {
+        platform::apply_association(root, association)?;
+    }
+    for service in manifest.services.iter().filter(|entry| {
+        entry.condition.evaluate(context)
+            && entry
+                .component
+                .as_ref()
+                .map(|id| plan.components.contains(id))
+                .unwrap_or(true)
+    }) {
+        if !platform::is_elevated() {
+            return Err(Error::ElevationRequired);
+        }
+        platform::apply_service(root, service)?;
+    }
+    for rule in manifest.firewall.iter().filter(|entry| {
+        entry.condition.evaluate(context)
+            && entry
+                .component
+                .as_ref()
+                .map(|id| plan.components.contains(id))
+                .unwrap_or(true)
+    }) {
+        if !platform::is_elevated() {
+            return Err(Error::ElevationRequired);
+        }
+        platform::apply_firewall(root, rule)?;
+    }
+    for shortcut in shortcuts {
+        platform::create_shortcut(root, shortcut, scope)?;
+    }
+    sink.emit(InstallEvent::Log {
+        level: "info".into(),
+        message: "Windows integration applied".into(),
+    });
+    Ok(())
+}
+
+fn selected_shortcuts(
+    manifest: &PackageManifest,
+    context: &appwrap_core::EvaluationContext,
+    choices: &BTreeMap<String, bool>,
+) -> Vec<ShortcutDefinition> {
+    manifest
+        .install
+        .shortcuts
+        .iter()
+        .filter(|shortcut| shortcut.condition.evaluate(context))
+        .filter(|shortcut| {
+            choices
+                .get(&shortcut.name)
+                .copied()
+                .unwrap_or(shortcut.default_enabled)
+        })
+        .cloned()
+        .collect()
+}
+
+fn run_actions(
+    manifest: &PackageManifest,
+    plan: &InstallPlan,
+    staging: &Path,
+    phase: ActionPhase,
+    request: &InstallRequest,
+    sink: &dyn EventSink,
+) -> Result<Vec<CustomAction>> {
+    let mut completed = Vec::new();
+    for action in &plan.actions {
+        if !matches!(action.phase, ActionPhase::Both) && action.phase != phase {
+            continue;
+        }
+        if action.require_approval && !request.approved_actions.contains(&action.id) {
+            if request.silent {
+                return Err(Error::Validation(format!(
+                    "silent install requires approval for action '{}'",
+                    action.id
+                )));
+            }
+            return Err(Error::Validation(format!(
+                "action '{}' requires explicit approval",
+                action.id
+            )));
+        }
+        if action.run_as != ActionRunAs::Invoker && !platform::is_elevated() {
+            return Err(Error::ElevationRequired);
+        }
+        if action.run_as == ActionRunAs::System {
+            return Err(Error::Validation("SYSTEM actions must run from a managed deployment service; the interactive installer refuses impersonation".into()));
+        }
+        sink.emit(InstallEvent::Log {
+            level: "info".into(),
+            message: format!("Running action '{}'", action.name),
+        });
+        execute_action(manifest, action, staging, request, false)?;
+        completed.push(action.clone());
+    }
+    Ok(completed)
+}
+
+fn execute_action(
+    manifest: &PackageManifest,
+    action: &CustomAction,
+    staging: &Path,
+    request: &InstallRequest,
+    rollback: bool,
+) -> Result<()> {
+    let timeout = Duration::from_secs(action.timeout_seconds.max(1));
+    match &action.kind {
+        CustomActionKind::PowerShell { script, arguments } => {
+            let path = appwrap_core::archive::safe_join(staging, &asset_archive_path(script)?)?;
+            let result = platform::run_powershell(&path, arguments, timeout)?;
+            ensure_success(result.status, &result.stdout, &result.stderr, &action.name)?;
+        }
+        CustomActionKind::Executable {
+            path,
+            arguments,
+            working_dir,
+        } => {
+            let path = appwrap_core::archive::safe_join(staging, &asset_archive_path(path)?)?;
+            let directory = match working_dir {
+                Some(directory) => {
+                    appwrap_core::archive::safe_join(staging, &asset_archive_path(directory)?)?
+                }
+                None => path.parent().unwrap_or(staging).to_path_buf(),
+            };
+            let result = platform::run_process(&path, arguments, &directory, timeout)?;
+            ensure_success(result.status, &result.stdout, &result.stderr, &action.name)?;
+        }
+        CustomActionKind::Plugin {
+            plugin,
+            action: plugin_action,
+            arguments,
+        } => {
+            let definition = manifest
+                .plugins
+                .iter()
+                .find(|definition| definition.id == *plugin)
+                .ok_or_else(|| Error::Validation(format!("unknown plugin '{plugin}'")))?;
+            let path =
+                appwrap_core::archive::safe_join(staging, &asset_archive_path(&definition.path)?)?;
+            let plugin_request = appwrap_core::plugin::PluginRequest {
+                action: plugin_action.clone(),
+                install_root: request
+                    .install_root
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                version: manifest.package.version.to_string(),
+                scope: request
+                    .scope
+                    .map(|scope| scope.label().into())
+                    .unwrap_or_else(|| manifest.install.default_scope.label().into()),
+                arguments: arguments.clone(),
+                approvals: request
+                    .approved_actions
+                    .iter()
+                    .map(|id| (id.clone(), "approved".into()))
+                    .collect(),
+            };
+            plugin_host::execute_plugin(
+                definition,
+                &path,
+                plugin_request,
+                request.approved_plugins.contains(plugin),
+            )?;
+        }
+        CustomActionKind::Delay { milliseconds } => {
+            std::thread::sleep(Duration::from_millis(*milliseconds))
+        }
+    }
+    if !rollback {
+        let _ = action;
+    }
+    Ok(())
+}
+
+fn execute_rollback(
+    manifest: &PackageManifest,
+    action: &CustomAction,
+    rollback: &RollbackAction,
+    staging: &Path,
+    request: &InstallRequest,
+) -> Result<()> {
+    let timeout = Duration::from_secs(action.timeout_seconds.max(1));
+    match rollback {
+        RollbackAction::PowerShell { script, arguments } => {
+            let path = appwrap_core::archive::safe_join(staging, &asset_archive_path(script)?)?;
+            let result = platform::run_powershell(&path, arguments, timeout)?;
+            ensure_success(result.status, &result.stdout, &result.stderr, &action.name)?;
+        }
+        RollbackAction::Executable { path, arguments } => {
+            let path = appwrap_core::archive::safe_join(staging, &asset_archive_path(path)?)?;
+            let result =
+                platform::run_process(&path, arguments, path.parent().unwrap_or(staging), timeout)?;
+            ensure_success(result.status, &result.stdout, &result.stderr, &action.name)?;
+        }
+        RollbackAction::Plugin {
+            plugin,
+            action: plugin_action,
+            arguments,
+        } => {
+            let definition = manifest
+                .plugins
+                .iter()
+                .find(|definition| definition.id == *plugin)
+                .ok_or_else(|| Error::Validation(format!("unknown plugin '{plugin}'")))?;
+            let path =
+                appwrap_core::archive::safe_join(staging, &asset_archive_path(&definition.path)?)?;
+            let plugin_request = appwrap_core::plugin::PluginRequest {
+                action: plugin_action.clone(),
+                install_root: request
+                    .install_root
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                version: manifest.package.version.to_string(),
+                scope: manifest.install.default_scope.label().into(),
+                arguments: arguments.clone(),
+                approvals: request
+                    .approved_actions
+                    .iter()
+                    .map(|id| (id.clone(), "approved".into()))
+                    .collect(),
+            };
+            plugin_host::execute_plugin(
+                definition,
+                &path,
+                plugin_request,
+                request.approved_plugins.contains(plugin),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_success(
+    status: std::process::ExitStatus,
+    stdout: &str,
+    stderr: &str,
+    action: &str,
+) -> Result<()> {
+    if status.success() {
+        return Ok(());
+    }
+    let detail = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    Err(Error::message(format!(
+        "action '{action}' failed ({}): {detail}",
+        status
+    )))
+}
+
+fn rollback_after_failure(
+    paths: &InstallPaths,
+    root_existed: bool,
+    root_backup: Option<&Path>,
+    journal: &mut InstallJournal,
+    snapshot: Option<&IntegrationSnapshot>,
+    sink: &dyn EventSink,
+) {
+    sink.emit(InstallEvent::Log {
+        level: "warning".into(),
+        message: "Installation failed; rolling back".into(),
+    });
+    if let Some(snapshot) = snapshot {
+        let _ = snapshot.restore();
+    }
+    if root_existed {
+        if let Some(backup) = root_backup {
+            if paths.root.exists() {
+                let _ = fs::remove_dir_all(&paths.root);
+            }
+            let _ = fs::rename(backup, &paths.root);
+        }
+    } else if paths.root.exists() {
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+    journal.stage = JournalStage::RolledBack;
+    let _ = journal.save(paths.journal());
+    sink.emit(InstallEvent::Health {
+        snapshot: HealthMonitor::default().snapshot(0, 0, 0, 0),
+    });
+}
+
+pub fn uninstall(
+    app_id: &str,
+    scope: InstallScope,
+    silent: bool,
+    sink: &dyn EventSink,
+) -> Result<UninstallSummary> {
+    let installer = std::env::current_exe().map_err(|source| Error::Io {
+        path: PathBuf::from("current_exe"),
+        source,
+    })?;
+    let loaded = load_installer(&installer, &[])?;
+    if loaded.manifest.package.id != app_id {
+        return Err(Error::Validation(
+            "uninstall app id does not match this installer".into(),
+        ));
+    }
+    let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
+    let mut paths = paths;
+    let receipt: InstallReceipt = load_receipt(&paths.receipt())?
+        .ok_or_else(|| Error::message("installation receipt not found"))?;
+    paths.root = receipt.install_root.clone();
+    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    if let Some(executable) = &loaded.manifest.package.main_executable {
+        platform::stop_application_processes(executable)?;
+    }
+    let request = InstallRequest {
+        silent,
+        approved_actions: loaded
+            .manifest
+            .actions
+            .iter()
+            .map(|action| action.id.clone())
+            .collect(),
+        ..InstallRequest::default()
+    };
+    let plan = create_plan(&loaded.manifest, &runtime_context()?.evaluation, None)?;
+    let staging = paths.staging.clone();
+    if !staging.exists() {
+        return Err(Error::message(
+            "uninstall assets are unavailable; restore the original installer before uninstalling",
+        ));
+    }
+    let _ = run_actions(
+        &loaded.manifest,
+        &plan,
+        &staging,
+        ActionPhase::Uninstall,
+        &request,
+        sink,
+    )?;
+    for shortcut in &loaded.manifest.install.shortcuts {
+        let path = transaction::shortcut_path(&paths.root, shortcut, scope)?;
+        platform::remove_shortcut(&path)?;
+    }
+    for entry in loaded
+        .manifest
+        .registry
+        .iter()
+        .filter(|entry| entry.delete_on_uninstall)
+    {
+        let _ = platform::delete_registry(entry.hive, &entry.path, &entry.name);
+    }
+    for entry in loaded.manifest.environment.iter() {
+        let _ =
+            platform::apply_environment(&entry.name, "", entry.scope, EnvironmentOperation::Remove);
+    }
+    for association in &loaded.manifest.associations {
+        let _ = platform::remove_association(association);
+    }
+    for service in loaded
+        .manifest
+        .services
+        .iter()
+        .filter(|service| service.delete_on_uninstall)
+    {
+        let _ = platform::remove_service(service);
+    }
+    for rule in loaded
+        .manifest
+        .firewall
+        .iter()
+        .filter(|rule| rule.delete_on_uninstall)
+    {
+        let _ = platform::remove_firewall(rule);
+    }
+    platform::remove_arp(app_id, scope)?;
+    let removed_files = count_files(&paths.root)?;
+    validate_removal_root(&paths.root)?;
+    fs::remove_dir_all(&paths.root).context(&paths.root)?;
+    let _ = fs::remove_dir_all(&paths.staging);
+    let _ = fs::remove_file(paths.receipt());
+    let _ = fs::remove_file(paths.journal());
+    sink.emit(InstallEvent::Log {
+        level: "info".into(),
+        message: "Uninstall complete".into(),
+    });
+    Ok(UninstallSummary {
+        app_id: app_id.into(),
+        version: receipt.version,
+        install_root: paths.root,
+        removed_files,
+    })
+}
+
+pub fn list_rollback_versions(
+    app_id: &str,
+    scope: InstallScope,
+    current: &Version,
+) -> Result<Vec<Version>> {
+    let paths = InstallPaths::resolve(scope, app_id, None, current)?;
+    let mut versions = Vec::new();
+    if paths.rollback.exists() {
+        for entry in fs::read_dir(&paths.rollback).context(&paths.rollback)? {
+            let entry = entry.context(&paths.rollback)?;
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if let Ok(version) = Version::parse(&name.replace('_', "-")) {
+                        if version != *current {
+                            versions.push(version);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    versions.sort();
+    versions.dedup();
+    Ok(versions)
+}
+
+pub fn rollback_to(
+    app_id: &str,
+    scope: InstallScope,
+    current: &Version,
+    target: &Version,
+    sink: &dyn EventSink,
+) -> Result<()> {
+    if target >= current {
+        return Err(Error::Validation(
+            "rollback target must be older than the installed version".into(),
+        ));
+    }
+    let paths = InstallPaths::resolve(scope, app_id, None, current)?;
+    let source = paths.version_backup(target);
+    if !source.is_dir() {
+        return Err(Error::message(
+            "the requested rollback version is not available locally",
+        ));
+    }
+    let mut paths = paths;
+    let mut receipt: InstallReceipt = load_receipt(&paths.receipt())?
+        .ok_or_else(|| Error::message("installation receipt not found"))?;
+    paths.root = receipt.install_root.clone();
+    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    let installer = std::env::current_exe().map_err(|source| Error::Io {
+        path: PathBuf::from("current_exe"),
+        source,
+    })?;
+    let loaded = load_installer(&installer, &[])?;
+    if let Some(executable) = &loaded.manifest.package.main_executable {
+        platform::stop_application_processes(executable)?;
+    }
+    let failed = paths.state.join("rollback-failed");
+    if failed.exists() {
+        fs::remove_dir_all(&failed).context(&failed)?;
+    }
+    if paths.root.exists() {
+        fs::rename(&paths.root, &failed).context(&paths.root)?;
+    }
+    if let Err(error) = transaction::copy_tree(&source, &paths.root) {
+        if paths.root.exists() {
+            let _ = fs::remove_dir_all(&paths.root);
+        }
+        let _ = fs::rename(&failed, &paths.root);
+        return Err(error);
+    }
+    let snapshot = IntegrationSnapshot::load(&source.join("integration.json"))?;
+    snapshot.restore()?;
+    receipt.version = target.clone();
+    receipt.previous_version = Some(current.clone());
+    receipt.rollback_available = false;
+    appwrap_core::journal::atomic_write_json(&paths.receipt(), &receipt)?;
+    platform::register_arp(&receipt)?;
+    if failed.exists() {
+        let _ = fs::remove_dir_all(&failed);
+    }
+    sink.emit(InstallEvent::Log {
+        level: "info".into(),
+        message: format!("Rolled back to {target}"),
+    });
+    Ok(())
+}
+
+pub fn check_update(loaded: &LoadedInstaller, sink: &dyn EventSink) -> Result<UpdateCheckResult> {
+    let feed = loaded
+        .manifest
+        .update
+        .local_feed
+        .as_ref()
+        .ok_or_else(|| Error::Validation("no local update feed is configured".into()))?;
+    let keys = loaded
+        .manifest
+        .security
+        .trusted_public_keys
+        .iter()
+        .map(|key| parse_public_key(key).map(|key| key.to_bytes()))
+        .collect::<Result<Vec<_>>>()?;
+    let result = check_local_feed(
+        feed,
+        &loaded.manifest.package.version,
+        &loaded.manifest.update.channel,
+        &keys,
+    )?;
+    sink.emit(InstallEvent::Log {
+        level: "info".into(),
+        message: if result.available_version.is_some() {
+            "A signed local update is available".to_owned()
+        } else {
+            "No newer signed local update is available".to_owned()
+        },
+    });
+    Ok(result)
+}
+
+pub fn apply_update(loaded: &LoadedInstaller, sink: &dyn EventSink) -> Result<InstallSummary> {
+    let feed = loaded
+        .manifest
+        .update
+        .local_feed
+        .as_ref()
+        .ok_or_else(|| Error::Validation("no local update feed is configured".into()))?;
+    let keys = loaded
+        .manifest
+        .security
+        .trusted_public_keys
+        .iter()
+        .map(|key| parse_public_key(key).map(|key| key.to_bytes()))
+        .collect::<Result<Vec<_>>>()?;
+    let update = scan_local_feed(
+        feed,
+        &loaded.manifest.package.version,
+        &loaded.manifest.update.channel,
+        &keys,
+    )?
+    .ok_or_else(|| Error::message("no newer signed local update is available"))?;
+    install(
+        InstallRequest {
+            installer: update.path,
+            update: true,
+            scope: Some(loaded.manifest.install.default_scope),
+            trusted_keys: keys,
+            allow_untrusted: false,
+            ..InstallRequest::default()
+        },
+        sink,
+    )
+}
+
+pub fn run_finish_action(
+    loaded: &LoadedInstaller,
+    root: &Path,
+    index: usize,
+    arguments: &[String],
+    sink: &dyn EventSink,
+) -> Result<()> {
+    let action = loaded
+        .manifest
+        .install
+        .finish
+        .get(index)
+        .or_else(|| loaded.manifest.finish.get(index))
+        .ok_or_else(|| Error::Validation("finish action index is invalid".into()))?;
+    let default_root = appwrap_core::paths::default_install_root(
+        loaded.manifest.install.default_scope,
+        &loaded.manifest.package.id,
+        &loaded.manifest.package.version,
+    )?;
+    let state_base = match loaded.manifest.install.default_scope {
+        InstallScope::PerUser => appwrap_core::paths::local_app_data()?
+            .join("AppWrap")
+            .join("State"),
+        InstallScope::PerMachine => appwrap_core::paths::program_data()?
+            .join("AppWrap")
+            .join("State"),
+    };
+    let root = load_receipt(
+        &state_base
+            .join(&loaded.manifest.package.id)
+            .join("install-receipt.json"),
+    )?
+    .map(|receipt| receipt.install_root)
+    .or_else(|| (!root.as_os_str().is_empty()).then(|| root.to_path_buf()))
+    .unwrap_or(default_root);
+    let root = root.as_path();
+    match action {
+        FinishAction::Run {
+            target,
+            arguments: configured,
+            ..
+        } => platform::launch_application(root, target, &merge_arguments(configured, arguments))?,
+        FinishAction::OpenUrl { url, .. } => {
+            let status = std::process::Command::new("rundll32.exe")
+                .args(["url.dll,FileProtocolHandler", url])
+                .status()
+                .map_err(|source| Error::Io {
+                    path: PathBuf::from("rundll32.exe"),
+                    source,
+                })?;
+            if !status.success() {
+                return Err(Error::message("Windows could not open the URL"));
+            }
+        }
+        FinishAction::OpenFolder { path, .. } => {
+            let path = appwrap_core::paths::expand_tokens(
+                path,
+                root,
+                &loaded.manifest.package.version,
+                platform::architecture(),
+            );
+            let status = std::process::Command::new("explorer.exe")
+                .arg(&path)
+                .status()
+                .map_err(|source| Error::Io {
+                    path: PathBuf::from("explorer.exe"),
+                    source,
+                })?;
+            if !status.success() {
+                return Err(Error::message("Windows could not open the folder"));
+            }
+        }
+        FinishAction::Rollback { .. } => {
+            let scope = loaded.manifest.install.default_scope;
+            let versions = list_rollback_versions(
+                &loaded.manifest.package.id,
+                scope,
+                &loaded.manifest.package.version,
+            )?;
+            let previous = versions
+                .last()
+                .ok_or_else(|| Error::message("no previous version is available for rollback"))?;
+            rollback_to(
+                &loaded.manifest.package.id,
+                scope,
+                &loaded.manifest.package.version,
+                previous,
+                sink,
+            )?;
+        }
+        FinishAction::Custom { action, .. } => {
+            let custom = loaded
+                .manifest
+                .actions
+                .iter()
+                .find(|candidate| candidate.id == *action)
+                .ok_or_else(|| {
+                    Error::Validation("finish action does not reference a custom action".into())
+                })?;
+            execute_action(
+                &loaded.manifest,
+                custom,
+                &root,
+                &InstallRequest::default(),
+                false,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn merge_arguments(configured: &[String], supplied: &[String]) -> Vec<String> {
+    let mut arguments = configured.to_vec();
+    arguments.extend(supplied.iter().cloned());
+    arguments
+}
+
+fn runtime_context() -> Result<RuntimeContext> {
+    let (theme, accent) = platform::system_appearance();
+    Ok(RuntimeContext {
+        evaluation: appwrap_core::EvaluationContext {
+            os_version: platform::os_version(),
+            architecture: platform::architecture(),
+            per_machine: false,
+            elevated: platform::is_elevated(),
+            ..Default::default()
+        },
+        elevated: platform::is_elevated(),
+        system_theme: theme,
+        accent_color: accent,
+        webview2_available: platform::webview2_available(),
+    })
+}
+
+fn validate_request(request: &InstallRequest) -> Result<()> {
+    if request.installer.as_os_str().is_empty() || !request.installer.is_file() {
+        return Err(Error::Validation("installer path does not exist".into()));
+    }
+    if request.launch && request.no_launch {
+        return Err(Error::Validation("launch and no-launch conflict".into()));
+    }
+    if request.silent && request.quiet {
+        return Err(Error::Validation(
+            "silent and quiet modes are mutually exclusive".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_install_root(root: &Path, manifest: &PackageManifest) -> Result<()> {
+    if root.as_os_str().is_empty() || root.file_name().is_none() {
+        return Err(Error::Validation("install root must name a folder".into()));
+    }
+    let normalized = root.to_string_lossy().to_ascii_lowercase();
+    for forbidden in [
+        "c:\\",
+        "c:/",
+        "\\windows",
+        "/windows",
+        "\\program files",
+        "/program files",
+    ] {
+        if normalized == forbidden
+            || normalized.ends_with(forbidden)
+                && ["c:\\", "c:/", "\\windows", "/windows"].contains(&forbidden)
+        {
+            return Err(Error::Validation(
+                "refusing to use a protected Windows folder as the install root".into(),
+            ));
+        }
+    }
+    if !manifest.install.allowed_roots.is_empty() {
+        let allowed = manifest
+            .install
+            .allowed_roots
+            .iter()
+            .any(|allowed| root.starts_with(allowed));
+        if !allowed {
+            return Err(Error::Validation(
+                "install root is outside the package's allowed roots".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_removal_root(root: &Path) -> Result<()> {
+    if root.file_name().is_none() || root.parent().is_none() {
+        return Err(Error::Validation(
+            "refusing to remove a drive or relative root".into(),
+        ));
+    }
+    let normalized = root.to_string_lossy().to_ascii_lowercase();
+    if [
+        "c:\\",
+        "c:/",
+        "\\windows",
+        "/windows",
+        "\\program files",
+        "/program files",
+        "\\users",
+        "/users",
+    ]
+    .iter()
+    .any(|forbidden| normalized == *forbidden || normalized.ends_with(forbidden))
+    {
+        return Err(Error::Validation(
+            "refusing to remove a protected Windows folder".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn stop_for_update(manifest: &PackageManifest, root: &Path) -> Result<()> {
+    if let Some(executable) = &manifest.package.main_executable {
+        platform::stop_application_processes(executable)?;
+    }
+    let _ = root;
+    Ok(())
+}
+
+fn ensure_uninstaller(state: &Path) -> Result<PathBuf> {
+    let current = std::env::current_exe().map_err(|source| Error::Io {
+        path: PathBuf::from("current_exe"),
+        source,
+    })?;
+    let destination = state.join("uninstall.exe");
+    if current != destination {
+        transaction::copy_file(&current, &destination)?;
+    }
+    Ok(destination)
+}
+
+fn load_receipt(path: &Path) -> Result<Option<InstallReceipt>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path).context(path)?;
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn count_files(root: &Path) -> Result<usize> {
+    let mut count = 0;
+    for entry in fs::read_dir(root).context(root)? {
+        let entry = entry.context(root)?;
+        if entry.path().is_dir() {
+            count += count_files(&entry.path())?;
+        } else {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn read_overlay(path: &Path) -> Result<OverlayInfo> {
+    appwrap_core::archive::read_overlay(path)
+}

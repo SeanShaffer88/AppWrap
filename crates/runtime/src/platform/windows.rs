@@ -1,0 +1,1185 @@
+//! Windows system integration. All process execution uses argument vectors and
+//! validated values; no manifest text is ever passed to a command shell.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::Write;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use appwrap_core::condition::RegistryHive;
+use appwrap_core::crypto::hardware_id_parts;
+use appwrap_core::error::IoContext;
+use appwrap_core::manifest::{
+    EnvironmentOperation, EnvironmentScope, FileAssociation, FirewallAction, FirewallDirection,
+    FirewallProtocol, FirewallRule, InstallScope, Prerequisite, PrerequisiteKind, RegistryValue,
+    ServiceDefinition, ServiceStartType, ShortcutDefinition, ShortcutLocation,
+};
+use appwrap_core::{Architecture, Error, Result, Version};
+use winreg::enums::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY,
+};
+use winreg::RegKey;
+
+static MUTEX_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub struct InstanceMutex {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+impl Drop for InstanceMutex {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+pub fn acquire_instance_mutex(app_id: &str, per_machine: bool) -> Result<InstanceMutex> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let scope = if per_machine { "Global" } else { "Local" };
+    let name = format!("{scope}\\AppWrap.{app_id}.Install");
+    let wide = wide_null(&name);
+    let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 1, wide.as_ptr()) };
+    if handle.is_null() {
+        return Err(Error::message("Could not create the installer mutex"));
+    }
+    let error = unsafe { GetLastError() };
+    if error == ERROR_ALREADY_EXISTS {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
+        return Err(Error::message(
+            "Another AppWrap installer is already running for this application",
+        ));
+    }
+    let _ = MUTEX_COUNTER.fetch_add(1, Ordering::Relaxed);
+    Ok(InstanceMutex { handle })
+}
+
+pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{
+        CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let mut administrators = [0u8; 68];
+    let mut size = 0u32;
+    unsafe {
+        if CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            administrators.as_mut_ptr().cast(),
+            &mut size,
+        ) == 0
+        {
+            return false;
+        }
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            windows_sys::Win32::Security::TOKEN_QUERY,
+            &mut token,
+        ) == 0
+        {
+            return false;
+        }
+        let mut member = 0;
+        let result = CheckTokenMembership(token, administrators.as_mut_ptr().cast(), &mut member)
+            != 0
+            && member != 0;
+        CloseHandle(token);
+        result
+    }
+}
+
+pub fn elevation_arguments() -> Result<Vec<String>> {
+    Ok(std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect())
+}
+
+pub fn relaunch_elevated(arguments: &[String]) -> Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let executable = std::env::current_exe().map_err(|source| Error::Io {
+        path: PathBuf::from("current_exe"),
+        source,
+    })?;
+    let directory = executable.parent().and_then(Path::to_str).unwrap_or("C:\\");
+    let executable = wide_null(&executable.to_string_lossy());
+    let parameters = wide_null(&quote_windows_arguments(arguments));
+    let directory = wide_null(directory);
+    let verb = wide_null("runas");
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            executable.as_ptr(),
+            parameters.as_ptr(),
+            directory.as_ptr(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        Err(Error::message(
+            "Windows did not approve the elevation request",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn os_version() -> Version {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let key = hklm
+        .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+        .ok();
+    let mut build = key
+        .as_ref()
+        .and_then(|key| key.get_value::<String, _>("CurrentBuildNumber").ok())
+        .unwrap_or_else(|| "22631".into());
+    let mut major = key
+        .as_ref()
+        .and_then(|key| key.get_value::<u32, _>("CurrentMajorVersionNumber").ok())
+        .unwrap_or(10);
+    let mut minor = key
+        .as_ref()
+        .and_then(|key| key.get_value::<u32, _>("CurrentMinorVersionNumber").ok())
+        .unwrap_or(0);
+    if key.is_none() {
+        major = 10;
+        minor = 0;
+        build = "22631".into();
+    }
+    Version::parse(&format!("{major}.{minor}.{build}"))
+        .unwrap_or_else(|_| Version::parse("10.0.22631").unwrap())
+}
+
+pub fn architecture() -> Architecture {
+    match std::env::consts::ARCH {
+        "x86_64" => Architecture::X64,
+        "x86" => Architecture::X86,
+        "aarch64" => Architecture::Arm64,
+        _ => Architecture::Any,
+    }
+}
+
+pub fn hardware_id() -> Result<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let crypto = hklm
+        .open_subkey_with_flags(
+            "SOFTWARE\\Microsoft\\Cryptography",
+            KEY_READ | KEY_WOW64_64KEY,
+        )
+        .map_err(|_| Error::message("Could not read the machine GUID"))?;
+    let guid = crypto
+        .get_value::<String, _>("MachineGuid")
+        .map_err(|_| Error::message("Machine GUID is unavailable"))?;
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let install = hklm
+        .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+        .and_then(|key| key.get_value::<String, _>("InstallDate"))
+        .unwrap_or_default();
+    Ok(hardware_id_parts(&[&guid, &computer, &drive, &install]))
+}
+
+pub fn system_appearance() -> (String, String) {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let theme = hkcu
+        .open_subkey("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .ok()
+        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme").ok())
+        .map(|value| if value == 0 { "dark" } else { "light" }.to_owned())
+        .unwrap_or_else(|| "dark".to_owned());
+    let accent = hkcu
+        .open_subkey("SOFTWARE\\Microsoft\\Windows\\DShell\\Settings")
+        .ok()
+        .and_then(|key| key.get_value::<u32, _>("AccentColor").ok())
+        .map(abgr_to_css)
+        .unwrap_or_else(|| "#88c0d0".to_owned());
+    (theme, accent)
+}
+
+fn abgr_to_css(value: u32) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (value >> 16) & 0xff,
+        (value >> 8) & 0xff,
+        value & 0xff
+    )
+}
+
+pub fn webview2_available() -> bool {
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let root = RegKey::predef(hive);
+        for path in [
+            "SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ] {
+            if let Ok(key) = root.open_subkey(path) {
+                if key.get_value::<String, _>("pv").ok().is_some() {
+                    return true;
+                }
+            }
+        }
+    }
+    [
+        "ProgramFiles(x86)\\Microsoft\\EdgeWebView\\Application",
+        "ProgramFiles\\Microsoft\\EdgeWebView\\Application",
+    ]
+    .iter()
+    .any(|path| {
+        std::env::var_os(path)
+            .map(PathBuf::from)
+            .map(|path| path.is_dir())
+            .unwrap_or(false)
+    })
+}
+
+pub fn detect_prerequisite(prerequisite: &Prerequisite) -> Result<(bool, String)> {
+    let (found, message) = match &prerequisite.kind {
+        PrerequisiteKind::Windows { version } => (
+            os_version() >= *version,
+            format!("Windows {} or newer is required", version),
+        ),
+        PrerequisiteKind::WebView2 => (
+            webview2_available(),
+            "Microsoft Edge WebView2 Runtime is required".into(),
+        ),
+        PrerequisiteKind::DotNetDesktop { version } => {
+            let found = registry_root_exists(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx\\Microsoft.WindowsDesktop.App"));
+            (
+                found,
+                format!(".NET Desktop Runtime {version} or newer is required"),
+            )
+        }
+        PrerequisiteKind::DotNetRuntime { version } => {
+            let found = registry_root_exists(
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx\\Microsoft.NETCore.App",
+            );
+            (
+                found,
+                format!(".NET Runtime {version} or newer is required"),
+            )
+        }
+        PrerequisiteKind::VcRedist {
+            architecture,
+            version,
+        } => {
+            let node = match architecture {
+                Architecture::X86 => "x86",
+                _ => "x64",
+            };
+            let path = format!("SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\{node}");
+            let installed = RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
+                .ok()
+                .and_then(|key| key.get_value::<u32, _>("Installed").ok())
+                .unwrap_or(0)
+                != 0;
+            (
+                installed,
+                format!("Visual C++ {node} Redistributable {version} or newer is required"),
+            )
+        }
+        PrerequisiteKind::File {
+            path,
+            minimum_version,
+        } => {
+            let found = Path::new(path).is_file();
+            let _ = minimum_version;
+            (found, format!("Required file is missing: {path}"))
+        }
+        PrerequisiteKind::Registry {
+            hive,
+            path,
+            name,
+            expected,
+        } => {
+            let actual = read_registry(*hive, path, name).ok().flatten();
+            (
+                actual.as_deref() == Some(expected.as_str()),
+                format!("Required registry value does not match: {path}\\{name}"),
+            )
+        }
+        PrerequisiteKind::Command {
+            executable,
+            arguments,
+            success_exit,
+        } => {
+            let status = run_process(
+                executable,
+                arguments,
+                Path::new("."),
+                Duration::from_secs(30),
+            )
+            .map(|result| result.status.code().unwrap_or(-1));
+            (
+                status.as_ref().ok() == Some(success_exit),
+                format!("Prerequisite command failed: {executable}"),
+            )
+        }
+        PrerequisiteKind::PowerShell { script, arguments } => {
+            let found = script.is_file();
+            let _ = arguments;
+            (
+                found,
+                format!("Prerequisite script is unavailable: {}", script.display()),
+            )
+        }
+    };
+    Ok((found, message))
+}
+
+fn registry_root_exists(hive: winreg::HKEY, path: &str) -> bool {
+    RegKey::predef(hive)
+        .open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
+        .is_ok()
+}
+
+pub fn install_prerequisite_bundle(prerequisite: &Prerequisite, bundle: &Path) -> Result<()> {
+    let status = run_process(
+        bundle,
+        &prerequisite.silent_args,
+        bundle.parent().unwrap_or(Path::new(".")),
+        Duration::from_secs(1800),
+    )?;
+    if !status.status.success() {
+        return Err(Error::message(format!(
+            "Prerequisite '{}' installer failed",
+            prerequisite.name
+        )));
+    }
+    Ok(())
+}
+
+pub fn read_registry(hive: RegistryHive, path: &str, name: &str) -> Result<Option<String>> {
+    Ok(
+        read_registry_value(hive, path, name)?.and_then(|value| match value {
+            RegistryValue::String(value) | RegistryValue::ExpandString(value) => Some(value),
+            RegistryValue::DWord(value) => Some(value.to_string()),
+            RegistryValue::QWord(value) => Some(value.to_string()),
+            _ => None,
+        }),
+    )
+}
+
+pub fn read_registry_value(
+    hive: appwrap_core::condition::RegistryHive,
+    path: &str,
+    name: &str,
+) -> Result<Option<RegistryValue>> {
+    use winreg::enums::{REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_QWORD, REG_SZ};
+    let key = match open_registry(hive, path, false) {
+        Ok(key) => key,
+        Err(_) => return Ok(None),
+    };
+    let raw = match key.get_raw_value(name) {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+    let value = match raw.vtype {
+        REG_SZ | REG_EXPAND_SZ => {
+            let units = raw
+                .bytes
+                .chunks_exact(2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                .collect::<Vec<_>>();
+            let text = String::from_utf16_lossy(&units)
+                .trim_end_matches('\0')
+                .to_owned();
+            if raw.vtype == REG_SZ {
+                RegistryValue::String(text)
+            } else {
+                RegistryValue::ExpandString(text)
+            }
+        }
+        REG_DWORD if raw.bytes.len() >= 4 => {
+            RegistryValue::DWord(u32::from_le_bytes(raw.bytes[..4].try_into().unwrap()))
+        }
+        REG_QWORD if raw.bytes.len() >= 8 => {
+            RegistryValue::QWord(u64::from_le_bytes(raw.bytes[..8].try_into().unwrap()))
+        }
+        REG_BINARY => RegistryValue::Binary(raw.bytes),
+        REG_MULTI_SZ => {
+            let units = raw
+                .bytes
+                .chunks_exact(2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                .collect::<Vec<_>>();
+            RegistryValue::MultiString(
+                String::from_utf16_lossy(&units)
+                    .split('\0')
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
+}
+
+pub fn delete_registry_key(hive: RegistryHive, path: &str) -> Result<()> {
+    let root = match hive {
+        RegistryHive::Hkcu => RegKey::predef(HKEY_CURRENT_USER),
+        RegistryHive::Hklm => RegKey::predef(HKEY_LOCAL_MACHINE),
+    };
+    match root.delete_subkey(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(registry_error(error)),
+    }
+}
+
+pub fn write_registry(
+    hive: appwrap_core::condition::RegistryHive,
+    path: &str,
+    name: &str,
+    value: &RegistryValue,
+) -> Result<()> {
+    let key = open_registry(hive, path, true)?;
+    match value {
+        RegistryValue::String(value) => {
+            key.set_value(name, &value.as_str())
+                .map_err(registry_error)?;
+        }
+        RegistryValue::ExpandString(value) => {
+            use winreg::enums::REG_EXPAND_SZ;
+            let raw = winreg::RegValue {
+                vtype: REG_EXPAND_SZ,
+                bytes: wide_null(value)
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            };
+            key.set_raw_value(name, &raw).map_err(registry_error)?;
+        }
+        RegistryValue::DWord(value) => {
+            key.set_value(name, &(*value as u32))
+                .map_err(registry_error)?;
+        }
+        RegistryValue::QWord(value) => {
+            key.set_value(name, value).map_err(registry_error)?;
+        }
+        RegistryValue::Binary(value) => {
+            let raw = winreg::RegValue {
+                vtype: REG_BINARY,
+                bytes: value.clone(),
+            };
+            key.set_raw_value(name, &raw).map_err(registry_error)?;
+        }
+        RegistryValue::MultiString(value) => {
+            key.set_value(name, value).map_err(registry_error)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_registry(hive: RegistryHive, path: &str, name: &str) -> Result<()> {
+    let key = open_registry(hive, path, true)?;
+    key.delete_value(name).map_err(registry_error)?;
+    Ok(())
+}
+
+fn open_registry(hive: RegistryHive, path: &str, write: bool) -> Result<winreg::RegKey> {
+    let root = match hive {
+        RegistryHive::Hkcu => RegKey::predef(HKEY_CURRENT_USER),
+        RegistryHive::Hklm => RegKey::predef(HKEY_LOCAL_MACHINE),
+    };
+    if write {
+        root.create_subkey_with_flags(path, KEY_WRITE | KEY_WOW64_64KEY)
+            .map(|(key, _)| key)
+            .map_err(registry_error)
+    } else {
+        root.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
+            .map_err(registry_error)
+    }
+}
+
+fn registry_error(error: std::io::Error) -> Error {
+    Error::message(format!("Registry operation failed: {error}"))
+}
+
+pub fn apply_environment(
+    name: &str,
+    value: &str,
+    scope: EnvironmentScope,
+    operation: EnvironmentOperation,
+) -> Result<()> {
+    let (hive, path) = match scope {
+        EnvironmentScope::User => (RegistryHive::Hkcu, "Environment"),
+        EnvironmentScope::Machine => (
+            RegistryHive::Hklm,
+            "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+        ),
+    };
+    match operation {
+        EnvironmentOperation::Remove => {
+            let _ = delete_registry(hive, path, name);
+        }
+        EnvironmentOperation::Set => write_registry(
+            hive,
+            path,
+            name,
+            &RegistryValue::ExpandString(value.to_owned()),
+        )?,
+        EnvironmentOperation::Append | EnvironmentOperation::Prepend => {
+            let existing = read_registry(hive, path, name)?.unwrap_or_default();
+            let updated = if existing.is_empty() {
+                value.to_owned()
+            } else if operation == EnvironmentOperation::Append {
+                format!("{existing};{value}")
+            } else {
+                format!("{value};{existing}")
+            };
+            write_registry(hive, path, name, &RegistryValue::ExpandString(updated))?;
+        }
+    }
+    broadcast_environment_change();
+    Ok(())
+}
+
+fn broadcast_environment_change() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    };
+    let environment = wide_null("Environment");
+    unsafe {
+        SendMessageTimeoutW(
+            std::ptr::null_mut(),
+            WM_SETTINGCHANGE,
+            0,
+            environment.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            std::ptr::null_mut(),
+        );
+    }
+}
+
+pub fn apply_association(root: &Path, association: &FileAssociation) -> Result<()> {
+    let executable = resolve_target(root, &association.executable)?;
+    let command = if association.arguments.is_empty() {
+        format!("\"{}\" \"%1\"", executable.display())
+    } else {
+        format!(
+            "\"{}\" {} \"%1\"",
+            executable.display(),
+            association.arguments
+        )
+    };
+    write_registry(
+        RegistryHive::Hkcu,
+        &format!("Software\\Classes\\{}", association.extension),
+        "",
+        &RegistryValue::String(association.prog_id.clone()),
+    )?;
+    write_registry(
+        RegistryHive::Hkcu,
+        &format!(
+            "Software\\Classes\\{}\\shell\\open\\command",
+            association.prog_id
+        ),
+        "",
+        &RegistryValue::String(command),
+    )?;
+    if let Some(icon) = &association.icon {
+        write_registry(
+            RegistryHive::Hkcu,
+            &format!("Software\\Classes\\{}\\DefaultIcon", association.prog_id),
+            "",
+            &RegistryValue::String(resolve_target(root, icon)?.to_string_lossy().into_owned()),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn remove_association(association: &FileAssociation) -> Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let _ = hkcu.delete_subkey(&format!(
+        "Software\\Classes\\{}\\shell\\open\\command",
+        association.prog_id
+    ));
+    let _ = hkcu.delete_subkey(&format!(
+        "Software\\Classes\\{}\\DefaultIcon",
+        association.prog_id
+    ));
+    let _ = hkcu.delete_subkey(&format!("Software\\Classes\\{}", association.prog_id));
+    Ok(())
+}
+
+pub fn create_shortcut(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    scope: InstallScope,
+) -> Result<PathBuf> {
+    let target = resolve_target(root, &shortcut.target)?;
+    let directory = match shortcut.location {
+        ShortcutLocation::Desktop => desktop_directory(scope)?,
+        ShortcutLocation::StartMenu => start_menu_directory(scope)?,
+        ShortcutLocation::Startup => startup_directory(scope)?,
+    };
+    fs::create_dir_all(&directory).context(&directory)?;
+    let path = directory.join(format!("{}.lnk", shortcut.name));
+    let working_dir = shortcut
+        .working_dir
+        .as_ref()
+        .map(|value| resolve_target(root, value))
+        .transpose()?
+        .unwrap_or_else(|| target.parent().unwrap_or(root).to_path_buf());
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='{}';$s.WorkingDirectory='{}';$s.IconLocation='{}';$s.Save()",
+        powershell_literal(&path.to_string_lossy()),
+        powershell_literal(&target.to_string_lossy()),
+        powershell_literal(&shortcut.arguments),
+        powershell_literal(&working_dir.to_string_lossy()),
+        powershell_literal(&shortcut.icon.as_ref().map(|value| resolve_target(root, value).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| target.to_string_lossy().into_owned())).unwrap_or_else(|| target.to_string_lossy().into_owned())),
+    );
+    run_powershell_text(&script, &[], Duration::from_secs(30))?;
+    Ok(path)
+}
+
+pub fn remove_shortcut(path: &Path) -> Result<()> {
+    if path.exists() {
+        fs::remove_file(path).context(path)?;
+    }
+    Ok(())
+}
+
+fn desktop_directory(scope: InstallScope) -> Result<PathBuf> {
+    match scope {
+        InstallScope::PerUser => std::env::var_os("USERPROFILE")
+            .map(|home| PathBuf::from(home).join("Desktop"))
+            .ok_or_else(|| Error::message("Desktop folder is unavailable")),
+        InstallScope::PerMachine => std::env::var_os("PUBLIC")
+            .map(|public| PathBuf::from(public).join("Desktop"))
+            .ok_or_else(|| Error::message("Public Desktop is unavailable")),
+    }
+}
+
+fn start_menu_directory(scope: InstallScope) -> Result<PathBuf> {
+    let base = match scope {
+        InstallScope::PerUser => std::env::var_os("APPDATA"),
+        InstallScope::PerMachine => std::env::var_os("ProgramData"),
+    }
+    .ok_or_else(|| Error::message("Start Menu folder is unavailable"))?;
+    Ok(PathBuf::from(base).join("Microsoft\\Windows\\Start Menu\\Programs"))
+}
+
+fn startup_directory(scope: InstallScope) -> Result<PathBuf> {
+    match scope {
+        InstallScope::PerUser => std::env::var_os("APPDATA")
+            .map(|data| {
+                PathBuf::from(data).join("Microsoft\\Windows\\Start Menu\\Programs\\Startup")
+            })
+            .ok_or_else(|| Error::message("Startup folder is unavailable")),
+        InstallScope::PerMachine => std::env::var_os("ProgramData")
+            .map(|data| {
+                PathBuf::from(data).join("Microsoft\\Windows\\Start Menu\\Programs\\Startup")
+            })
+            .ok_or_else(|| Error::message("Common Startup folder is unavailable")),
+    }
+}
+
+pub fn apply_service(root: &Path, service: &ServiceDefinition) -> Result<()> {
+    let executable = resolve_target(root, &service.executable)?;
+    let binary = if service.arguments.is_empty() {
+        format!("\"{}\"", executable.display())
+    } else {
+        format!(
+            "\"{}\" {}",
+            executable.display(),
+            join_windows_arguments(&service.arguments)
+        )
+    };
+    let start = match service.start_type {
+        ServiceStartType::Automatic => "auto",
+        ServiceStartType::Manual => "demand",
+        ServiceStartType::Disabled => "disabled",
+        ServiceStartType::Boot => "system",
+        ServiceStartType::System => "system",
+    };
+    let result = run_process(
+        "sc.exe",
+        &[
+            "create".into(),
+            service.name.clone(),
+            format!("binPath= {binary}"),
+            format!("start= {start}"),
+            format!("DisplayName= {}", service.display_name),
+        ],
+        Path::new("."),
+        Duration::from_secs(30),
+    )?;
+    if !result.status.success() && !result.stderr.contains("1073") {
+        return Err(Error::message(result.stderr.trim()));
+    }
+    if service.start_type == ServiceStartType::Automatic {
+        run_process(
+            "sc.exe",
+            &["start".into(), service.name.clone()],
+            Path::new("."),
+            Duration::from_secs(30),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn service_exists(service: &ServiceDefinition) -> bool {
+    run_process(
+        "sc.exe",
+        &["query".into(), service.name.clone()],
+        Path::new("."),
+        Duration::from_secs(15),
+    )
+    .map(|result| result.status.success())
+    .unwrap_or(false)
+}
+
+pub fn remove_service(service: &ServiceDefinition) -> Result<()> {
+    let _ = run_process(
+        "sc.exe",
+        &["stop".into(), service.name.clone()],
+        Path::new("."),
+        Duration::from_secs(30),
+    );
+    let result = run_process(
+        "sc.exe",
+        &["delete".into(), service.name.clone()],
+        Path::new("."),
+        Duration::from_secs(30),
+    )?;
+    if !result.status.success() && !result.stderr.contains("1072") {
+        return Err(Error::message(result.stderr.trim()));
+    }
+    Ok(())
+}
+
+pub fn apply_firewall(root: &Path, rule: &FirewallRule) -> Result<()> {
+    let program = resolve_target(root, &rule.program)?;
+    let action = match rule.action {
+        FirewallAction::Allow => "allow",
+        FirewallAction::Block => "block",
+    };
+    let direction = match rule.direction {
+        FirewallDirection::Inbound => "in",
+        FirewallDirection::Outbound => "out",
+    };
+    let protocol = match rule.protocol {
+        FirewallProtocol::Tcp => "TCP",
+        FirewallProtocol::Udp => "UDP",
+        FirewallProtocol::Any => "any",
+    };
+    let mut args = vec![
+        "advfirewall".into(),
+        "firewall".into(),
+        "add".into(),
+        "rule".into(),
+        format!("name={}", rule.name),
+        format!("dir={direction}"),
+        format!("action={action}"),
+        format!("protocol={protocol}"),
+        format!("program={}", program.display()),
+        "enable=yes".into(),
+    ];
+    if !rule.local_ports.is_empty() {
+        args.push(format!("localport={}", rule.local_ports.join(",")));
+    }
+    if !rule.remote_addresses.is_empty() {
+        args.push(format!("remoteip={}", rule.remote_addresses.join(",")));
+    }
+    let result = run_process("netsh.exe", &args, Path::new("."), Duration::from_secs(30))?;
+    if !result.status.success() {
+        return Err(Error::message(result.stderr.trim()));
+    }
+    Ok(())
+}
+
+pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
+    run_process(
+        "netsh.exe",
+        &[
+            "advfirewall".into(),
+            "firewall".into(),
+            "show".into(),
+            "rule".into(),
+            format!("name={}", rule.name),
+        ],
+        Path::new("."),
+        Duration::from_secs(15),
+    )
+    .map(|result| result.status.success() && !result.stdout.contains("No rules match"))
+    .unwrap_or(false)
+}
+
+pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
+    let _ = run_process(
+        "netsh.exe",
+        &[
+            "advfirewall".into(),
+            "firewall".into(),
+            "delete".into(),
+            "rule".into(),
+            format!("name={}", rule.name),
+        ],
+        Path::new("."),
+        Duration::from_secs(30),
+    );
+    Ok(())
+}
+
+pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<()> {
+    let scope = if receipt.scope == "per-machine" {
+        RegistryHive::Hklm
+    } else {
+        RegistryHive::Hkcu
+    };
+    let base = if scope == RegistryHive::Hklm {
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    } else {
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    };
+    let path = format!("{base}\\{}", receipt.app_id);
+    write_registry(
+        scope,
+        &path,
+        "DisplayName",
+        &RegistryValue::String(receipt.name.clone()),
+    )?;
+    write_registry(
+        scope,
+        &path,
+        "DisplayVersion",
+        &RegistryValue::String(receipt.version.to_string()),
+    )?;
+    write_registry(
+        scope,
+        &path,
+        "Publisher",
+        &RegistryValue::String(receipt.publisher.clone()),
+    )?;
+    write_registry(
+        scope,
+        &path,
+        "InstallLocation",
+        &RegistryValue::String(receipt.install_root.to_string_lossy().into_owned()),
+    )?;
+    write_registry(
+        scope,
+        &path,
+        "UninstallString",
+        &RegistryValue::String(format!(
+            "\"{}\" --cli uninstall --app-id {} --silent",
+            receipt.uninstaller.display(),
+            receipt.app_id
+        )),
+    )?;
+    write_registry(
+        scope,
+        &path,
+        "QuietUninstallString",
+        &RegistryValue::String(format!(
+            "\"{}\" --cli uninstall --app-id {} --silent",
+            receipt.uninstaller.display(),
+            receipt.app_id
+        )),
+    )?;
+    write_registry(
+        scope,
+        &path,
+        "EstimatedSize",
+        &RegistryValue::DWord((receipt.estimated_size / 1024).min(u32::MAX as u64) as u32),
+    )?;
+    write_registry(scope, &path, "NoModify", &RegistryValue::DWord(1))?;
+    write_registry(scope, &path, "NoRepair", &RegistryValue::DWord(1))?;
+    Ok(())
+}
+
+pub fn remove_arp(app_id: &str, scope: InstallScope) -> Result<()> {
+    let hive = if scope == InstallScope::PerMachine {
+        RegistryHive::Hklm
+    } else {
+        RegistryHive::Hkcu
+    };
+    let base = if scope == InstallScope::PerMachine {
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    } else {
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
+    };
+    let root = if scope == InstallScope::PerMachine {
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+    } else {
+        RegKey::predef(HKEY_CURRENT_USER)
+    };
+    root.delete_subkey(&format!("{base}\\{app_id}"))
+        .map_err(registry_error)?;
+    let _ = hive;
+    Ok(())
+}
+
+pub fn launch_application(root: &Path, executable: &str, arguments: &[String]) -> Result<()> {
+    let executable = resolve_target(root, executable)?;
+    let mut command = Command::new(&executable);
+    command
+        .args(arguments)
+        .current_dir(executable.parent().unwrap_or(root))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command.spawn().map_err(|source| Error::Io {
+        path: executable,
+        source,
+    })?;
+    Ok(())
+}
+
+pub fn stop_application_processes(executable: &str) -> Result<()> {
+    let name = Path::new(executable)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| Error::Validation("invalid executable name".into()))?;
+    let output = Command::new("tasklist.exe")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+        .map_err(|source| Error::Io {
+            path: PathBuf::from("tasklist.exe"),
+            source,
+        })?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        if line
+            .to_ascii_lowercase()
+            .contains(&name.to_ascii_lowercase())
+        {
+            if let Some(pid) = line
+                .split(',')
+                .nth(1)
+                .and_then(|value| value.trim_matches('"').parse::<u32>().ok())
+            {
+                let _ = run_process(
+                    "taskkill.exe",
+                    &[
+                        "/PID".to_owned(),
+                        pid.to_string(),
+                        "/T".to_owned(),
+                        "/F".to_owned(),
+                    ],
+                    Path::new("."),
+                    Duration::from_secs(30),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn run_powershell(
+    script: &Path,
+    arguments: &[String],
+    timeout: Duration,
+) -> Result<ProcessResult> {
+    let mut args = vec![
+        "-NoLogo".into(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        script.to_string_lossy().into_owned(),
+    ];
+    args.extend(arguments.iter().cloned());
+    run_process(
+        "powershell.exe",
+        &args,
+        script.parent().unwrap_or(Path::new(".")),
+        timeout,
+    )
+}
+
+pub fn run_powershell_text(
+    script: &str,
+    arguments: &[String],
+    timeout: Duration,
+) -> Result<ProcessResult> {
+    let directory = std::env::temp_dir().join("AppWrap").join("scripts");
+    fs::create_dir_all(&directory).context(&directory)?;
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = directory.join(format!("appwrap-{}-{unique}.ps1", std::process::id()));
+    let mut file = fs::File::create(&path).context(&path)?;
+    file.write_all(script.as_bytes()).context(&path)?;
+    let result = run_powershell(&path, arguments, timeout);
+    let _ = fs::remove_file(&path);
+    result
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessResult {
+    pub status: std::process::ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub fn run_process(
+    executable: impl AsRef<OsStr>,
+    arguments: &[String],
+    working_dir: &Path,
+    timeout: Duration,
+) -> Result<ProcessResult> {
+    let executable = executable.as_ref();
+    let stdout_path = std::env::temp_dir().join(format!(
+        "appwrap-stdout-{}-{}.log",
+        std::process::id(),
+        MUTEX_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let stderr_path = std::env::temp_dir().join(format!(
+        "appwrap-stderr-{}-{}.log",
+        std::process::id(),
+        MUTEX_COUNTER.load(Ordering::Relaxed)
+    ));
+    let stdout_file = fs::File::create(&stdout_path).context(&stdout_path)?;
+    let stderr_file = fs::File::create(&stderr_path).context(&stderr_path)?;
+    let mut child = Command::new(executable)
+        .args(arguments)
+        .current_dir(working_dir)
+        .stdin(Stdio::null())
+        .stdout(stdout_file)
+        .stderr(stderr_file)
+        .spawn()
+        .map_err(|source| Error::Io {
+            path: PathBuf::from(executable),
+            source,
+        })?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().context("wait for process")? {
+            let stdout = read_log_bounded(&stdout_path)?;
+            let stderr = read_log_bounded(&stderr_path)?;
+            let _ = fs::remove_file(&stdout_path);
+            let _ = fs::remove_file(&stderr_path);
+            return Ok(ProcessResult {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&stdout_path);
+            let _ = fs::remove_file(&stderr_path);
+            return Err(Error::message(format!(
+                "Process timed out after {} seconds",
+                timeout.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn read_log_bounded(path: &Path) -> Result<String> {
+    let metadata = fs::metadata(path).context(path)?;
+    let length = metadata.len().min(1024 * 1024) as usize;
+    let mut file = fs::File::open(path).context(path)?;
+    let mut bytes = vec![0u8; length];
+    use std::io::Read;
+    file.read_exact(&mut bytes).context(path)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn resolve_target(root: &Path, target: &str) -> Result<PathBuf> {
+    let path = Path::new(target);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let root = root.canonicalize().context(root)?;
+    let joined = root.join(path);
+    let canonical = joined.canonicalize().context(&joined)?;
+    if !canonical.starts_with(root) {
+        return Err(Error::Validation(
+            "target escapes the installation root".into(),
+        ));
+    }
+    Ok(canonical)
+}
+
+pub fn quote_windows_arguments(arguments: &[String]) -> String {
+    arguments
+        .iter()
+        .map(|argument| {
+            if !argument.contains([' ', '\t', '"']) {
+                return argument.clone();
+            }
+            let mut output = String::from("\"");
+            let mut slashes = 0usize;
+            for character in argument.chars() {
+                match character {
+                    '\\' => slashes += 1,
+                    '"' => {
+                        output.push_str(&"\\".repeat(slashes * 2 + 1));
+                        output.push('"');
+                        slashes = 0;
+                    }
+                    _ => {
+                        output.push_str(&"\\".repeat(slashes));
+                        slashes = 0;
+                        output.push(character);
+                    }
+                }
+            }
+            output.push_str(&"\\".repeat(slashes * 2));
+            output.push('"');
+            output
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn join_windows_arguments(arguments: &[String]) -> String {
+    quote_windows_arguments(arguments)
+}
+
+fn powershell_literal(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+pub fn wide_null(value: &str) -> Vec<u16> {
+    OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+pub fn backup_integration(path: &Path, values: &BTreeMap<String, String>) -> Result<()> {
+    appwrap_core::journal::atomic_write_json(path, values)
+}
+
+pub fn restore_integration(_path: &Path) -> Result<()> {
+    Err(Error::message(
+        "Integration rollback requires the Windows installer transaction context",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_argument_quoting_round_trips_spaces_and_quotes() {
+        assert_eq!(
+            quote_windows_arguments(&["a b".into(), "c\"d".into()]),
+            "\"a b\" \"c\\\"d\""
+        );
+    }
+}

@@ -1,0 +1,91 @@
+# Verification status
+
+Last updated: 2026-12-07.
+
+## Completed in this workspace
+
+### Tests and static checks
+
+- Linux library tests: **18 core, 2 compiler, 1 plugin-API, and 1 portable-launcher passed**; runtime and CLI are Windows-gated and contributed no Linux tests.
+- Full root `cargo check --offline --workspace --all-targets --target x86_64-pc-windows-gnu` passed for v1.1.0, including both release-tooling examples.
+- Windows-GNU debug and optimized release cross-builds of `appwrap` passed; the optimized v1.1.0 build also produced `AppWrapPortable.exe`.
+- JavaScript syntax check: `node --check ui/app.js`.
+- UI JSON and shipped/example TOML parsing passed.
+- Standalone `rustfmt --edition 2021 --check` passed for all Rust sources. The `cargo fmt` subcommand is not installed in this sandbox.
+
+The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler, linker, resource, and archive wrappers. They validate Rust type/config integration and PE production in this environment; they do **not** validate MSVC linking, GNU binutils behavior, or Windows runtime behavior.
+
+### v1.1.0 Windows-GNU artifacts
+
+- Optimized `appwrap.exe`: 5,919,232 bytes, PE32+ x86-64, Windows GUI subsystem 6.0.
+- Release executable SHA-256: `136e0da92a8cf4c95c1238260f1f5aaecb80f6b56a9d65fc40056ffb30a2964c`.
+- `AppWrapPortable.exe`: 344,064 bytes, PE32+ x86-64, Windows GUI subsystem 6.0; SHA-256 `7ca314580fd69ad3e430a7495598daaf93e3d4d18c08822888f28ec06feee526`.
+- Expected imports are present, including `WebView2Loader.dll` in the application.
+- `appwrap_lib.dll` exports exactly `aw_plugin_abi_version`, `aw_plugin_execute`, and `aw_plugin_free`.
+- Final release files are under the ignored `artifacts/release/v1.1.0/` directory.
+
+The earlier sample-installer hashes below remain historical evidence for the pre-1.1.0 runtime and are not the v1.1.0 release assets.
+
+### Signed sample installer
+
+A sample installer was compiled on Linux with `appwrap-compiler`, using the optimized Windows-GNU `appwrap.exe` as its runtime template.
+
+- Sample installer: 5,920,856 bytes; SHA-256 `1699c42a5d1e9a122c77acc2b669dc807eda32f3365e6c2c17aceb86248c7b4e`.
+- The runtime prefix is byte-identical to the release template.
+- Embedded Ed25519 overlay signature verified against the embedded public key.
+- Archive hash, manifest hash, payload chunk hashes, and extracted file hashes verified.
+- Two payload files totaling 22 bytes were extracted and compared with their sources.
+- `objdump` confirms the sample remains a PE32+ x86-64 Windows CUI executable.
+- Local files are under the ignored `artifacts/sample-installer/` directory.
+
+The sample has **not** been executed on Windows and has **not** received an Authenticode signature. Its Ed25519 overlay signature is separate from Authenticode.
+
+### v1.1.0 release packaging
+
+`scripts/package_release.py` built the installer from the optimized runtime and a reviewed manifest, then built the PortableApps.com-format ZIP.
+
+- Installer overlay signature verified against the separately supplied release public key.
+- Runtime hash `136e0da92a8cf4c95c1238260f1f5aaecb80f6b56a9d65fc40056ffb30a2964c` matches both the reviewed runtime and the archived `payload/app/AppWrap.exe`.
+- Archive hash, manifest hash, all 21 archive chunks representing 16 files, and the six-chunk application payload verified.
+- Portable ZIP integrity, metadata, layout, and all 29 package checksum entries verified.
+- Final asset hashes are recorded in the ignored `artifacts/release/v1.1.0/SHA256SUMS-v1.1.0.txt` evidence file rather than embedded in the packaged documentation.
+- Portable metadata declares `PortableApps.comFormat` 3.9, AppID `AppWrapPortable`, package version `1.1.0.0`, and display version `1.1.0`.
+- Portable layout includes `AppWrapPortable.exe`, `AppInfo/appinfo.ini`, `AppInfo/appicon.ico`, `App/`, `Data/`, `Other/Help/`, and `Other/Source/`.
+- All 29 entries in the portable package checksum manifest verified.
+- The local combined release ZIP is a packaging convenience only; the GitHub release is limited to the installer and portable ZIP.
+
+### Offline source-cache audit
+
+- 492 package directories; 33,743 files covered by cache checksum maps.
+- Every cache package checksum field matches the root `Cargo.lock`; every mapped file hash matched.
+- All 492 directories now have provenance records.
+- The 11 formerly version-adjusted entries were replaced with exact upstream tag/commit sources for their declared versions.
+- The 121 directories that lacked provenance records were reconciled from crate-vendor VCS metadata and package manifests. GitHub commit existence was confirmed for 120 of them; the remaining `libredox` record points to GitLab and was not independently checked because that host is outside the sandbox allowlist.
+
+This cache remains an environment-only offline mirror. Matching local file maps and lockfile checksum fields is not a substitute for downloading and verifying the published `.crate` archives. See [the source-cache audit](SOURCE-CACHE-AUDIT.md) for the exact replacement refs and provenance details.
+
+## Required before release
+
+Run on clean Windows 10 and Windows 11 x64 hosts with MSVC:
+
+1. `cargo test --workspace`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. Build a signed release runtime and sample installer with the production toolchain.
+4. Verify overlay signature, Authenticode signature, and build record.
+5. Per-user install, launch, shortcut creation, uninstall, and reinstall.
+6. Per-machine UAC elevation, machine shortcuts, service/firewall/registry/environment actions.
+7. Failure injection during extraction and integration; confirm complete rollback.
+8. Resume after interruption, upgrade, local update, and rollback.
+9. WebView2 missing/bundled/fixed-runtime paths.
+10. Plugin approval, ABI mismatch, hash mismatch, and panic isolation.
+11. Long paths, Unicode paths, locked files, antivirus interference, and low-disk conditions.
+12. Accessibility, localization, themes, and browser/Tauri UI smoke tests.
+
+## Known limitations
+
+- No Windows execution, elevation, WebView2, service, firewall, plugin-loading, hardware-binding, rollback, update, or installer-lifecycle behavior has been qualified on real Windows.
+- No MSVC build or link has been performed.
+- No Authenticode signing or verification has been performed.
+- Native Linux Tauri checking remains blocked by missing `pkg-config` and GLib/GTK/WebKit development packages.
+- Linux/macOS runtime stubs intentionally return unsupported errors.
+- The local source cache is not a substitute for published-crate checksum verification.

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en" data-theme="nord">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>AppWrap</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <header class="app-header">
+    <div class="brand">
+      <img id="app-icon" src="icons/32x32.png" alt="" width="32" height="32" />
+      <div>
+        <div class="brand-name">AppWrap</div>
+        <div id="mode-label" class="mode-label">Offline installer studio</div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <label class="sr-only" for="language">Language</label>
+      <select id="language" aria-label="Interface language">
+        <option value="en-US">English</option>
+        <option value="de-DE">Deutsch</option>
+        <option value="es-ES">Español</option>
+        <option value="fr-FR">Français</option>
+        <option value="ja-JP">日本語</option>
+        <option value="pt-BR">Português</option>
+        <option value="zh-CN">简体中文</option>
+      </select>
+      <label class="sr-only" for="theme-select">Theme</label>
+      <select id="theme-select" aria-label="Color theme">
+        <option value="nord">Nord</option>
+        <option value="dracula">Dracula</option>
+        <option value="catppuccin">Catppuccin</option>
+        <option value="light">Light</option>
+        <option value="custom">Custom…</option>
+      </select>
+      <label class="theme-file-button button secondary small" for="theme-json">Theme JSON</label>
+      <input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
+      <label class="theme-file-button button secondary small" for="theme-css">Custom CSS</label>
+      <input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />
+      <button id="telemetry-toggle" class="button ghost small" type="button" aria-pressed="false">Local telemetry: off</button>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <section id="compiler-view" class="compiler-view" aria-labelledby="compiler-title">
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">Rust + Tauri · Windows only · offline first</p>
+          <h1 id="compiler-title">Installer studio</h1>
+          <p class="lede">Author a package, verify its trust, preview the virtual filesystem, and compile a self-contained signed installer.</p>
+        </div>
+        <div class="status-chip" id="compiler-status">Ready</div>
+      </div>
+
+      <div class="compiler-grid">
+        <section class="panel editor-panel" aria-labelledby="manifest-heading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="manifest-heading">Package definition</h2>
+              <p>TOML or JSON. No network, account, or external compiler is used.</p>
+            </div>
+            <div class="inline-actions">
+              <label class="button secondary small" for="manifest-file">Open file</label>
+              <input id="manifest-file" class="sr-only" type="file" accept=".toml,.json,application/toml,application/json" />
+              <button id="new-manifest" class="button ghost small" type="button">New example</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="manifest-format">Format</label>
+            <select id="manifest-format"><option value="toml">TOML</option><option value="json">JSON</option></select>
+          </div>
+          <label class="sr-only" for="manifest-editor">Package manifest source</label>
+          <textarea id="manifest-editor" spellcheck="false" aria-describedby="editor-help"></textarea>
+          <p id="editor-help" class="help">Changes stay local. Validation and compilation run in Rust.</p>
+          <div id="validation-result" class="validation-result" role="status" aria-live="polite"></div>
+        </section>
+
+        <section class="panel build-panel" aria-labelledby="build-heading">
+          <div class="panel-heading"><div><h2 id="build-heading">Build</h2><p>Inputs are captured and hashed before publication.</p></div></div>
+          <div class="form-grid">
+            <label>Source folder<input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" /></label>
+            <label>Output installer<input id="output-path" type="text" placeholder="C:\Dist\MyApp-Setup.exe" autocomplete="off" /></label>
+            <label>Runtime template<input id="runtime-template" type="text" placeholder="Defaults to AppWrap.exe" autocomplete="off" /></label>
+            <label>Signing key<input id="signing-key" type="text" placeholder="C:\Keys\appwrap.key" autocomplete="off" /></label>
+            <label>Key ID<input id="key-id" type="text" value="release" maxlength="32" autocomplete="off" /></label>
+            <label>Hardware ID <span class="optional">optional</span><input id="hardware-id" type="text" autocomplete="off" /></label>
+          </div>
+          <label class="check-row"><input id="overwrite-output" type="checkbox" /> Allow replacement after reviewing the existing output</label>
+          <div class="button-row">
+            <button id="validate-button" class="button secondary" type="button">Validate</button>
+            <button id="preview-button" class="button secondary" type="button">Live preview</button>
+            <button id="build-button" class="button primary" type="button">Build installer</button>
+          </div>
+          <div id="build-result" class="result-card" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <div class="lower-grid">
+        <section class="panel" aria-labelledby="preview-heading">
+          <div class="panel-heading"><div><h2 id="preview-heading">Virtual filesystem</h2><p>Read-only preview. Simulation never changes Windows.</p></div><span id="preview-summary" class="muted"></span></div>
+          <div id="preview-tree" class="tree" role="tree" aria-label="Installation preview"></div>
+        </section>
+        <section class="panel" aria-labelledby="recommend-heading">
+          <div class="panel-heading"><div><h2 id="recommend-heading">Local recommendations</h2><p>Explainable, on-device component suggestions.</p></div></div>
+          <div id="recommendations" class="recommendations"><p class="muted">Validate a manifest to generate recommendations.</p></div>
+        </section>
+      </div>
+    </section>
+
+    <section id="installer-view" class="installer-view" hidden aria-labelledby="installer-title">
+      <aside class="installer-sidebar" aria-label="Installation steps">
+        <div class="installer-brand">
+          <img id="installer-icon" src="icons/32x32.png" alt="" width="40" height="40" />
+          <div><div id="installer-name">Installer</div><div id="installer-version" class="muted"></div></div>
+        </div>
+        <ol id="step-list" class="step-list">
+          <li data-step="welcome" class="active"><span>1</span><div>Welcome</div></li>
+          <li data-step="license"><span>2</span><div>License</div></li>
+          <li data-step="components"><span>3</span><div>Components</div></li>
+          <li data-step="path"><span>4</span><div>Location</div></li>
+          <li data-step="ready"><span>5</span><div>Install</div></li>
+          <li data-step="progress"><span>6</span><div>Progress</div></li>
+          <li data-step="finish"><span>7</span><div>Finish</div></li>
+        </ol>
+        <div class="trust-card" id="trust-card"></div>
+      </aside>
+
+      <div class="installer-content">
+        <div id="installer-banner" class="installer-banner" role="img" aria-label="Application banner"></div>
+        <div id="installer-step" class="installer-step"></div>
+        <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading">
+          <div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div>
+          <div class="health-metrics">
+            <div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div>
+            <div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div>
+            <div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div>
+            <div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div>
+          </div>
+          <progress id="health-progress" max="100" value="0" aria-label="Overall installation progress"></progress>
+          <ul id="health-events" class="health-events" aria-live="polite"></ul>
+        </div>
+        <div id="installer-log" class="installer-log" hidden aria-labelledby="log-heading">
+          <div class="log-heading"><h2 id="log-heading">Activity</h2><label class="check-row compact"><input id="verbose-log" type="checkbox" /> Verbose</label></div>
+          <pre id="log-output" tabindex="0" aria-label="Installer activity log"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="modal-root"></div>
+</body>
+<script src="app.js"></script>
+</html>

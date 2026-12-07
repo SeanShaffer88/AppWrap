@@ -1,0 +1,611 @@
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  mode: 'compiler', package: null, request: null, manifest: null,
+  step: 'welcome', busy: false, verbose: false, lastHealth: null,
+  currentLanguage: 'en-US', currentTheme: 'nord', translations: {},
+  fileBodies: {}, virtualPreview: null, installStart: 0,
+};
+
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+const bytes = (value = 0) => value >= 1073741824 ? `${(value / 1073741824).toFixed(2)} GiB` : value >= 1048576 ? `${(value / 1048576).toFixed(2)} MiB` : value >= 1024 ? `${(value / 1024).toFixed(1)} KiB` : `${value} B`;
+const formatDuration = (seconds) => seconds < 60 ? `${Math.floor(seconds)} s` : `${Math.floor(seconds / 60)} m ${Math.floor(seconds % 60)} s`;
+
+function toast(message, error = false) {
+  const node = $('toast');
+  node.textContent = message;
+  node.classList.toggle('error', error);
+  node.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { node.hidden = true; }, error ? 9000 : 4500);
+}
+
+async function invoke(command, args = {}) {
+  if (!globalThis.__TAURI__?.core?.invoke) throw new Error('The desktop runtime is not connected. Launch AppWrap from its Windows executable.');
+  return globalThis.__TAURI__.core.invoke(command, args);
+}
+
+function t(key, fallback = key) {
+  return state.translations[state.currentLanguage]?.[key] || state.translations['en-US']?.[key] || fallback;
+}
+
+async function setLanguage(language) {
+  state.currentLanguage = language;
+  document.documentElement.lang = language;
+  try {
+    const response = await fetch(`locales/${language}.json`, { cache: 'no-store' });
+    state.translations[language] = response.ok ? await response.json() : {};
+  } catch { state.translations[language] = {}; }
+  document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n, node.textContent); });
+}
+
+function setTheme(name) {
+  state.currentTheme = name;
+  document.documentElement.dataset.theme = ['nord', 'dracula', 'catppuccin', 'light'].includes(name) ? name : 'nord';
+  $('theme-select').value = ['nord', 'dracula', 'catppuccin', 'light', 'custom'].includes(name) ? name : 'nord';
+  try { localStorage.setItem('appwrap.theme', name); } catch { /* storage is optional */ }
+}
+
+function applyCustomTheme(theme) {
+  const tokens = theme.tokens || theme;
+  const allowed = ['surface', 'surface_raised', 'surface_sunken', 'text', 'text_muted', 'border', 'accent', 'accent_text', 'success', 'warning', 'danger'];
+  const names = { surface: '--surface', surface_raised: '--surface-raised', surface_sunken: '--surface-sunken', text: '--text', text_muted: '--text-muted', border: '--border', accent: '--accent', accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger' };
+  for (const key of allowed) {
+    const value = tokens[key];
+    if (typeof value !== 'string' || !/^(#[0-9a-f]{3,8}|[a-z]{3,30})$/i.test(value)) throw new Error(`Invalid color token: ${key}`);
+    document.documentElement.style.setProperty(names[key], value);
+  }
+  document.documentElement.style.colorScheme = theme.mode === 'light' ? 'light' : 'dark';
+  state.currentTheme = theme.name || 'custom';
+  $('theme-select').value = 'custom';
+  try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
+}
+
+function restoreTheme() {
+  try {
+    const saved = localStorage.getItem('appwrap.theme');
+    if (!saved) return setTheme('nord');
+    if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
+    setTheme(saved);
+  } catch { setTheme('nord'); }
+}
+
+async function applySystemAppearance() {
+  try {
+    const appearance = await invoke('system_appearance');
+    if (appearance.accent) document.documentElement.style.setProperty('--accent', appearance.accent);
+  } catch { /* compiler mode tolerates browsers */ }
+}
+
+function setBusy(busy, label) {
+  state.busy = busy;
+  document.querySelectorAll('button, input, select, textarea, .theme-file-button').forEach((node) => { node.disabled = busy; });
+  $('compiler-status').textContent = busy ? (label || 'Working…') : 'Ready';
+  $('compiler-status').classList.toggle('good', !busy);
+}
+
+function editorManifest() {
+  const format = $('manifest-format').value;
+  const text = $('manifest-editor').value;
+  const result = invoke('validate_manifest', { manifestText: text, format });
+  return { format, text, result };
+}
+
+async function validateManifest(quiet = false) {
+  try {
+    const { text, format, result } = editorManifest();
+    const manifest = await result;
+    state.manifest = manifest;
+    state.fileBodies = {};
+    state.virtualPreview = buildVirtualPreview(manifest, text, format);
+    renderPreview();
+    await renderRecommendations(manifest, text, format);
+    const node = $('validation-result');
+    node.className = 'validation-result';
+    node.textContent = `${manifest.package.name} ${manifest.package.version} · ${manifest.files.length} files · ${manifest.components.length} components · ${manifest.actions.length} actions`;
+    if (!quiet) toast('Manifest validated.');
+    return manifest;
+  } catch (error) {
+    state.manifest = null;
+    $('validation-result').className = 'validation-result error';
+    $('validation-result').textContent = errorMessage(error);
+    throw error;
+  }
+}
+
+function defaultComponentIds(manifest) {
+  return (manifest.components || []).filter((component) => component.default).map((component) => component.id);
+}
+function scopeValue(value) { return value === 'per_machine' ? 'per_machine' : 'per_user'; }
+function defaultInstallDirectory(manifest, scope) {
+  const fallback = scope === 'per_machine' ? 'C:\\Program Files\\{app.id}' : '{localappdata}\\Programs\\{app.id}';
+  return (manifest.install?.default_dir || fallback).replaceAll('{app.id}', manifest.package.id).replaceAll('{localappdata}', '{localappdata}');
+}
+function finishActions() {
+  const configured = state.manifest.install.finish || state.manifest.finish || [];
+  return configured.map((action, index) => ({ action, index })).filter(({ action }) => action.type === 'run' || action.type === 'open_url' || action.type === 'open_folder');
+}
+
+function buildVirtualPreview(manifest, text, format) {
+  const selected = new Set(defaultComponentIds(manifest));
+  const root = manifest.install?.default_dir || `C:\\Program Files\\${manifest.package?.id || 'App'}`;
+  const directory = root.replaceAll('{app.id}', manifest.package?.id || 'App');
+  const preview = { root: directory, directories: {}, files: [], components: [...selected], assumptions: [
+    'System prerequisites, actions, registry keys, services, and elevation are simulated without invoking them.',
+    `${manifest.files?.length || 0} declared payload files; actual availability is checked during the build.`,
+  ] };
+  for (const component of manifest.components || []) {
+    if (!selected.has(component.id)) continue;
+    for (const relative of component.files || []) addPreviewFile(preview, `${component.id}/${relative}`);
+  }
+  for (const file of manifest.files || []) {
+    const active = !file.components || file.components.length === 0 || file.components.some((id) => selected.has(id));
+    if (active) addPreviewFile(preview, file.destination || file.path || file.source || '');
+  }
+  return preview;
+}
+
+function addPreviewFile(preview, relative) {
+  const parts = relative.split(/[\\/]/).filter(Boolean);
+  let current = preview.root;
+  for (const part of parts.slice(0, -1)) {
+    current = `${current}\\${part}`;
+    preview.directories[current] = true;
+  }
+  preview.files.push({ path: `${current}\\${parts.at(-1)}`, component: parts[0], size: null });
+}
+
+function renderPreview() {
+  const preview = state.virtualPreview;
+  if (!preview) { $('preview-tree').innerHTML = '<div class="empty-state">Validate a manifest to preview its virtual filesystem.</div>'; $('preview-summary').textContent = ''; return; }
+  const rows = [];
+  const grouped = new Map();
+  for (const directory of Object.keys(preview.directories).sort()) {
+    const depth = directory.slice(preview.root.length).split('\\').filter(Boolean).length;
+    const name = directory.split('\\').at(-1);
+    grouped.set(directory, { type: 'directory', name, depth, path: directory });
+  }
+  for (const file of preview.files) grouped.set(file.path, { type: 'file', name: file.path.split('\\').at(-1), depth: file.path.slice(preview.root.length).split('\\').filter(Boolean).length, path: file.path, size: file.size });
+  const sorted = [...grouped.values()].sort((a, b) => a.path.localeCompare(b.path));
+  for (const item of sorted) {
+    rows.push(`<li role="treeitem" aria-level="${item.depth + 1}"><div class="tree-row"><span class="tree-icon" aria-hidden="true">${item.type === 'directory' ? '▸' : '·'}</span><span>${escapeHtml(item.name)}</span>${item.size != null ? `<span class="tree-size">${bytes(item.size)}</span>` : ''}</div></li>`);
+  }
+  $('preview-tree').innerHTML = `<ul role="group">${rows.join('') || '<li class="empty-state">No payload files declared.</li>'}</ul>`;
+  $('preview-summary').textContent = `${preview.files.length} files · ${Object.keys(preview.directories).length} folders`;
+}
+
+async function renderRecommendations(manifest, text, format) {
+  const node = $('recommendations');
+  node.innerHTML = '<p class="muted">Analyzing locally…</p>';
+  try {
+    const recommendations = await invoke('recommendations', { manifestText: text, format });
+    if (!recommendations.length) { node.innerHTML = '<p class="muted">No optional components are available to recommend.</p>'; return; }
+    node.innerHTML = recommendations.map((recommendation) => `<article class="recommendation"><div class="recommendation-heading"><span>${escapeHtml(recommendation.name || recommendation.component_id)}</span><span class="score">${Math.round((recommendation.score || 0) * 100)}%</span></div><p class="help">${escapeHtml(recommendation.summary || recommendation.explanation || '')}</p><ul>${(recommendation.reasons || []).map((reason) => `<li>${escapeHtml(reason)}</li>`).join('')}</ul></article>`).join('');
+  } catch (error) { node.innerHTML = `<p class="empty-state">${escapeHtml(errorMessage(error))}</p>`; }
+}
+
+function errorMessage(error) { return typeof error === 'string' ? error : error?.message || String(error); }
+
+function compileRequest() {
+  return {
+    manifestText: $('manifest-editor').value,
+    format: $('manifest-format').value,
+    sourceRoot: $('source-root').value.trim(),
+    output: $('output-path').value.trim(),
+    runtimeTemplate: $('runtime-template').value.trim() || null,
+    signingKey: $('signing-key').value.trim(),
+    keyId: $('key-id').value.trim() || 'release',
+    hardwareId: $('hardware-id').value.trim() || null,
+    overwrite: $('overwrite-output').checked,
+  };
+}
+
+async function buildInstaller() {
+  setBusy(true, 'Validating…');
+  try {
+    await validateManifest(true);
+    const request = compileRequest();
+    if (!request.sourceRoot) throw new Error('Choose the payload source folder.');
+    if (!request.output.toLowerCase().endsWith('.exe')) throw new Error('The installer output must be an .exe file.');
+    if (!request.signingKey) throw new Error('Choose a signing key file.');
+    setBusy(true, 'Compiling…');
+    const result = await invoke('compile_package', { request });
+    $('build-result').innerHTML = `<div class="result good"><strong>Installer compiled</strong><br><code>${escapeHtml(result.output)}</code><br>${bytes(Number(result.bytes))} · ${Number(result.elapsed_ms)} ms<br><span class="help">SHA-256 ${escapeHtml(result.sha256)}</span><br><span class="help">Build record: ${escapeHtml(result.build_record)}</span></div>`;
+    toast('Signed installer compiled locally.');
+  } catch (error) {
+    $('build-result').innerHTML = `<div class="result error"><strong>Build failed</strong><br>${escapeHtml(errorMessage(error))}</div>`;
+    toast(errorMessage(error), true);
+  } finally { setBusy(false); }
+}
+
+async function loadFile(id) {
+  const input = $(id);
+  const file = input.files?.[0];
+  if (!file) return null;
+  if (file.size > 4 * 1024 * 1024) throw new Error('Manifest and theme JSON files must be 4 MiB or smaller.');
+  return { name: file.name, text: await file.text() };
+}
+
+async function showCompiler() {
+  $('compiler-view').hidden = false;
+  $('installer-view').hidden = true;
+  $('mode-label').textContent = 'Offline installer studio';
+  state.mode = 'compiler';
+  state.manifest = state.manifest || { files: [], components: [], actions: [] };
+  if (!$('manifest-editor').value.trim()) {
+    try {
+      const response = await fetch('examples/minimal.toml', { cache: 'no-store' });
+      $('manifest-editor').value = response.ok ? await response.text() : '';
+    } catch { /* remain empty */ }
+  }
+  await validateManifest(true).catch(() => {});
+}
+
+async function showInstaller(pkg) {
+  if (!pkg) throw new Error('No AppWrap payload is embedded in this executable.');
+  state.package = pkg;
+  state.manifest = pkg.manifest;
+  state.mode = 'installer';
+  $('compiler-view').hidden = true;
+  $('installer-view').hidden = false;
+  $('mode-label').textContent = 'Offline generated installer';
+  const manifest = pkg.manifest;
+  $('installer-name').textContent = manifest.package.name;
+  $('installer-version').textContent = manifest.package.version;
+  $('installer-title').textContent = manifest.package.name;
+  $('trust-card').className = `trust-card ${pkg.trusted ? 'trusted' : 'untrusted'}`;
+  $('trust-card').innerHTML = pkg.trusted
+    ? `<strong>Verified payload</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span>`
+    : '<strong>Trust not established</strong><br>Only continue if this package came from a source you independently trust. Elevated and privileged actions require explicit confirmation.';
+  for (const step of ['license', 'components', 'path', 'ready', 'progress', 'finish']) {
+    $(`step-list`).querySelector(`[data-step="${step}"]`).hidden = step === 'license' ? !manifest.package?.license?.file : false;
+  }
+  state.request = {
+    installer: '', installRoot: '', directory: (manifest.install.default_dir || '').replaceAll('{app.id}', manifest.package.id),
+    scope: scopeValue(manifest.install.default_scope), components: [...(defaultComponentIds(manifest) || [])],
+    shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcut.name, shortcut.default_enabled ?? true])),
+    createDesktop: true, createStartMenu: true, launchAfterInstall: manifest.install.launch_after_install ?? true,
+    acceptLicense: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
+    arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
+  };
+  await loadBranding();
+  setStep(manifest.license ? 'welcome' : manifest.components.length ? 'components' : 'path');
+}
+
+async function loadBranding() {
+  for (const [key, id] of [['icon', 'installer-icon'], ['banner', 'installer-banner']]) {
+    try {
+      const asset = await invoke('read_asset', { name: key });
+      if (key === 'icon') $(id).src = `data:${asset.mime};base64,${asset.dataBase64}`;
+      else $(id).style.backgroundImage = `linear-gradient(90deg, rgb(0 0 0 / 35%), transparent), url("data:${asset.mime};base64,${asset.dataBase64}")`;
+    } catch { /* branding is optional */ }
+  }
+}
+
+function currentStepIndex() { return [...$('step-list').querySelectorAll('li')].filter((node) => !node.hidden).findIndex((node) => node.dataset.step === state.step); }
+function availableSteps() { return [...$('step-list').querySelectorAll('li')].filter((node) => !node.hidden).map((node) => node.dataset.step); }
+
+function setStep(step) {
+  const steps = availableSteps();
+  const index = steps.indexOf(step);
+  if (index < 0) return;
+  state.step = step;
+  $('step-list').querySelectorAll('li').forEach((node) => {
+    const nodeIndex = steps.indexOf(node.dataset.step);
+    node.classList.toggle('active', node.dataset.step === step);
+    node.classList.toggle('complete', nodeIndex >= 0 && nodeIndex < index);
+    if (node.dataset.step === step) node.setAttribute('aria-current', 'step'); else node.removeAttribute('aria-current');
+  });
+  renderStep();
+}
+
+function renderStep() {
+  const node = $('installer-step');
+  if (!state.manifest) return;
+  const renderers = { welcome: renderWelcome, license: renderLicense, components: renderComponents, path: renderPath, ready: renderReady, progress: renderProgress, finish: renderFinish };
+  node.innerHTML = renderers[state.step]?.() || '';
+  wireStep();
+  node.querySelector('h1')?.setAttribute('tabindex', '-1');
+  node.querySelector('h1')?.focus({ preventScroll: true });
+}
+
+function shell(title, body, actions = '') {
+  return `<h1>${escapeHtml(title)}</h1>${body}<div class="step-actions"><button class="button secondary" type="button" data-action="cancel" ${state.step === 'welcome' ? 'hidden' : ''}>${escapeHtml(t('cancel', 'Cancel'))}</button><div class="right">${actions}</div></div>`;
+}
+function renderWelcome() {
+  const manifest = state.manifest;
+  const size = (manifest.files || []).reduce((total, file) => total + (file.size || 0), 0);
+  return shell(t('welcome', `Install ${manifest.package.name}`), `<p class="lede">${escapeHtml(manifest.package.description || 'This installer will guide you through a local, offline installation.')}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher || 'Not specified')}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Payload</span><strong>${bytes(size)}${size ? '' : ' · sizes verified while installing'}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml(manifest.install.architectures?.join(', ') || 'x64')}</strong></div></div>${manifest.install.elevation === 'required' ? '<p class="help">Administrator approval will be requested for a per-machine installation.</p>' : ''}`, `<button class="button ghost" type="button" data-action="simulate">Simulate</button><button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+}
+function renderLicense() {
+  const license = state.manifest.package.license;
+  let body = '<p class="lede">Review the license before continuing.</p><label class="theme-file-button button secondary small" for="license-file">Open license file</label><input id="license-file" class="sr-only" type="file" accept=".txt,.md,.html,.rtf,text/plain,text/markdown,text/html,application/rtf"><div id="license-content" class="license-box" tabindex="0"></div>';
+  return shell(license.name || 'License agreement', body, `<button class="button primary" type="button" data-action="accept-license" ${state.request.acceptLicense ? '' : 'disabled'}>Accept &amp; continue</button>`);
+}
+function renderComponents() {
+  const selected = new Set(state.request.components);
+  const cards = (state.manifest.components || []).map((component) => {
+    const checked = selected.has(component.id);
+    const disabled = component.required || (!checked && !canSelectComponent(component));
+    const reasons = disabled && !component.required ? dependencyExplanation(component) : component.description || (component.files?.length ? `${component.files.length} files` : '');
+    return `<div class="component-card"><input id="component-${escapeHtml(component.id)}" type="checkbox" data-component="${escapeHtml(component.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><label for="component-${escapeHtml(component.id)}"><strong>${escapeHtml(component.name || component.id)}</strong>${component.required ? ' <span class="help">Required</span>' : ''}<small>${escapeHtml(reasons)}</small></label></div>`;
+  }).join('');
+  return shell('Choose components', `<p class="lede">Required components and OS/architecture conditions are enforced by the Rust planner.</p><div class="component-list">${cards || '<p class="muted">This package has no optional components.</p>'}</div>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+}
+function renderPath() {
+  const user = state.request.scope === 'per_user';
+  return shell('Installation location', `<p class="lede">Choose who should install the application. Paths are validated by the runtime before any changes.</p><div class="scope-options"><label class="scope-card"><input type="radio" name="scope" value="per_user" ${user ? 'checked' : ''}> <strong>Current user</strong><div class="help">No administrator privileges required.</div></label><label class="scope-card"><input type="radio" name="scope" value="per_machine" ${!user ? 'checked' : ''}> <strong>All users</strong><div class="help">Requires administrator approval (UAC).</div></label></div><label class="field-label" for="install-directory">Destination folder<input id="install-directory" type="text" value="${escapeHtml(state.request.directory)}" autocomplete="off" spellcheck="false"></label><p class="help">The installer creates the folder if necessary. UNC and network paths are rejected.</p><div class="shortcut-list">${(state.manifest.install.shortcuts || []).map((shortcut, index) => `<div class="shortcut-card"><input id="shortcut-${escapeHtml(shortcut.name)}" type="checkbox" data-shortcut="${escapeHtml(shortcut.name)}" ${state.request.shortcuts[shortcut.name] !== false ? 'checked' : ''}><label for="shortcut-${escapeHtml(shortcut.name)}"><strong>${escapeHtml(shortcut.name)}</strong><small>${escapeHtml(shortcut.target || '')}</small></label></div>`).join('')}</div><label class="check-row"><input id="launch-after" type="checkbox" ${state.request.launchAfterInstall ? 'checked' : ''}> Launch ${escapeHtml(state.manifest.package.name)} after installation</label>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+}
+function renderReady() {
+  const manifest = state.manifest;
+  const privileged = (manifest.actions || []).filter((action) => action.require_approval || !['invoker', undefined].includes(action.run_as));
+  const plugins = manifest.plugins || [];
+  return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${state.request.components.length} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button secondary" type="button" data-action="back">Back</button><button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
+}
+function renderProgress() {
+  return shell('Installing', '<div class="progress-hero"><div class="progress-label"><span id="progress-stage">Preparing transaction…</span><strong id="progress-percent">0%</strong></div><progress id="install-progress" max="100" value="0" aria-label="Installation progress"></progress><p id="progress-detail" class="help">Files are verified and extracted in parallel. Do not close the installer.</p></div><div id="rollback-message" class="validation-result error" hidden></div>');
+}
+function renderFinish() {
+  const summary = state.lastSummary;
+  const success = summary?.success !== false;
+  const actions = finishActions();
+  return shell(success ? 'Installation complete' : 'Installation failed', `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : 'The transaction was rolled back. Review the activity log for details.'}</p></div></div>${summary ? `<div class="summary-grid"><div class="summary-item"><span>Installed files</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>Bytes written</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
+}
+
+function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
+function dependencyExplanation(component) {
+  const missing = (component.depends_on || []).filter((id) => !state.request.components.includes(id));
+  return missing.length ? `Requires: ${missing.join(', ')}` : 'Not available on this system';
+}
+function collectRequest() {
+  state.request.directory = $('install-directory').value.trim();
+  state.request.launchAfterInstall = $('launch-after').checked;
+  state.request.noLaunch = !$('launch-after').checked;
+  state.request.installRoot = state.request.directory;
+  state.request.approvedActions = [...document.querySelectorAll('[data-approve-action]:checked')].map((node) => node.dataset.approveAction);
+  state.request.approvedPlugins = [...document.querySelectorAll('[data-approve-plugin]:checked')].map((node) => node.dataset.approvePlugin);
+  state.verbose = $('verbose-install').checked;
+}
+async function installOrPreview(simulate = false) {
+  if (state.busy) return;
+  collectRequest();
+  if (simulate) {
+    setBusy(true, 'Simulating…');
+    try {
+      const summary = await invoke('preview_install', { request: { ...state.request, simulate: true } });
+      state.lastSummary = summary;
+      state.step = 'finish';
+      renderStep();
+    } catch (error) { toast(errorMessage(error), true); }
+    finally { setBusy(false); }
+    return;
+  }
+  state.installStart = Date.now();
+  state.lastHealth = null;
+  $('health-dashboard').hidden = false;
+  $('installer-log').hidden = false;
+  $('log-output').textContent = '';
+  state.verbose = $('verbose-install')?.checked || state.verbose;
+  setStep('progress');
+  setBusy(true, 'Installing…');
+  try {
+    const { installer: _installer, ...request } = state.request;
+    const summary = await invoke('start_install', { request: { ...request, installer: '', simulate: false } });
+    state.lastSummary = summary;
+    setStep('finish');
+  } catch (error) {
+    appendLog(errorMessage(error));
+    state.lastSummary = { success: false, installedFiles: 0, installedBytes: 0, elapsedSeconds: (Date.now() - state.installStart) / 1000, rolledBack: true };
+    $('rollback-message').hidden = false;
+    $('rollback-message').textContent = `${errorMessage(error)} Check the activity log, close the installer, and retry after resolving the cause.`;
+  } finally { setBusy(false); }
+}
+
+function wireStep() {
+  if (state.step === 'license') {
+    $('license-content').textContent = state.fileBodies.license || 'Loading license…';
+    invoke('read_asset', { name: 'license' }).then((asset) => {
+      const raw = atob(asset.dataBase64);
+      const decoded = new TextDecoder().decode(Uint8Array.from(raw, (character) => character.charCodeAt(0)));
+      state.fileBodies.license = asset.mime.startsWith('text/html') ? new DOMParser().parseFromString(decoded, 'text/html').body.textContent : decoded;
+      $('license-content').textContent = state.fileBodies.license;
+    }).catch((error) => { $('license-content').textContent = `License could not be read: ${errorMessage(error)}`; });
+    $('license-file').addEventListener('change', async () => {
+      try {
+        const file = await loadFile('license-file');
+        state.fileBodies.license = file.text;
+        $('license-content').textContent = file.text;
+        state.request.acceptLicense = true;
+        document.querySelector('[data-action="accept-license"]').disabled = false;
+      } catch (error) { toast(errorMessage(error), true); }
+    });
+    $('license-content').addEventListener('scroll', () => {
+      if (state.request.acceptLicense) return;
+      if ($('license-content').scrollTop + $('license-content').clientHeight >= $('license-content').scrollHeight - 8) {
+        state.request.acceptLicense = true;
+        const button = document.querySelector('[data-action="accept-license"]');
+        button.disabled = false;
+        button.textContent = 'Accept & continue';
+      }
+    });
+  }
+  if (state.step === 'components') {
+    document.querySelectorAll('[data-component]').forEach((node) => node.addEventListener('change', () => {
+      const selected = new Set(state.request.components);
+      if (node.checked) selected.add(node.dataset.component); else selected.delete(node.dataset.component);
+      const changed = true;
+      let previous;
+      do {
+        previous = [...selected];
+        for (const component of state.manifest.components || []) if (!(component.depends_on || []).every((id) => selected.has(id))) selected.delete(component.id);
+        for (const component of state.manifest.components || []) if (component.required || ((component.depends_on || []).length && (component.depends_on || []).every((id) => selected.has(id)))) selected.add(component.id);
+      } while (changed && previous.join('\0') !== [...selected].join('\0'));
+      state.request.components = [...selected];
+      renderStep();
+    }));
+  }
+  if (state.step === 'path') {
+    document.querySelectorAll('input[name="scope"]').forEach((node) => node.addEventListener('change', () => {
+      state.request.scope = node.value;
+      if (!state.request.overrideDirectory) { state.request.directory = defaultInstallDirectory(state.manifest, state.request.scope); state.request.installRoot = state.request.directory; }
+      renderStep();
+    }));
+    document.querySelectorAll('[data-shortcut]').forEach((node) => node.addEventListener('change', () => { state.request.shortcuts[node.dataset.shortcut] = node.checked; }));
+  }
+  $('installer-step').querySelectorAll('[data-action]').forEach((node) => node.addEventListener('click', async () => {
+    const action = node.dataset.action;
+    if (action === 'cancel') await cancelInstall();
+    if (action === 'next' || action === 'back') setStep(action === 'next' ? availableSteps()[currentStepIndex() + 1] : availableSteps()[currentStepIndex() - 1]);
+    if (action === 'accept-license') { state.request.acceptLicense = true; setStep('components'); }
+    if (action === 'simulate') { await installOrPreview(true); }
+    if (action === 'install') await installOrPreview(false);
+    if (action === 'finish') {
+      if ($('launch-finish')?.checked) {
+        const actions = finishActions();
+        const action = actions.find(({ action: candidate }) => candidate.type === 'run') || actions[0];
+        if (action) await invoke('finish_action', { index: action.index, arguments: [] }).catch((error) => toast(errorMessage(error), true));
+      }
+      if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
+      else window.close();
+    }
+  }));
+  $('installer-step').querySelectorAll('[data-finish-action]').forEach((node) => node.addEventListener('click', async () => {
+    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [] }); toast('Finish action completed.'); }
+    catch (error) { toast(errorMessage(error), true); }
+  }));
+}
+
+async function cancelInstall() {
+  if (state.step === 'progress') { toast('The current transactional stage cannot be interrupted safely. Wait for completion or rollback.', true); return; }
+  if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
+  else window.close();
+}
+
+function appendLog(line) {
+  if (!state.verbose) return;
+  const node = $('log-output');
+  if (!node) return;
+  node.textContent += `${new Date().toISOString()} ${line}\n`;
+  node.scrollTop = node.scrollHeight;
+}
+
+function updateHealth(event) {
+  if (!event) return;
+  const health = event.health || event;
+  const level = health.level || 'healthy';
+  $('health-level').textContent = level === 'healthy' ? 'Healthy' : level === 'warning' ? 'Warning' : 'Action required';
+  $('health-level').className = `health-level ${level === 'healthy' ? '' : level}`;
+  const progress = health.progress || {};
+  const percent = progress.total_bytes ? Math.round(((progress.processed_bytes || 0) / progress.total_bytes) * 100) : Math.round((progress.percent || 0) * 100);
+  $('health-progress').value = percent;
+  $('install-progress').value = percent;
+  $('progress-percent').textContent = `${percent}%`;
+  $('progress-stage').textContent = health.stage || progress.stage || 'Installing…';
+  $('progress-detail').textContent = health.message || `${progress.files_completed || 0} of ${progress.files_total || 0} files complete`;
+  $('health-elapsed').textContent = formatDuration(health.elapsed_seconds || (Date.now() - state.installStart) / 1000);
+  $('health-throughput').textContent = `${((health.bytes_per_second || 0) / 1048576).toFixed(1)} MiB/s`;
+  $('health-files').textContent = `${progress.files_completed || 0} / ${progress.files_total || 0}`;
+  $('health-bytes').textContent = bytes(progress.processed_bytes || 0);
+  if (event.message) appendLog(`${event.level || 'info'} ${event.message}`);
+  if (health.recent_events?.length) {
+    $('health-events').innerHTML = health.recent_events.slice(-8).map((item) => `<li>${escapeHtml(typeof item === 'string' ? item : item.message || '')}</li>`).join('');
+  }
+}
+
+async function installUpdate() {
+  try {
+    const result = await invoke('installer_update');
+    if (!result?.update_available) { toast('This offline package has no newer signed local update.'); return; }
+    showConfirm('Apply local update', `A signed update to version ${result.latest_version} is available from the local package feed. The current version will remain available for rollback.`, async () => {
+      try { setBusy(true, 'Updating…'); const summary = await invoke('apply_installer_update'); state.lastSummary = summary; setStep('finish'); }
+      catch (error) { toast(errorMessage(error), true); }
+      finally { setBusy(false); }
+    }, 'Update');
+  } catch (error) { toast(errorMessage(error), true); }
+}
+
+function showConfirm(title, message, onConfirm, label = 'Continue') {
+  const root = $('modal-root');
+  root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description"><h2 id="confirm-title">${escapeHtml(title)}</h2><p id="confirm-description">${escapeHtml(message)}</p><div class="modal-actions"><button class="button secondary" id="confirm-cancel" type="button">Cancel</button><button class="button primary" id="confirm-ok" type="button">${escapeHtml(label)}</button></div></section></div>`;
+  const previous = document.activeElement;
+  const close = () => { root.innerHTML = ''; previous?.focus?.(); };
+  $('confirm-cancel').addEventListener('click', close);
+  $('confirm-ok').addEventListener('click', async () => { close(); await onConfirm(); });
+  $('confirm-cancel').focus();
+  root.querySelector('.modal-backdrop').addEventListener('click', (event) => { if (event.target.classList.contains('modal-backdrop')) close(); });
+  root.addEventListener('keydown', trapFocus, { once: true });
+}
+function trapFocus(event) {
+  if (event.key === 'Escape') { $('modal-root').innerHTML = ''; return; }
+  if (event.key !== 'Tab') return;
+  const focusable = [...$('modal-root').querySelectorAll('button, [href], input, select, textarea, [tabindex="0"]')].filter((node) => !node.disabled);
+  if (!focusable.length) return;
+  const first = focusable[0], last = focusable.at(-1);
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+}
+
+async function boot() {
+  restoreTheme();
+  $('language').value = state.currentLanguage;
+  $('theme-select').addEventListener('change', () => {
+    if ($('theme-select').value === 'custom') { $('theme-json').click(); return; }
+    document.documentElement.removeAttribute('style'); setTheme($('theme-select').value);
+  });
+  $('theme-json').addEventListener('change', async () => {
+    try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
+    catch (error) { toast(errorMessage(error), true); setTheme(state.currentTheme === 'custom' ? 'nord' : state.currentTheme); }
+  });
+  $('theme-css').addEventListener('change', async () => {
+    try {
+      const file = await loadFile('theme-css');
+      document.getElementById('custom-theme-style')?.remove();
+      const style = document.createElement('style'); style.id = 'custom-theme-style'; style.textContent = file.text; document.head.append(style);
+      state.currentTheme = 'custom'; $('theme-select').value = 'custom'; toast(`Applied ${file.name}.`);
+    } catch (error) { toast(errorMessage(error), true); }
+  });
+  $('language').addEventListener('change', () => setLanguage($('language').value).catch((error) => toast(errorMessage(error), true)));
+  $('manifest-file').addEventListener('change', async () => {
+    try {
+      const file = await loadFile('manifest-file');
+      $('manifest-editor').value = file.text;
+      $('manifest-format').value = file.name.toLowerCase().endsWith('.json') ? 'json' : 'toml';
+      await validateManifest(true); toast(`Loaded ${file.name}.`);
+    } catch (error) { toast(errorMessage(error), true); }
+  });
+  $('new-manifest').addEventListener('click', async () => {
+    try { const response = await fetch('examples/minimal.toml'); if (!response.ok) throw new Error('Example is unavailable.'); $('manifest-editor').value = await response.text(); $('manifest-format').value = 'toml'; await validateManifest(true); toast('Example manifest loaded.'); }
+    catch (error) { toast(errorMessage(error), true); }
+  });
+  $('manifest-editor').addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') { event.preventDefault(); const editor = event.currentTarget; editor.setRangeText('  ', editor.selectionStart, editor.selectionEnd, 'end'); }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); buildInstaller(); }
+  });
+  let validationTimer;
+  $('manifest-editor').addEventListener('input', () => { clearTimeout(validationTimer); validationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 700); });
+  $('validate-button').addEventListener('click', () => validateManifest().catch((error) => toast(errorMessage(error), true)));
+  $('preview-button').addEventListener('click', () => { renderPreview(); toast('Virtual preview updated. It does not write to the destination.'); });
+  $('build-button').addEventListener('click', buildInstaller);
+  $('verbose-log').addEventListener('change', () => { state.verbose = $('verbose-log').checked; if (state.verbose && !$('log-output').textContent) $('log-output').textContent = 'Verbose logging enabled.\n'; });
+  $('telemetry-toggle').addEventListener('click', async () => {
+    const enabled = $('telemetry-toggle').getAttribute('aria-pressed') !== 'true';
+    try { const result = await invoke('set_telemetry', { enabled }); $('telemetry-toggle').setAttribute('aria-pressed', String(enabled)); $('telemetry-toggle').textContent = `Local telemetry: ${enabled ? 'on' : 'off'}`; toast(result.local_only ? 'Preference saved. Telemetry is local-only and opt-in.' : 'Telemetry preference saved.'); }
+    catch (error) { toast(errorMessage(error), true); }
+  });
+  const listen = globalThis.__TAURI__?.event?.listen;
+  if (listen) await listen('install://event', (event) => updateHealth(event.payload));
+  try { await applySystemAppearance(); } catch { /* optional */ }
+  try {
+    const mode = await invoke('app_mode');
+    if (mode === 'installer') await showInstaller(await invoke('load_package'));
+    else await showCompiler();
+  } catch (error) {
+    state.manifest = { files: [], components: [], actions: [] };
+    await showCompiler();
+    toast(errorMessage(error), true);
+  }
+}
+
+boot().catch((error) => { console.error(error); toast(errorMessage(error), true); });

@@ -1,0 +1,70 @@
+schema_version = 1
+
+[package]
+id = "advanced-sample"
+name = "Advanced Sample"
+version = "2.1.0"
+publisher = "AppWrap Examples"
+description = "Demonstrates components, shortcuts, finish actions, and compression."
+main_executable = "App.exe"
+
+[package.license]
+name = "MIT"
+require_acceptance = false
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}/Programs/{app.id}"
+launch_after_install = true
+architectures = ["x64"]
+
+[compression]
+algorithm = "zstd"
+chunk_size = 1048576
+level = 9
+
+[branding]
+icon = "assets/icon.png"
+banner = "assets/banner.png"
+
+[[components]]
+id = "core"
+name = "Application"
+required = true
+default = true
+features = ["desktop", "shortcuts"]
+
+[[components]]
+id = "samples"
+name = "Sample projects"
+default = false
+depends_on = ["core"]
+features = ["samples"]
+
+[[files]]
+source = "App.exe"
+destination = "{app}/App.exe"
+component = "core"
+executable = true
+
+[[files]]
+source = "Samples/demo.txt"
+destination = "{app}/Samples/demo.txt"
+component = "samples"
+
+[[install.shortcuts]]
+name = "Advanced Sample"
+target = "{app}/App.exe"
+location = "start_menu"
+default_enabled = true
+
+[[install.finish]]
+type = "run"
+target = "{app}/App.exe"
+arguments = []
+description = "Launch Advanced Sample"
+
+[[install.finish]]
+type = "open_folder"
+path = "{app}"
+description = "Open installation folder"

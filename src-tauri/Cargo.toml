@@ -1,0 +1,25 @@
+[package]
+name = "appwrap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AppWrap Tauri desktop application"
+
+[lib]
+name = "appwrap_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+embed-resource = "2.5"
+
+[dependencies]
+appwrap-core.workspace = true
+appwrap-compiler.workspace = true
+appwrap-runtime.workspace = true
+appwrap-cli.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+tauri.workspace = true

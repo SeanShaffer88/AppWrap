@@ -1,0 +1,46 @@
+name: Rust checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Core and compiler tests
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler
+      - name: UI syntax
+        run: node --check ui/app.js
+
+  windows-workspace:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Workspace tests
+        run: cargo test --locked --workspace
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appwrap-windows-x64
+          path: |
+            target/release/appwrap.exe
+            target/release/AppWrapPortable.exe
+          if-no-files-found: error

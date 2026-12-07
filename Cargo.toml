@@ -1,0 +1,67 @@
+[workspace]
+members = [
+    "crates/core",
+    "crates/compiler",
+    "crates/runtime",
+    "crates/plugin-api",
+    "crates/cli",
+    "crates/portable-launcher",
+    "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "1.1.0"
+edition = "2021"
+rust-version = "1.88"
+authors = ["AppWrap contributors"]
+license = "MIT"
+description = "Offline-first Windows installer compiler built with Rust and Tauri"
+repository = "https://github.com/SeanShaffer88/AppWrap"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rayon = "1.10"
+zstd = "0.13"
+lz4_flex = "0.11"
+chacha20poly1305 = "0.10"
+pbkdf2 = "0.12"
+hmac = "0.12"
+rand = "0.8"
+ed25519-dalek = "2"
+thiserror = "1"
+url = "2.5"
+winreg = "0.52"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+    "Win32_System_RestartManager",
+] }
+libloading = "0.8"
+tauri = "2.5"
+appwrap-core = { path = "crates/core" }
+appwrap-compiler = { path = "crates/compiler" }
+appwrap-runtime = { path = "crates/runtime" }
+appwrap-plugin-api = { path = "crates/plugin-api" }
+appwrap-cli = { path = "crates/cli" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+incremental = false
+
+[profile.release.package."*"]
+opt-level = "z"
+codegen-units = 1

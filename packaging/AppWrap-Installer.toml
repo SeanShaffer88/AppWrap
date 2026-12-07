@@ -1,0 +1,54 @@
+schema_version = 1
+
+[package]
+id = "appwrap"
+name = "AppWrap"
+version = "@VERSION@"
+publisher = "Sean Shaffer"
+description = "Offline-first Windows installer compiler and generated-installer runtime."
+main_executable = "AppWrap.exe"
+homepage = "https://github.com/SeanShaffer88/AppWrap"
+
+[package.license]
+name = "MIT"
+file = "LICENSE"
+require_acceptance = false
+
+[install]
+default_scope = "per_user"
+default_dir = '{localappdata}\Programs\{app.id}'
+launch_after_install = true
+architectures = ["x64"]
+
+[install.webview2]
+required = true
+
+[compression]
+algorithm = "zstd"
+chunk_size = 1048576
+level = 9
+parallel = true
+
+[branding]
+icon = "assets/icon.png"
+
+[[components]]
+id = "core"
+name = "AppWrap"
+required = true
+default = true
+features = ["desktop", "compiler", "runtime"]
+
+@FILES@
+
+[[install.shortcuts]]
+name = "AppWrap"
+target = "{app}/AppWrap.exe"
+location = "start_menu"
+default_enabled = true
+
+[[install.finish]]
+type = "run"
+target = "{app}/AppWrap.exe"
+arguments = []
+description = "Launch AppWrap"
