@@ -112,8 +112,8 @@ jobs:
           $portableHash = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant()
           $notes = (Get-Content packaging/RELEASE-NOTES.md -Raw).TrimEnd()
           $notes += "`n`n## SHA-256`n`n"
-          $notes += "- ``AppWrap-v1.1.0-x64-Setup.exe``: ``$setupHash``n"
-          $notes += "- ``AppWrap-v1.1.0-x64-Portable.zip``: ``$portableHash``\n"
+          $notes += "- ``AppWrap-v1.1.0-x64-Setup.exe``: ``$setupHash``" + [Environment]::NewLine
+          $notes += "- ``AppWrap-v1.1.0-x64-Portable.zip``: ``$portableHash``" + [Environment]::NewLine
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
           Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
           gh release edit v1.1.0 --draft=false --latest --notes-file $notesPath
