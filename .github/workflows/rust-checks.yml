@@ -34,9 +34,9 @@ jobs:
       - name: Workspace tests
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
-          cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath windows-test-output.txt
+          cmd /d /c "cargo test --locked --workspace --no-fail-fast > windows-test-output.txt 2>&1"
           $testExit = $LASTEXITCODE
+          Get-Content windows-test-output.txt | Write-Host
           if ($testExit -ne 0) {
             $diagnostics = Get-Content windows-test-output.txt |
               Where-Object { $_ -match '(?i)error|failed|panicked|assertion|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+|manifest' } |
