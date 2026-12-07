@@ -1,1 +1,4 @@
-docs/portable-wizard.patch -whitespace
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf

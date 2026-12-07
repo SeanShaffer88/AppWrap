@@ -1,1 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../AppWrap.Core/AppWrap.Core.csproj" /></ItemGroup></Project>

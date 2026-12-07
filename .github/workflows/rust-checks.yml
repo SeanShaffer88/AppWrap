@@ -1,0 +1,61 @@
+name: Rust checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Core and compiler tests
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler
+      - name: UI syntax
+        run: node --check ui/app.js
+
+  windows-workspace:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Library tests
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets
+      - name: Build
+        shell: pwsh
+        run: |
+          cmd /d /c "cargo build --locked --release -p appwrap -p appwrap-portable-launcher > windows-build-output.txt 2>&1"
+          $buildExit = $LASTEXITCODE
+          Get-Content windows-build-output.txt | Write-Host
+          if ($buildExit -ne 0) {
+            $diagnostics = Get-Content windows-build-output.txt |
+              Where-Object { $_ -match '(?i)error|failed|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+|manifest' } |
+              Select-Object -Unique
+            $selected = if ($diagnostics) { $diagnostics | Select-Object -First 8 } else { Get-Content windows-build-output.txt -Tail 8 }
+            $selected | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
+            exit $buildExit
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appwrap-windows-x64
+          path: |
+            target/release/appwrap.exe
+            target/release/AppWrapPortable.exe
+          if-no-files-found: error

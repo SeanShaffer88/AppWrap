@@ -1,0 +1,36 @@
+schema_version = 1
+
+[package]
+id = "sample"
+name = "Sample App"
+version = "1.0.0"
+publisher = "AppWrap Tests"
+
+[package.license]
+name = "MIT"
+require_acceptance = false
+
+[[components]]
+id = "core"
+name = "Core application"
+required = true
+default = true
+features = ["desktop", "shortcuts"]
+
+[[components]]
+id = "extras"
+name = "Optional extras"
+default = false
+features = ["samples", "optional"]
+
+[[files]]
+source = "App.exe"
+destination = "{app}/App.exe"
+component = "core"
+size = 12
+
+[[files]]
+source = "extras.txt"
+destination = "{app}/extras.txt"
+component = "extras"
+size = 10

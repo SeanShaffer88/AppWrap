@@ -1,0 +1,11 @@
+[package]
+name = "appwrap-portable-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "PortableApps.com-format launcher for AppWrap"
+
+[[bin]]
+name = "AppWrapPortable"
+path = "src/main.rs"

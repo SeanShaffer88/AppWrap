@@ -1,0 +1,27 @@
+[package]
+name = "appwrap-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Package model, integrity, archive, update, and installer planning primitives"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rayon.workspace = true
+zstd.workspace = true
+lz4_flex.workspace = true
+chacha20poly1305.workspace = true
+pbkdf2.workspace = true
+hmac.workspace = true
+rand.workspace = true
+ed25519-dalek.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

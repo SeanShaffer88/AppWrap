@@ -1,0 +1,432 @@
+#![cfg(windows)]
+
+//! Tauri command boundary. The front end is deliberately framework-free; all
+//! compiler and installer behavior is implemented in the Rust workspace crates.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use appwrap_core::archive::{asset_archive_path, read_overlay, ArchiveReader};
+use appwrap_core::manifest::{ManifestFormat, PackageManifest};
+use appwrap_core::recommend::{load_feedback, recommend, RecommendationFeedback};
+use appwrap_core::telemetry::TelemetryStore;
+use appwrap_core::EvaluationContext;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Runtime, State};
+
+use appwrap_runtime::installer::{
+    apply_update, check_update, install, list_rollback_versions, load_installer, rollback_to,
+    run_finish_action,
+};
+use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSummary};
+use base64::Engine;
+
+#[derive(Default)]
+struct UiState {
+    last_summary: Mutex<Option<InstallSummary>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompileRequest {
+    pub manifest_text: String,
+    pub format: String,
+    pub source_root: String,
+    pub output: String,
+    pub runtime_template: Option<String>,
+    pub signing_key: String,
+    pub key_id: String,
+    pub hardware_id: Option<String>,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetResponse {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+struct TauriSink<R: Runtime> {
+    app: AppHandle<R>,
+}
+
+impl<R: Runtime> EventSink for TauriSink<R> {
+    fn emit(&self, event: InstallEvent) {
+        let _ = self.app.emit("install://event", event);
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn app_mode() -> &'static str {
+    if std::env::current_exe()
+        .ok()
+        .and_then(|path| read_overlay(&path).ok())
+        .is_some()
+    {
+        "installer"
+    } else {
+        "compiler"
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn system_appearance() -> serde_json::Value {
+    let (theme, accent) = appwrap_runtime::platform::system_appearance();
+    serde_json::json!({ "theme": theme, "accent": accent, "webview2": appwrap_runtime::platform::webview2_available(), "elevated": appwrap_runtime::platform::is_elevated() })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn validate_manifest(
+    manifest_text: String,
+    format: String,
+) -> std::result::Result<PackageManifest, String> {
+    let format = parse_format(&format)?;
+    PackageManifest::parse(&manifest_text, format).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn compile_package(
+    request: CompileRequest,
+) -> std::result::Result<appwrap_compiler::CompileResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime = request.runtime_template.unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        let format = parse_format(&request.format)?;
+        let manifest_path =
+            PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
+        appwrap_compiler::compile_text(
+            appwrap_compiler::CompileOptions {
+                manifest_path,
+                source_root: request.source_root.into(),
+                output: request.output.into(),
+                runtime_template: runtime.into(),
+                signing_key: request.signing_key.into(),
+                key_id: request.key_id,
+                hardware_id: request.hardware_id,
+                hardware_secret: None,
+                overwrite: request.overwrite,
+            },
+            &request.manifest_text,
+            format,
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn load_package() -> std::result::Result<Option<serde_json::Value>, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let Ok(overlay) = read_overlay(&executable) else {
+        return Ok(None);
+    };
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    Ok(Some(serde_json::json!({
+        "manifest": loaded.manifest,
+        "trusted": loaded.trusted,
+        "key_id": loaded.key_id,
+        "public_key": loaded.public_key,
+        "archive_len": overlay.archive_len,
+    })))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn read_asset(name: String) -> std::result::Result<AssetResponse, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let overlay = read_overlay(&executable).map_err(|error| error.to_string())?;
+    let mut reader =
+        ArchiveReader::open_overlay(&executable, &overlay).map_err(|error| error.to_string())?;
+    let manifest = reader.manifest().clone();
+    let relative = match name.as_str() {
+        "banner" => manifest.branding.banner,
+        "icon" => manifest.branding.icon,
+        "logo" => manifest.branding.logo,
+        "license" => manifest.package.license.file,
+        _ => return Err("unknown asset".into()),
+    }
+    .ok_or_else(|| "asset is not configured".to_string())?;
+    let archive_path = asset_archive_path(&relative).map_err(|error| error.to_string())?;
+    let bytes = reader
+        .read_file(&archive_path, None)
+        .map_err(|error| error.to_string())?;
+    let mime = mime_for(&relative);
+    Ok(AssetResponse {
+        name,
+        mime,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn preview_install(request: InstallRequest) -> std::result::Result<InstallSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let request = bind_installer(request)?;
+        let mut request = request;
+        request.simulate = true;
+        install(request, &appwrap_runtime::model::NullSink).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn start_install(
+    app: AppHandle,
+    request: InstallRequest,
+    state: State<'_, UiState>,
+) -> std::result::Result<InstallSummary, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let request = bind_installer(request)?;
+        install(request, &TauriSink { app }).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    *state
+        .last_summary
+        .lock()
+        .map_err(|_| "UI state lock poisoned")? = Some(result.clone());
+    Ok(result)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn last_summary(state: State<'_, UiState>) -> Option<InstallSummary> {
+    state
+        .last_summary
+        .lock()
+        .ok()
+        .and_then(|summary| summary.clone())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn installer_update() -> std::result::Result<Option<appwrap_core::update::UpdateCheckResult>, String>
+{
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    check_update(&loaded, &appwrap_runtime::model::NullSink)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn apply_installer_update(app: AppHandle) -> std::result::Result<InstallSummary, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_update(&loaded, &TauriSink { app }).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn rollback_versions() -> std::result::Result<Vec<appwrap_core::Version>, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    list_rollback_versions(
+        &loaded.manifest.package.id,
+        loaded.manifest.install.default_scope,
+        &loaded.manifest.package.version,
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn rollback_installer(app: AppHandle, version: String) -> std::result::Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    let version = appwrap_core::Version::parse(&version).map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rollback_to(
+            &loaded.manifest.package.id,
+            loaded.manifest.install.default_scope,
+            &loaded.manifest.package.version,
+            &version,
+            &TauriSink { app },
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+async fn finish_action(
+    app: AppHandle,
+    index: usize,
+    arguments: Vec<String>,
+) -> std::result::Result<(), String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        run_finish_action(
+            &loaded,
+            Path::new(""),
+            index,
+            &arguments,
+            &TauriSink { app },
+        )
+        .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn recommendations(
+    manifest_text: String,
+    format: String,
+) -> std::result::Result<Vec<appwrap_core::recommend::ComponentRecommendation>, String> {
+    let manifest = PackageManifest::parse(&manifest_text, parse_format(&format)?)
+        .map_err(|error| error.to_string())?;
+    let feedback: RecommendationFeedback = load_feedback("appwrap-recommendations.json");
+    recommend(&manifest, &EvaluationContext::default(), &feedback)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn set_telemetry(enabled: bool) -> std::result::Result<serde_json::Value, String> {
+    let directory = appwrap_core::paths::local_app_data()
+        .map_err(|error| error.to_string())?
+        .join("AppWrap")
+        .join("Telemetry");
+    let options = appwrap_core::manifest::TelemetryOptions {
+        opt_in: enabled,
+        local_only: true,
+        ..Default::default()
+    };
+    let store = TelemetryStore::new(&directory, &options).map_err(|error| error.to_string())?;
+    let path = directory.join("preferences.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({ "enabled": enabled, "local_only": true }))
+            .map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(serde_json::json!({ "enabled": store.enabled(), "local_only": true, "path": store.path() }))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn plugin_definitions() -> std::result::Result<Vec<appwrap_core::manifest::PluginDefinition>, String>
+{
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    Ok(loaded.manifest.plugins)
+}
+
+fn bind_installer(mut request: InstallRequest) -> std::result::Result<InstallRequest, String> {
+    request.installer = std::env::current_exe().map_err(|error| error.to_string())?;
+    Ok(request)
+}
+
+fn parse_format(format: &str) -> std::result::Result<ManifestFormat, String> {
+    match format.to_ascii_lowercase().as_str() {
+        "json" => Ok(ManifestFormat::Json),
+        "toml" => Ok(ManifestFormat::Toml),
+        _ => Err("format must be toml or json".into()),
+    }
+}
+
+fn mime_for(path: &std::path::Path) -> String {
+    match path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("html") | Some("htm") => "text/html",
+        Some("md") => "text/markdown",
+        _ => "text/plain",
+    }
+    .into()
+}
+
+pub fn run() {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.iter().any(|argument| argument == "--cli") {
+        std::process::exit(appwrap_cli::run(&arguments));
+    }
+    if let Some(executable) = std::env::current_exe().ok() {
+        if read_overlay(&executable).is_ok() {
+            if let Some(arguments) = silent_arguments(&arguments, &executable) {
+                std::process::exit(appwrap_cli::run(&arguments));
+            }
+            if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
+                appwrap_runtime::webview::show_native_error(&error.to_string());
+                std::process::exit(1);
+            }
+        }
+    }
+    tauri::Builder::default()
+        .manage(UiState::default())
+        .invoke_handler(tauri::generate_handler![
+            app_mode,
+            system_appearance,
+            validate_manifest,
+            compile_package,
+            load_package,
+            read_asset,
+            preview_install,
+            start_install,
+            last_summary,
+            installer_update,
+            apply_installer_update,
+            rollback_versions,
+            rollback_installer,
+            finish_action,
+            recommendations,
+            set_telemetry,
+            plugin_definitions,
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to run AppWrap");
+}
+
+fn silent_arguments(arguments: &[String], executable: &std::path::Path) -> Option<Vec<String>> {
+    let mode =
+        arguments
+            .iter()
+            .find_map(|argument| match argument.to_ascii_lowercase().as_str() {
+                "/s" | "/silent" | "-s" => Some("silent"),
+                "/q" | "/quiet" | "-q" => Some("quiet"),
+                "/silent-update" => Some("silent-update"),
+                _ => None,
+            })?;
+    let mut result = vec![
+        "--cli".into(),
+        "install".into(),
+        executable.to_string_lossy().into_owned(),
+        "--silent".into(),
+    ];
+    if mode == "quiet" {
+        result = vec![
+            "--cli".into(),
+            "install".into(),
+            executable.to_string_lossy().into_owned(),
+            "--quiet".into(),
+        ];
+    }
+    if mode == "silent-update" {
+        result.push("--silent-update".into());
+    }
+    for argument in arguments {
+        if let Some(value) = argument.strip_prefix("/D=") {
+            result.extend(["--dir".into(), value.into()]);
+        }
+        if let Some(value) = argument.strip_prefix("/LOG=") {
+            result.extend(["--log".into(), value.into()]);
+        }
+    }
+    Some(result)
+}
