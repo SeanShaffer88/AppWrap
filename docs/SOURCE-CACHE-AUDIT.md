@@ -8,9 +8,10 @@ The sandbox used an ignored directory source at `.cache/github-sources` because 
 
 | Check | Result |
 | --- | --- |
-| Package directories | 492 |
+| Cached package directories | 492 |
+| Directories selected by the current `Cargo.lock` | 491 |
 | Files covered by checksum maps | 33,743 |
-| Package checksum fields matching `Cargo.lock` | 492 / 492 |
+| Lock-selected package checksum fields matching `Cargo.lock` | 491 / 491 |
 | Mapped file hashes matching | 33,743 / 33,743 |
 | Directories with provenance records | 492 / 492 |
 | Formerly version-adjusted directories | 11, all replaced with exact-version upstream sources |
@@ -38,7 +39,9 @@ Each package below was previously represented by source from a different version
 
 The regex packages were taken from the `regex 1.13.2` tag, which contains those exact subcrate versions. The Jiff core package was taken from the commit where `jiff-core` declares `0.1.8`.
 
-After replacement, the full Windows-GNU all-target check, release cross-build, and 21 Linux library tests passed again.
+The cache retains one historical unused directory, `embed-resource 2.5.2`, after the application standardized on `embed-resource 3.0.12`; it is not selected by the current lockfile.
+
+After replacement, the full Windows-GNU all-target check, release cross-build, and 22 platform-neutral tests passed again.
 
 ## Provenance restoration
 
