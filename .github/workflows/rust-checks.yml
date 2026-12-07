@@ -37,10 +37,15 @@ jobs:
           cargo test --locked --workspace --no-fail-fast 2>&1 | Tee-Object -FilePath windows-test-output.txt
           $testExit = $LASTEXITCODE
           if ($testExit -ne 0) {
-            Get-Content windows-test-output.txt -Tail 150 | ForEach-Object {
-              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              "::error::$message"
-            }
+            $diagnostics = Get-Content windows-test-output.txt |
+              Where-Object { $_ -match '(?i)error|failed|panicked|assertion|not found|could not compile' } |
+              Select-Object -Unique
+            ($diagnostics + (Get-Content windows-test-output.txt -Tail 150)) |
+              Select-Object -Unique |
+              ForEach-Object {
+                $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                "::error::$message"
+              }
             exit $testExit
           }
       - name: Upload Windows test output
