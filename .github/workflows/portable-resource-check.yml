@@ -31,5 +31,11 @@ jobs:
           $resources | Format-Table | Out-String | Write-Host
           Write-Host "ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
           if ($version.ProductName -ne 'AppWrap Portable') {
+            foreach ($resource in $resources) {
+              "::error::Resource: $($resource.FullName) ($($resource.Length) bytes)"
+            }
+            Get-ChildItem 'target/release/build/appwrap-portable-launcher-*/out/windows.rc' | ForEach-Object {
+              Get-Content $_.FullName | ForEach-Object { "::error::RC: $_" }
+            }
             throw 'Portable launcher version resource is missing.'
           }
