@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "version": "3.9.26",
+  "packageFilename": "PortableApps.comInstaller_3.9.26.paf.exe",
+  "packageSha256": "819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa",
+  "packageBytes": 6412888,
+  "downloadUrl": "https://portableapps.com/redir2/?a=PortableApps.comInstaller&s=s&d=pa&f=PortableApps.comInstaller_3.9.26.paf.exe",
+  "extraction": "inert 7-Zip extraction; installer bootstrap was not executed",
+  "sevenZip": "C:\\ProgramData\\Chocolatey\\bin\\7z.exe",
+  "sevenZipVersion": "7-Zip 26.06 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-11-06",
+  "extractedFileCount": 899,
+  "toolSha256": "383c66c01eb8c6a423e2e55f1c59790fb60873cc68e5a52bc678465f30974bb8",
+  "originalBannerSha256": "ee13539f3d66cc0592942ea1a4c35d8fd9af67b1a7f272d0d791931e6e9ce4eb"
+}

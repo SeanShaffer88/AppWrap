@@ -1,0 +1,900 @@
+help.html
+paf-tool-receipt.json
+PortableApps.comInstaller.exe
+$PLUGINSDIR\LangDLL.dll
+$PLUGINSDIR\modern-header.bmp
+$PLUGINSDIR\modern-wizard.bmp
+$PLUGINSDIR\MoreInfo.dll
+$PLUGINSDIR\nsDialogs.dll
+$PLUGINSDIR\System.dll
+$PLUGINSDIR\w7tbp.dll
+App\Readme.txt
+App\7zip\7-zip.dll
+App\7zip\7z.dll
+App\7zip\7z.exe
+App\7zip\License.txt
+App\7zip\readme.txt
+App\7zipLight\7z.exe
+App\7zipLight\License.txt
+App\7zipLight\readme.txt
+App\AppInfo\appicon_128.png
+App\AppInfo\appicon_16.png
+App\AppInfo\appicon_256.png
+App\AppInfo\appicon_32.png
+App\AppInfo\appicon_75.png
+App\AppInfo\appicon.ico
+App\AppInfo\appinfo.ini
+App\AppInfo\pac_installer_log.ini
+App\bin\MakeHeader.exe
+App\DefaultData\settings.ini
+App\default_bits\appicon_16.png
+App\default_bits\appicon_32.png
+App\default_bits\appicon.ico
+App\default_bits\appinfo.ini
+App\default_bits\PortableApps.comInstallerHeader.bmp
+App\default_bits\PortableApps.comInstallerHeaderPlugin.bmp
+App\default_bits\PortableApps.comInstallerHeaderPluginRTL.bmp
+App\default_bits\PortableApps.comInstallerHeaderRTL.bmp
+App\InnoExtract\innounp.css
+App\InnoExtract\innounp.exe
+App\InnoExtract\innounp.htm
+App\InnoExtract\isunzstd.dll
+App\InnoExtract\license.txt
+App\installer\PortableApps.comInstaller.bmp
+App\installer\PortableApps.comInstaller.ico
+App\installer\PortableApps.comInstaller.nsi
+App\installer\PortableApps.comInstallerConfig.nsh
+App\installer\PortableApps.comInstallerDriveFreeSpaceCustom.nsh
+App\installer\PortableApps.comInstallerDumpLogToFile.nsh
+App\installer\PortableApps.comInstallerMoveFiles.nsh
+App\installer\PortableApps.comInstallerProcFunc.nsh
+App\installer\PortableApps.comInstallerTBProgress.nsh
+App\installer\PortableApps.comInstallerLanguages\Afrikaans.nsh
+App\installer\PortableApps.comInstallerLanguages\Albanian.nsh
+App\installer\PortableApps.comInstallerLanguages\Amharic.nsh
+App\installer\PortableApps.comInstallerLanguages\Arabic.nsh
+App\installer\PortableApps.comInstallerLanguages\Armenian.nsh
+App\installer\PortableApps.comInstallerLanguages\Asturian.nsh
+App\installer\PortableApps.comInstallerLanguages\Basque.nsh
+App\installer\PortableApps.comInstallerLanguages\Belarusian.nsh
+App\installer\PortableApps.comInstallerLanguages\Bengali.nsh
+App\installer\PortableApps.comInstallerLanguages\Bosnian.nsh
+App\installer\PortableApps.comInstallerLanguages\Breton.nsh
+App\installer\PortableApps.comInstallerLanguages\Bulgarian.nsh
+App\installer\PortableApps.comInstallerLanguages\Burmese.nsh
+App\installer\PortableApps.comInstallerLanguages\Catalan.nsh
+App\installer\PortableApps.comInstallerLanguages\Cibemba.nsh
+App\installer\PortableApps.comInstallerLanguages\Corsican.nsh
+App\installer\PortableApps.comInstallerLanguages\Croatian.nsh
+App\installer\PortableApps.comInstallerLanguages\Czech.nsh
+App\installer\PortableApps.comInstallerLanguages\Danish.nsh
+App\installer\PortableApps.comInstallerLanguages\Dutch.nsh
+App\installer\PortableApps.comInstallerLanguages\Efik.nsh
+App\installer\PortableApps.comInstallerLanguages\English.nsh
+App\installer\PortableApps.comInstallerLanguages\EnglishGB.nsh
+App\installer\PortableApps.comInstallerLanguages\Esperanto.nsh
+App\installer\PortableApps.comInstallerLanguages\Estonian.nsh
+App\installer\PortableApps.comInstallerLanguages\Farsi.nsh
+App\installer\PortableApps.comInstallerLanguages\Filipino.nsh
+App\installer\PortableApps.comInstallerLanguages\Finnish.nsh
+App\installer\PortableApps.comInstallerLanguages\French.nsh
+App\installer\PortableApps.comInstallerLanguages\Galician.nsh
+App\installer\PortableApps.comInstallerLanguages\Georgian.nsh
+App\installer\PortableApps.comInstallerLanguages\German.nsh
+App\installer\PortableApps.comInstallerLanguages\Greek.nsh
+App\installer\PortableApps.comInstallerLanguages\Hebrew.nsh
+App\installer\PortableApps.comInstallerLanguages\Hindi.nsh
+App\installer\PortableApps.comInstallerLanguages\Hungarian.nsh
+App\installer\PortableApps.comInstallerLanguages\Icelandic.nsh
+App\installer\PortableApps.comInstallerLanguages\Igbo.nsh
+App\installer\PortableApps.comInstallerLanguages\Indonesian.nsh
+App\installer\PortableApps.comInstallerLanguages\Irish.nsh
+App\installer\PortableApps.comInstallerLanguages\Italian.nsh
+App\installer\PortableApps.comInstallerLanguages\Japanese.nsh
+App\installer\PortableApps.comInstallerLanguages\Khmer.nsh
+App\installer\PortableApps.comInstallerLanguages\Korean.nsh
+App\installer\PortableApps.comInstallerLanguages\Kurdish.nsh
+App\installer\PortableApps.comInstallerLanguages\Latvian.nsh
+App\installer\PortableApps.comInstallerLanguages\Lithuanian.nsh
+App\installer\PortableApps.comInstallerLanguages\Luxembourgish.nsh
+App\installer\PortableApps.comInstallerLanguages\Macedonian.nsh
+App\installer\PortableApps.comInstallerLanguages\Malagasy.nsh
+App\installer\PortableApps.comInstallerLanguages\Malay.nsh
+App\installer\PortableApps.comInstallerLanguages\Marathi.nsh
+App\installer\PortableApps.comInstallerLanguages\Mongolian.nsh
+App\installer\PortableApps.comInstallerLanguages\Norwegian.nsh
+App\installer\PortableApps.comInstallerLanguages\NorwegianNynorsk.nsh
+App\installer\PortableApps.comInstallerLanguages\Pashto.nsh
+App\installer\PortableApps.comInstallerLanguages\Polish.nsh
+App\installer\PortableApps.comInstallerLanguages\Portuguese.nsh
+App\installer\PortableApps.comInstallerLanguages\PortugueseBR.nsh
+App\installer\PortableApps.comInstallerLanguages\Punjabi.nsh
+App\installer\PortableApps.comInstallerLanguages\Romanian.nsh
+App\installer\PortableApps.comInstallerLanguages\Russian.nsh
+App\installer\PortableApps.comInstallerLanguages\ScotsGaelic.nsh
+App\installer\PortableApps.comInstallerLanguages\Serbian.nsh
+App\installer\PortableApps.comInstallerLanguages\SerbianLatin.nsh
+App\installer\PortableApps.comInstallerLanguages\Sesotho.nsh
+App\installer\PortableApps.comInstallerLanguages\SimpChinese.nsh
+App\installer\PortableApps.comInstallerLanguages\Slovak.nsh
+App\installer\PortableApps.comInstallerLanguages\Slovenian.nsh
+App\installer\PortableApps.comInstallerLanguages\Spanish.nsh
+App\installer\PortableApps.comInstallerLanguages\SpanishInternational.nsh
+App\installer\PortableApps.comInstallerLanguages\Sundanese.nsh
+App\installer\PortableApps.comInstallerLanguages\Swahili.nsh
+App\installer\PortableApps.comInstallerLanguages\Swedish.nsh
+App\installer\PortableApps.comInstallerLanguages\Tamil.nsh
+App\installer\PortableApps.comInstallerLanguages\Tatar.nsh
+App\installer\PortableApps.comInstallerLanguages\Thai.nsh
+App\installer\PortableApps.comInstallerLanguages\TradChinese.nsh
+App\installer\PortableApps.comInstallerLanguages\Turkish.nsh
+App\installer\PortableApps.comInstallerLanguages\Twi.nsh
+App\installer\PortableApps.comInstallerLanguages\Ukrainian.nsh
+App\installer\PortableApps.comInstallerLanguages\Urdu.nsh
+App\installer\PortableApps.comInstallerLanguages\Uyghur.nsh
+App\installer\PortableApps.comInstallerLanguages\Uzbek.nsh
+App\installer\PortableApps.comInstallerLanguages\Vietnamese.nsh
+App\installer\PortableApps.comInstallerLanguages\Welsh.nsh
+App\installer\PortableApps.comInstallerLanguages\Yoruba.nsh
+App\installer\PortableApps.comInstallerLanguages\Zulu.nsh
+App\nsis\COPYING
+App\nsis\makensis.exe
+App\nsis\Bin\GenPat.exe
+App\nsis\Bin\MakeLangId.exe
+App\nsis\Bin\makensis.exe
+App\nsis\Bin\RegTool-x86.bin
+App\nsis\Bin\zip2exe.exe
+App\nsis\Bin\zlib1.dll
+App\nsis\Contrib\EmbeddedLists\EmbeddedLists.cpp
+App\nsis\Contrib\EmbeddedLists\EmbeddedLists.rc
+App\nsis\Contrib\EmbeddedLists\EmbeddedLists.sln
+App\nsis\Contrib\EmbeddedLists\EmbeddedLists.vcproj
+App\nsis\Contrib\EmbeddedLists\resource.h
+App\nsis\Contrib\EmbeddedLists\nsis_ansi\api.h
+App\nsis\Contrib\EmbeddedLists\nsis_ansi\pluginapi.h
+App\nsis\Contrib\EmbeddedLists\nsis_ansi\pluginapi.lib
+App\nsis\Contrib\EmbeddedLists\nsis_unicode\api.h
+App\nsis\Contrib\EmbeddedLists\nsis_unicode\nsis_tchar.h
+App\nsis\Contrib\EmbeddedLists\nsis_unicode\pluginapi.h
+App\nsis\Contrib\EmbeddedLists\nsis_unicode\pluginapi.lib
+App\nsis\Contrib\Graphics\Checks\big.bmp
+App\nsis\Contrib\Graphics\Checks\classic-cross.bmp
+App\nsis\Contrib\Graphics\Checks\classic.bmp
+App\nsis\Contrib\Graphics\Checks\colorful.bmp
+App\nsis\Contrib\Graphics\Checks\grey-cross.bmp
+App\nsis\Contrib\Graphics\Checks\grey.bmp
+App\nsis\Contrib\Graphics\Checks\modern.bmp
+App\nsis\Contrib\Graphics\Checks\red-round.bmp
+App\nsis\Contrib\Graphics\Checks\red.bmp
+App\nsis\Contrib\Graphics\Checks\simple-round.bmp
+App\nsis\Contrib\Graphics\Checks\simple-round2.bmp
+App\nsis\Contrib\Graphics\Checks\simple.bmp
+App\nsis\Contrib\Graphics\Header\nsis-r.bmp
+App\nsis\Contrib\Graphics\Header\nsis.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-branding-r.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-branding.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-grey-right.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-grey.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-metro-right.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-metro.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-vintage-right.bmp
+App\nsis\Contrib\Graphics\Header\nsis3-vintage.bmp
+App\nsis\Contrib\Graphics\Header\orange-nsis.bmp
+App\nsis\Contrib\Graphics\Header\orange-r-nsis.bmp
+App\nsis\Contrib\Graphics\Header\orange-r.bmp
+App\nsis\Contrib\Graphics\Header\orange-uninstall-nsis.bmp
+App\nsis\Contrib\Graphics\Header\orange-uninstall-r-nsis.bmp
+App\nsis\Contrib\Graphics\Header\orange-uninstall-r.bmp
+App\nsis\Contrib\Graphics\Header\orange-uninstall.bmp
+App\nsis\Contrib\Graphics\Header\orange.bmp
+App\nsis\Contrib\Graphics\Header\win.bmp
+App\nsis\Contrib\Graphics\Icons\arrow-install.ico
+App\nsis\Contrib\Graphics\Icons\arrow-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\arrow2-install.ico
+App\nsis\Contrib\Graphics\Icons\arrow2-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\box-install.ico
+App\nsis\Contrib\Graphics\Icons\box-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\classic-install.ico
+App\nsis\Contrib\Graphics\Icons\classic-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\llama-blue.ico
+App\nsis\Contrib\Graphics\Icons\llama-grey.ico
+App\nsis\Contrib\Graphics\Icons\modern-install-blue-full.ico
+App\nsis\Contrib\Graphics\Icons\modern-install-blue.ico
+App\nsis\Contrib\Graphics\Icons\modern-install-colorful.ico
+App\nsis\Contrib\Graphics\Icons\modern-install-full.ico
+App\nsis\Contrib\Graphics\Icons\modern-install.ico
+App\nsis\Contrib\Graphics\Icons\modern-uninstall-blue-full.ico
+App\nsis\Contrib\Graphics\Icons\modern-uninstall-blue.ico
+App\nsis\Contrib\Graphics\Icons\modern-uninstall-colorful.ico
+App\nsis\Contrib\Graphics\Icons\modern-uninstall-full.ico
+App\nsis\Contrib\Graphics\Icons\modern-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\nsis-menu.ico
+App\nsis\Contrib\Graphics\Icons\nsis1-install.ico
+App\nsis\Contrib\Graphics\Icons\nsis1-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\nsis3-install-alt.ico
+App\nsis\Contrib\Graphics\Icons\nsis3-install.ico
+App\nsis\Contrib\Graphics\Icons\nsis3-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\orange-install-nsis.ico
+App\nsis\Contrib\Graphics\Icons\orange-install.ico
+App\nsis\Contrib\Graphics\Icons\orange-uninstall-nsis.ico
+App\nsis\Contrib\Graphics\Icons\orange-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\pixel-install.ico
+App\nsis\Contrib\Graphics\Icons\pixel-uninstall.ico
+App\nsis\Contrib\Graphics\Icons\win-install.ico
+App\nsis\Contrib\Graphics\Icons\win-uninstall.ico
+App\nsis\Contrib\Graphics\Wizard\arrow.bmp
+App\nsis\Contrib\Graphics\Wizard\llama.bmp
+App\nsis\Contrib\Graphics\Wizard\nsis.bmp
+App\nsis\Contrib\Graphics\Wizard\nsis3-branding.bmp
+App\nsis\Contrib\Graphics\Wizard\nsis3-grey.bmp
+App\nsis\Contrib\Graphics\Wizard\nsis3-metro.bmp
+App\nsis\Contrib\Graphics\Wizard\nsis3-vintage.bmp
+App\nsis\Contrib\Graphics\Wizard\nullsoft.bmp
+App\nsis\Contrib\Graphics\Wizard\orange-nsis.bmp
+App\nsis\Contrib\Graphics\Wizard\orange-uninstall-nsis.bmp
+App\nsis\Contrib\Graphics\Wizard\orange-uninstall.bmp
+App\nsis\Contrib\Graphics\Wizard\orange.bmp
+App\nsis\Contrib\Graphics\Wizard\win.bmp
+App\nsis\Contrib\Inetc\afxres.h
+App\nsis\Contrib\Inetc\api.h
+App\nsis\Contrib\Inetc\build_msvc.cmd
+App\nsis\Contrib\Inetc\crt.cpp
+App\nsis\Contrib\Inetc\inetc.cpp
+App\nsis\Contrib\Inetc\inetc.rc
+App\nsis\Contrib\Inetc\inetc.sln
+App\nsis\Contrib\Inetc\inetc.vcxproj
+App\nsis\Contrib\Inetc\inetc.vcxproj.filters
+App\nsis\Contrib\Inetc\nsis_tchar.h
+App\nsis\Contrib\Inetc\pluginapi.c
+App\nsis\Contrib\Inetc\pluginapi.h
+App\nsis\Contrib\Inetc\resource.h
+App\nsis\Contrib\Language files\Afrikaans.nlf
+App\nsis\Contrib\Language files\Afrikaans.nsh
+App\nsis\Contrib\Language files\Albanian.nlf
+App\nsis\Contrib\Language files\Albanian.nsh
+App\nsis\Contrib\Language files\Amharic.nlf
+App\nsis\Contrib\Language files\Amharic.nsh
+App\nsis\Contrib\Language files\Arabic.nlf
+App\nsis\Contrib\Language files\Arabic.nsh
+App\nsis\Contrib\Language files\Armenian.nlf
+App\nsis\Contrib\Language files\Armenian.nsh
+App\nsis\Contrib\Language files\Asturian.nlf
+App\nsis\Contrib\Language files\Asturian.nsh
+App\nsis\Contrib\Language files\Basque.nlf
+App\nsis\Contrib\Language files\Basque.nsh
+App\nsis\Contrib\Language files\Belarusian.nlf
+App\nsis\Contrib\Language files\Belarusian.nsh
+App\nsis\Contrib\Language files\Bengali.nlf
+App\nsis\Contrib\Language files\Bengali.nsh
+App\nsis\Contrib\Language files\Bosnian.nlf
+App\nsis\Contrib\Language files\Bosnian.nsh
+App\nsis\Contrib\Language files\Breton.nlf
+App\nsis\Contrib\Language files\Breton.nsh
+App\nsis\Contrib\Language files\Bulgarian.nlf
+App\nsis\Contrib\Language files\Bulgarian.nsh
+App\nsis\Contrib\Language files\Burmese.nlf
+App\nsis\Contrib\Language files\Burmese.nsh
+App\nsis\Contrib\Language files\Catalan.nlf
+App\nsis\Contrib\Language files\Catalan.nsh
+App\nsis\Contrib\Language files\Cibemba.nlf
+App\nsis\Contrib\Language files\Cibemba.nsh
+App\nsis\Contrib\Language files\Corsican.nlf
+App\nsis\Contrib\Language files\Corsican.nsh
+App\nsis\Contrib\Language files\Croatian.nlf
+App\nsis\Contrib\Language files\Croatian.nsh
+App\nsis\Contrib\Language files\Czech.nlf
+App\nsis\Contrib\Language files\Czech.nsh
+App\nsis\Contrib\Language files\Danish.nlf
+App\nsis\Contrib\Language files\Danish.nsh
+App\nsis\Contrib\Language files\Dutch.nlf
+App\nsis\Contrib\Language files\Dutch.nsh
+App\nsis\Contrib\Language files\Efik.nlf
+App\nsis\Contrib\Language files\Efik.nsh
+App\nsis\Contrib\Language files\English.nlf
+App\nsis\Contrib\Language files\English.nsh
+App\nsis\Contrib\Language files\EnglishGB.nlf
+App\nsis\Contrib\Language files\EnglishGB.nsh
+App\nsis\Contrib\Language files\Esperanto.nlf
+App\nsis\Contrib\Language files\Esperanto.nsh
+App\nsis\Contrib\Language files\Estonian.nlf
+App\nsis\Contrib\Language files\Estonian.nsh
+App\nsis\Contrib\Language files\Farsi.nlf
+App\nsis\Contrib\Language files\Farsi.nsh
+App\nsis\Contrib\Language files\Filipino.nlf
+App\nsis\Contrib\Language files\Filipino.nsh
+App\nsis\Contrib\Language files\Finnish.nlf
+App\nsis\Contrib\Language files\Finnish.nsh
+App\nsis\Contrib\Language files\French.nlf
+App\nsis\Contrib\Language files\French.nsh
+App\nsis\Contrib\Language files\Galician.nlf
+App\nsis\Contrib\Language files\Galician.nsh
+App\nsis\Contrib\Language files\Georgian.nlf
+App\nsis\Contrib\Language files\Georgian.nsh
+App\nsis\Contrib\Language files\German.nlf
+App\nsis\Contrib\Language files\German.nsh
+App\nsis\Contrib\Language files\Greek.nlf
+App\nsis\Contrib\Language files\Greek.nsh
+App\nsis\Contrib\Language files\Hebrew.nlf
+App\nsis\Contrib\Language files\Hebrew.nsh
+App\nsis\Contrib\Language files\Hindi.nlf
+App\nsis\Contrib\Language files\Hindi.nsh
+App\nsis\Contrib\Language files\Hungarian.nlf
+App\nsis\Contrib\Language files\Hungarian.nsh
+App\nsis\Contrib\Language files\Icelandic.nlf
+App\nsis\Contrib\Language files\Icelandic.nsh
+App\nsis\Contrib\Language files\Igbo.nlf
+App\nsis\Contrib\Language files\Igbo.nsh
+App\nsis\Contrib\Language files\Indonesian.nlf
+App\nsis\Contrib\Language files\Indonesian.nsh
+App\nsis\Contrib\Language files\Irish.nlf
+App\nsis\Contrib\Language files\Irish.nsh
+App\nsis\Contrib\Language files\Italian.nlf
+App\nsis\Contrib\Language files\Italian.nsh
+App\nsis\Contrib\Language files\Japanese.nlf
+App\nsis\Contrib\Language files\Japanese.nsh
+App\nsis\Contrib\Language files\Khmer.nlf
+App\nsis\Contrib\Language files\Khmer.nsh
+App\nsis\Contrib\Language files\Korean.nlf
+App\nsis\Contrib\Language files\Korean.nsh
+App\nsis\Contrib\Language files\Kurdish.nlf
+App\nsis\Contrib\Language files\Kurdish.nsh
+App\nsis\Contrib\Language files\Latvian.nlf
+App\nsis\Contrib\Language files\Latvian.nsh
+App\nsis\Contrib\Language files\Lithuanian.nlf
+App\nsis\Contrib\Language files\Lithuanian.nsh
+App\nsis\Contrib\Language files\Luxembourgish.nlf
+App\nsis\Contrib\Language files\Luxembourgish.nsh
+App\nsis\Contrib\Language files\Macedonian.nlf
+App\nsis\Contrib\Language files\Macedonian.nsh
+App\nsis\Contrib\Language files\Malagasy.nlf
+App\nsis\Contrib\Language files\Malagasy.nsh
+App\nsis\Contrib\Language files\Malay.nlf
+App\nsis\Contrib\Language files\Malay.nsh
+App\nsis\Contrib\Language files\Marathi.nlf
+App\nsis\Contrib\Language files\Marathi.nsh
+App\nsis\Contrib\Language files\Mongolian.nlf
+App\nsis\Contrib\Language files\Mongolian.nsh
+App\nsis\Contrib\Language files\Norwegian.nlf
+App\nsis\Contrib\Language files\Norwegian.nsh
+App\nsis\Contrib\Language files\NorwegianNynorsk.nlf
+App\nsis\Contrib\Language files\NorwegianNynorsk.nsh
+App\nsis\Contrib\Language files\Pashto.nlf
+App\nsis\Contrib\Language files\Pashto.nsh
+App\nsis\Contrib\Language files\Polish.nlf
+App\nsis\Contrib\Language files\Polish.nsh
+App\nsis\Contrib\Language files\Portuguese.nlf
+App\nsis\Contrib\Language files\Portuguese.nsh
+App\nsis\Contrib\Language files\PortugueseBR.nlf
+App\nsis\Contrib\Language files\PortugueseBR.nsh
+App\nsis\Contrib\Language files\Punjabi.nlf
+App\nsis\Contrib\Language files\Punjabi.nsh
+App\nsis\Contrib\Language files\Romanian.nlf
+App\nsis\Contrib\Language files\Romanian.nsh
+App\nsis\Contrib\Language files\Russian.nlf
+App\nsis\Contrib\Language files\Russian.nsh
+App\nsis\Contrib\Language files\ScotsGaelic.nlf
+App\nsis\Contrib\Language files\ScotsGaelic.nsh
+App\nsis\Contrib\Language files\Serbian.nlf
+App\nsis\Contrib\Language files\Serbian.nsh
+App\nsis\Contrib\Language files\SerbianLatin.nlf
+App\nsis\Contrib\Language files\SerbianLatin.nsh
+App\nsis\Contrib\Language files\Sesotho.nlf
+App\nsis\Contrib\Language files\Sesotho.nsh
+App\nsis\Contrib\Language files\SimpChinese.nlf
+App\nsis\Contrib\Language files\SimpChinese.nsh
+App\nsis\Contrib\Language files\Slovak.nlf
+App\nsis\Contrib\Language files\Slovak.nsh
+App\nsis\Contrib\Language files\Slovenian.nlf
+App\nsis\Contrib\Language files\Slovenian.nsh
+App\nsis\Contrib\Language files\Spanish.nlf
+App\nsis\Contrib\Language files\Spanish.nsh
+App\nsis\Contrib\Language files\SpanishInternational.nlf
+App\nsis\Contrib\Language files\SpanishInternational.nsh
+App\nsis\Contrib\Language files\Sundanese.nlf
+App\nsis\Contrib\Language files\Sundanese.nsh
+App\nsis\Contrib\Language files\Swahili.nlf
+App\nsis\Contrib\Language files\Swahili.nsh
+App\nsis\Contrib\Language files\Swedish.nlf
+App\nsis\Contrib\Language files\Swedish.nsh
+App\nsis\Contrib\Language files\Tamil.nlf
+App\nsis\Contrib\Language files\Tamil.nsh
+App\nsis\Contrib\Language files\Tatar.nlf
+App\nsis\Contrib\Language files\Tatar.nsh
+App\nsis\Contrib\Language files\Thai.nlf
+App\nsis\Contrib\Language files\Thai.nsh
+App\nsis\Contrib\Language files\TradChinese.nlf
+App\nsis\Contrib\Language files\TradChinese.nsh
+App\nsis\Contrib\Language files\Turkish.nlf
+App\nsis\Contrib\Language files\Turkish.nsh
+App\nsis\Contrib\Language files\Twi.nlf
+App\nsis\Contrib\Language files\Twi.nsh
+App\nsis\Contrib\Language files\Ukrainian.nlf
+App\nsis\Contrib\Language files\Ukrainian.nsh
+App\nsis\Contrib\Language files\Urdu.nlf
+App\nsis\Contrib\Language files\Urdu.nsh
+App\nsis\Contrib\Language files\Uyghur.nlf
+App\nsis\Contrib\Language files\Uyghur.nsh
+App\nsis\Contrib\Language files\Uzbek.nlf
+App\nsis\Contrib\Language files\Uzbek.nsh
+App\nsis\Contrib\Language files\Vietnamese.nlf
+App\nsis\Contrib\Language files\Vietnamese.nsh
+App\nsis\Contrib\Language files\Welsh.nlf
+App\nsis\Contrib\Language files\Welsh.nsh
+App\nsis\Contrib\Language files\Yoruba.nlf
+App\nsis\Contrib\Language files\Yoruba.nsh
+App\nsis\Contrib\Language files\Zulu.nlf
+App\nsis\Contrib\Language files\Zulu.nsh
+App\nsis\Contrib\Modern UI\ioSpecial.ini
+App\nsis\Contrib\Modern UI\System.nsh
+App\nsis\Contrib\Modern UI 2\Deprecated.nsh
+App\nsis\Contrib\Modern UI 2\Interface.nsh
+App\nsis\Contrib\Modern UI 2\Localization.nsh
+App\nsis\Contrib\Modern UI 2\MUI2.nsh
+App\nsis\Contrib\Modern UI 2\Pages.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Components.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Directory.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Finish__BIG.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Finish__ORIGINAL.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Finish.nsh
+App\nsis\Contrib\Modern UI 2\Pages\InstallFiles.nsh
+App\nsis\Contrib\Modern UI 2\Pages\License.nsh
+App\nsis\Contrib\Modern UI 2\Pages\StartMenu.nsh
+App\nsis\Contrib\Modern UI 2\Pages\switch_to_big.bat
+App\nsis\Contrib\Modern UI 2\Pages\switch_to_original.bat
+App\nsis\Contrib\Modern UI 2\Pages\UninstallConfirm.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Welcome__BIG.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Welcome__ORIGINAL.nsh
+App\nsis\Contrib\Modern UI 2\Pages\Welcome.nsh
+App\nsis\Contrib\nsJSON\api.h
+App\nsis\Contrib\nsJSON\JSON.c
+App\nsis\Contrib\nsJSON\JSON.h
+App\nsis\Contrib\nsJSON\LinkedList.c
+App\nsis\Contrib\nsJSON\LinkedList.h
+App\nsis\Contrib\nsJSON\nsis_tchar.h
+App\nsis\Contrib\nsJSON\nsJSON.c
+App\nsis\Contrib\nsJSON\nsJSON.h
+App\nsis\Contrib\nsJSON\nsJSON.rc
+App\nsis\Contrib\nsJSON\nsJSON.sln
+App\nsis\Contrib\nsJSON\nsJSON.vcxproj
+App\nsis\Contrib\nsJSON\nsJSON.vcxproj.filters
+App\nsis\Contrib\nsJSON\pluginapi.c
+App\nsis\Contrib\nsJSON\pluginapi.h
+App\nsis\Contrib\nsJSON\resource.h
+App\nsis\Contrib\nsJSON\ConsoleApp\ConsoleApp.vcxproj
+App\nsis\Contrib\nsJSON\ConsoleApp\ConsoleApp.vcxproj.filters
+App\nsis\Contrib\nsJSON\ConsoleApp\main.c
+App\nsis\Contrib\nsJSON\ConsoleAppDotNet\App.config
+App\nsis\Contrib\nsJSON\ConsoleAppDotNet\ConsoleAppDotNet.csproj
+App\nsis\Contrib\nsJSON\ConsoleAppDotNet\Program.cs
+App\nsis\Contrib\nsJSON\ConsoleAppDotNet\Properties\AssemblyInfo.cs
+App\nsis\Contrib\SelfDel\resource.h
+App\nsis\Contrib\SelfDel\selfdel.c
+App\nsis\Contrib\SelfDel\selfdel.dsp
+App\nsis\Contrib\SelfDel\selfdel.dsw
+App\nsis\Contrib\SelfDel\selfdel.rc
+App\nsis\Contrib\SelfDel\selfdel.sln
+App\nsis\Contrib\SelfDel\selfdel.vcxproj
+App\nsis\Contrib\SelfDel\selfdel.vcxproj.filters
+App\nsis\Contrib\SelfDel\nsis_ansi\api.h
+App\nsis\Contrib\SelfDel\nsis_ansi\pluginapi.h
+App\nsis\Contrib\SelfDel\nsis_ansi\pluginapi.lib
+App\nsis\Contrib\SelfDel\nsis_unicode\api.h
+App\nsis\Contrib\SelfDel\nsis_unicode\nsis_tchar.h
+App\nsis\Contrib\SelfDel\nsis_unicode\pluginapi.h
+App\nsis\Contrib\SelfDel\nsis_unicode\pluginapi.lib
+App\nsis\Contrib\UIs\default.exe
+App\nsis\Contrib\UIs\modern__BIG.exe
+App\nsis\Contrib\UIs\modern__ORIGINAL.exe
+App\nsis\Contrib\UIs\modern_headerbmp__BIG.exe
+App\nsis\Contrib\UIs\modern_headerbmp__ORIGINAL.exe
+App\nsis\Contrib\UIs\modern_headerbmp.exe
+App\nsis\Contrib\UIs\modern_headerbmpr__BIG.exe
+App\nsis\Contrib\UIs\modern_headerbmpr__ORIGINAL.exe
+App\nsis\Contrib\UIs\modern_headerbmpr.exe
+App\nsis\Contrib\UIs\modern_nodesc.exe
+App\nsis\Contrib\UIs\modern_smalldesc.exe
+App\nsis\Contrib\UIs\modern.exe
+App\nsis\Contrib\UIs\sdbarker_tiny.exe
+App\nsis\Contrib\UIs\switch_to_big.bat
+App\nsis\Contrib\UIs\switch_to_original.bat
+App\nsis\Contrib\zip2exe\Base.nsh
+App\nsis\Contrib\zip2exe\Classic.nsh
+App\nsis\Contrib\zip2exe\Modern.nsh
+App\nsis\Docs\AdvSplash\advsplash.txt
+App\nsis\Docs\Banner\Readme.txt
+App\nsis\Docs\BgImage\BgImage.txt
+App\nsis\Docs\Dialer\Dialer.txt
+App\nsis\Docs\DialogsEx\dialogsEx.chm
+App\nsis\Docs\EmbeddedLists\Readme.txt
+App\nsis\Docs\EnumINI\readme.txt
+App\nsis\Docs\ExecDos\Readme.txt
+App\nsis\Docs\Inetc\Readme.htm
+App\nsis\Docs\Inetc\wiki.txt
+App\nsis\Docs\InstallOptions\Changelog.txt
+App\nsis\Docs\InstallOptions\Readme.html
+App\nsis\Docs\makensisw\License.txt
+App\nsis\Docs\makensisw\Readme.txt
+App\nsis\Docs\Math\Math.txt
+App\nsis\Docs\md5dll\readme.txt
+App\nsis\Docs\Modern UI\Changelog.txt
+App\nsis\Docs\Modern UI\License.txt
+App\nsis\Docs\Modern UI\Readme.html
+App\nsis\Docs\Modern UI\images\closed.gif
+App\nsis\Docs\Modern UI\images\header.gif
+App\nsis\Docs\Modern UI\images\open.gif
+App\nsis\Docs\Modern UI\images\screen1.png
+App\nsis\Docs\Modern UI\images\screen2.png
+App\nsis\Docs\Modern UI 2\License.txt
+App\nsis\Docs\Modern UI 2\Readme.html
+App\nsis\Docs\Modern UI 2\images\closed.gif
+App\nsis\Docs\Modern UI 2\images\header.gif
+App\nsis\Docs\Modern UI 2\images\open.gif
+App\nsis\Docs\Modern UI 2\images\screen1.png
+App\nsis\Docs\Modern UI 2\images\screen2.png
+App\nsis\Docs\MoreInfo\MoreInfo_Readme.txt
+App\nsis\Docs\MultiUser\Readme.html
+App\nsis\Docs\NewAdvSplash\newadvsplash.txt
+App\nsis\Docs\NewAdvSplash\Readme.txt
+App\nsis\Docs\NewTextReplace\Readme.txt
+App\nsis\Docs\NScurl\LICENSE.brotli.md
+App\nsis\Docs\NScurl\LICENSE.curl.md
+App\nsis\Docs\NScurl\LICENSE.md
+App\nsis\Docs\NScurl\LICENSE.nghttp2.md
+App\nsis\Docs\NScurl\LICENSE.openssl.md
+App\nsis\Docs\NScurl\LICENSE.zlib.md
+App\nsis\Docs\NScurl\LICENSE.zstd.md
+App\nsis\Docs\NScurl\NScurl.readme.md
+App\nsis\Docs\nsDialogs\Readme.html
+App\nsis\Docs\nsExec\nsExec.txt
+App\nsis\Docs\NSISdl\License.txt
+App\nsis\Docs\NSISdl\ReadMe.txt
+App\nsis\Docs\nsisfilecheck\LICENSE.txt
+App\nsis\Docs\nsisfilecheck\README.md
+App\nsis\Docs\nsJSON\Readme.txt
+App\nsis\Docs\RealProgress\Readme.txt
+App\nsis\Docs\Registry\Readme.txt
+App\nsis\Docs\Splash\splash.txt
+App\nsis\Docs\StartMenu\Readme.txt
+App\nsis\Docs\StrFunc\StrFunc.txt
+App\nsis\Docs\System\System.html
+App\nsis\Docs\System\WhatsNew.txt
+App\nsis\Docs\VPatch\Readme.html
+App\nsis\Examples\AppGen.nsi
+App\nsis\Examples\bigtest.nsi
+App\nsis\Examples\example1.nsi
+App\nsis\Examples\example2.nsi
+App\nsis\Examples\FileFunc.ini
+App\nsis\Examples\FileFunc.nsi
+App\nsis\Examples\FileFuncTest.nsi
+App\nsis\Examples\gfx.nsi
+App\nsis\Examples\install-per-user.nsi
+App\nsis\Examples\install-shared.nsi
+App\nsis\Examples\languages.nsi
+App\nsis\Examples\Library.nsi
+App\nsis\Examples\LogicLib.nsi
+App\nsis\Examples\makensis.nsi
+App\nsis\Examples\Memento.nsi
+App\nsis\Examples\MultiUser.nsi
+App\nsis\Examples\NSISMenu.nsi
+App\nsis\Examples\one-section.nsi
+App\nsis\Examples\primes.nsi
+App\nsis\Examples\rtest.nsi
+App\nsis\Examples\silent.nsi
+App\nsis\Examples\StrFunc.nsi
+App\nsis\Examples\TextFunc.ini
+App\nsis\Examples\TextFunc.nsi
+App\nsis\Examples\TextFuncTest.nsi
+App\nsis\Examples\unicode.nsi
+App\nsis\Examples\UserVars.nsi
+App\nsis\Examples\VersionInfo.nsi
+App\nsis\Examples\viewhtml.nsi
+App\nsis\Examples\waplugin.nsi
+App\nsis\Examples\WordFunc.ini
+App\nsis\Examples\WordFunc.nsi
+App\nsis\Examples\WordFuncTest.nsi
+App\nsis\Examples\AdvSplash\Example.nsi
+App\nsis\Examples\Banner\Example.nsi
+App\nsis\Examples\BgImage\Example.nsi
+App\nsis\Examples\DialogsEx\ClassicFolderBox-1.nsi
+App\nsis\Examples\DialogsEx\ClassicFolderBox-2.nsi
+App\nsis\Examples\DialogsEx\ClassicFolderBox-3.nsi
+App\nsis\Examples\DialogsEx\InputPwdBox-1.nsi
+App\nsis\Examples\DialogsEx\InputPwdBox-2.nsi
+App\nsis\Examples\DialogsEx\InputPwdBox-3.nsi
+App\nsis\Examples\DialogsEx\InputRegBox-1.nsi
+App\nsis\Examples\DialogsEx\InputRegBox-2.nsi
+App\nsis\Examples\DialogsEx\InputRegBox-3.nsi
+App\nsis\Examples\DialogsEx\InputTextBox-1.nsi
+App\nsis\Examples\DialogsEx\InputTextBox-2.nsi
+App\nsis\Examples\DialogsEx\InputTextBox-3.nsi
+App\nsis\Examples\DialogsEx\ModernFolderBox-1.nsi
+App\nsis\Examples\DialogsEx\ModernFolderBox-2.nsi
+App\nsis\Examples\DialogsEx\ModernFolderBox-3.nsi
+App\nsis\Examples\DialogsEx\OpenBox-1.nsi
+App\nsis\Examples\DialogsEx\OpenBox-2.nsi
+App\nsis\Examples\DialogsEx\OpenBox-3.nsi
+App\nsis\Examples\DialogsEx\OpenBox-4.nsi
+App\nsis\Examples\DialogsEx\SaveBox-1.nsi
+App\nsis\Examples\DialogsEx\SaveBox-2.nsi
+App\nsis\Examples\DialogsEx\SaveBox-3.nsi
+App\nsis\Examples\EmbeddedLists\icon1.ico
+App\nsis\Examples\EmbeddedLists\icon2.ico
+App\nsis\Examples\EmbeddedLists\ListView_CheckBoxes.ini
+App\nsis\Examples\EmbeddedLists\ListView_CheckBoxes.nsi
+App\nsis\Examples\EmbeddedLists\ListView_FullScreen.ini
+App\nsis\Examples\EmbeddedLists\ListView_FullScreen.nsi
+App\nsis\Examples\EmbeddedLists\ListView_LabelEdit.ini
+App\nsis\Examples\EmbeddedLists\ListView_LabelEdit.nsi
+App\nsis\Examples\EmbeddedLists\ListView_MultiColumn.ini
+App\nsis\Examples\EmbeddedLists\ListView_MultiColumn.nsi
+App\nsis\Examples\EmbeddedLists\ListView_MultiColumnCheckBoxes.ini
+App\nsis\Examples\EmbeddedLists\ListView_MultiColumnCheckBoxes.nsi
+App\nsis\Examples\EmbeddedLists\ListView_MultiColumnSort.ini
+App\nsis\Examples\EmbeddedLists\ListView_MultiColumnSort.nsi
+App\nsis\Examples\EmbeddedLists\ListView_SingleSelect.ini
+App\nsis\Examples\EmbeddedLists\ListView_SingleSelect.nsi
+App\nsis\Examples\EmbeddedLists\TreeView_Basic.ini
+App\nsis\Examples\EmbeddedLists\TreeView_Basic.nsi
+App\nsis\Examples\EmbeddedLists\TreeView_CheckBoxes.ini
+App\nsis\Examples\EmbeddedLists\TreeView_CheckBoxes.nsi
+App\nsis\Examples\EmbeddedLists\TreeView_LabelEdit.ini
+App\nsis\Examples\EmbeddedLists\TreeView_LabelEdit.nsi
+App\nsis\Examples\EnumINI\enumtest.ini
+App\nsis\Examples\EnumINI\Example.nsi
+App\nsis\Examples\EnumINI\Example2.nsi
+App\nsis\Examples\ExecDos\Batch.nsi
+App\nsis\Examples\ExecDos\consApp.exe
+App\nsis\Examples\ExecDos\Detailed.nsi
+App\nsis\Examples\ExecDos\Example.nsi
+App\nsis\Examples\ExecDos\first.bat
+App\nsis\Examples\ExecDos\IsDone.nsi
+App\nsis\Examples\ExecDos\listbox.ini
+App\nsis\Examples\ExecDos\ml_edit.ini
+App\nsis\Examples\ExecDos\Multi.nsi
+App\nsis\Examples\ExecDos\second.bat
+App\nsis\Examples\ExecDos\ToFunc.nsi
+App\nsis\Examples\ExecDos\ToStack.nsi
+App\nsis\Examples\ExecDos\ToWindow.nsi
+App\nsis\Examples\Inetc\auth_dlg.nsi
+App\nsis\Examples\Inetc\Example.nsi
+App\nsis\Examples\Inetc\ftp_auth.nsi
+App\nsis\Examples\Inetc\head.nsi
+App\nsis\Examples\Inetc\headers.nsi
+App\nsis\Examples\Inetc\headers.php
+App\nsis\Examples\Inetc\https.nsi
+App\nsis\Examples\Inetc\inetc_local.nsi
+App\nsis\Examples\Inetc\inetc.exe
+App\nsis\Examples\Inetc\post_file.nsi
+App\nsis\Examples\Inetc\post_file.php
+App\nsis\Examples\Inetc\post_form.html
+App\nsis\Examples\Inetc\post.nsi
+App\nsis\Examples\Inetc\post.php
+App\nsis\Examples\Inetc\put.nsi
+App\nsis\Examples\Inetc\put.php
+App\nsis\Examples\Inetc\recursive.nsi
+App\nsis\Examples\Inetc\redirect.nsi
+App\nsis\Examples\Inetc\redirect.php
+App\nsis\Examples\Inetc\spr3.htm
+App\nsis\Examples\Inetc\spr4.htm
+App\nsis\Examples\Inetc\spr5.htm
+App\nsis\Examples\Inetc\spr6.htm
+App\nsis\Examples\Inetc\timeout.nsi
+App\nsis\Examples\Inetc\tostack.nsi
+App\nsis\Examples\Inetc\translate.nsi
+App\nsis\Examples\InstallOptions\test.ini
+App\nsis\Examples\InstallOptions\test.nsi
+App\nsis\Examples\InstallOptions\testimgs.ini
+App\nsis\Examples\InstallOptions\testimgs.nsi
+App\nsis\Examples\InstallOptions\testlink.ini
+App\nsis\Examples\InstallOptions\testlink.nsi
+App\nsis\Examples\InstallOptions\testnotify.ini
+App\nsis\Examples\InstallOptions\testnotify.nsi
+App\nsis\Examples\Math\math.nsi
+App\nsis\Examples\Math\mathtest.ini
+App\nsis\Examples\Math\mathtest.nsi
+App\nsis\Examples\Math\mathtest.txt
+App\nsis\Examples\Modern UI\Basic.nsi
+App\nsis\Examples\Modern UI\HeaderBitmap.nsi
+App\nsis\Examples\Modern UI\MultiLanguage.nsi
+App\nsis\Examples\Modern UI\StartMenu.nsi
+App\nsis\Examples\Modern UI\WelcomeFinish.nsi
+App\nsis\Examples\MoreInfo\TestApplicationScript.nsi
+App\nsis\Examples\NewAdvSplash\aist.gif
+App\nsis\Examples\NewAdvSplash\AnimSplash.nsi
+App\nsis\Examples\NewAdvSplash\BannerMUI.nsi
+App\nsis\Examples\NewAdvSplash\catch.ver.gif
+App\nsis\Examples\NewAdvSplash\Example.nsi
+App\nsis\Examples\NewAdvSplash\Version.nsi
+App\nsis\Examples\NewTextReplace\TextReplaceTest.nsi
+App\nsis\Examples\NScurl\NScurl-Test-build.bat
+App\nsis\Examples\NScurl\NScurl-Test.nsi
+App\nsis\Examples\nsDialogs\example.nsi
+App\nsis\Examples\nsDialogs\InstallOptions.nsi
+App\nsis\Examples\nsDialogs\timer.nsi
+App\nsis\Examples\nsDialogs\welcome.nsi
+App\nsis\Examples\nsExec\test.nsi
+App\nsis\Examples\nsJSON\ConsoleExec.nsi
+App\nsis\Examples\nsJSON\Example.nsi
+App\nsis\Examples\nsJSON\HttpWebRequest.nsi
+App\nsis\Examples\nsJSON\MultiTree.nsi
+App\nsis\Examples\nsJSON\Quote.nsi
+App\nsis\Examples\nsJSON\Sort.nsi
+App\nsis\Examples\nsJSON\Syntax.nsi
+App\nsis\Examples\nsJSON\UnicodeNSIS.nsi
+App\nsis\Examples\nsJSON\Bin\ConsoleApp.exe
+App\nsis\Examples\nsJSON\Bin\ConsoleAppDotNet.exe
+App\nsis\Examples\nsJSON\Bin\HttpWebRequest.php
+App\nsis\Examples\nsJSON\Input\Example1_Unicode_UTF16BE.json
+App\nsis\Examples\nsJSON\Input\Example1_Unicode_UTF16LE.json
+App\nsis\Examples\nsJSON\Input\Example1_Unicode_UTF8.json
+App\nsis\Examples\nsJSON\Input\Example1_Unicode.json
+App\nsis\Examples\nsJSON\Input\Example1.json
+App\nsis\Examples\nsJSON\Input\Example2.json
+App\nsis\Examples\nsJSON\Input\Example3.json
+App\nsis\Examples\nsJSON\Input\Example4.json
+App\nsis\Examples\nsJSON\Input\Example5.json
+App\nsis\Examples\nsJSON\Input\Preferences.json
+App\nsis\Examples\nsJSON\Input\Preferences2.json
+App\nsis\Examples\Plugin\exdll_with_unit.dpr
+App\nsis\Examples\Plugin\exdll-vs2008.sln
+App\nsis\Examples\Plugin\exdll-vs2008.vcproj
+App\nsis\Examples\Plugin\exdll.c
+App\nsis\Examples\Plugin\exdll.dpr
+App\nsis\Examples\Plugin\exdll.dsp
+App\nsis\Examples\Plugin\exdll.dsw
+App\nsis\Examples\Plugin\extdll.inc
+App\nsis\Examples\Plugin\nsis.pas
+App\nsis\Examples\Plugin\nsis\api.h
+App\nsis\Examples\Plugin\nsis\nsis_tchar.h
+App\nsis\Examples\Plugin\nsis\pluginapi-x86-ansi.lib
+App\nsis\Examples\Plugin\nsis\pluginapi-x86-unicode.lib
+App\nsis\Examples\Plugin\nsis\pluginapi.h
+App\nsis\Examples\RealProgress\DetailProgress.nsi
+App\nsis\Examples\RealProgress\FileProgress.nsi
+App\nsis\Examples\RealProgress\GradualProgress.nsi
+App\nsis\Examples\RealProgress\RealProgress DetailProgress.exe
+App\nsis\Examples\RealProgress\RealProgress GradualProgress.exe
+App\nsis\Examples\Registry\RegistryTest.nsi
+App\nsis\Examples\SelfDel\Example.nsi
+App\nsis\Examples\Splash\Example.nsi
+App\nsis\Examples\StartMenu\Example.nsi
+App\nsis\Examples\System\Resource.dll
+App\nsis\Examples\System\SysFunc.nsh
+App\nsis\Examples\System\System.nsh
+App\nsis\Examples\System\System.nsi
+App\nsis\Examples\UserInfo\UserInfo.nsi
+App\nsis\Examples\VPatch\example.nsi
+App\nsis\Examples\VPatch\newfile.txt
+App\nsis\Examples\VPatch\oldfile.txt
+App\nsis\Examples\VPatch\patch.pat
+App\nsis\Include\Colors.nsh
+App\nsis\Include\dialogs.nsh
+App\nsis\Include\FileFunc.nsh
+App\nsis\Include\InstallOptions.nsh
+App\nsis\Include\Integration.nsh
+App\nsis\Include\LangFile.nsh
+App\nsis\Include\Library.nsh
+App\nsis\Include\LogicLib.nsh
+App\nsis\Include\Memento.nsh
+App\nsis\Include\MUI.nsh
+App\nsis\Include\MUI2.nsh
+App\nsis\Include\MultiUser.nsh
+App\nsis\Include\NewTextReplace.nsh
+App\nsis\Include\nsDialogs.nsh
+App\nsis\Include\Registry.nsh
+App\nsis\Include\Sections.nsh
+App\nsis\Include\StrFunc.nsh
+App\nsis\Include\TBProgress.nsh
+App\nsis\Include\TextFunc.nsh
+App\nsis\Include\TextReplace.nsh
+App\nsis\Include\UpgradeDLL.nsh
+App\nsis\Include\Util.nsh
+App\nsis\Include\VB6RunTime.nsh
+App\nsis\Include\VPatchLib.nsh
+App\nsis\Include\WinCore.nsh
+App\nsis\Include\WinMessages.nsh
+App\nsis\Include\WinVer.nsh
+App\nsis\Include\WordFunc.nsh
+App\nsis\Include\x64.nsh
+App\nsis\Include\Win\COM.nsh
+App\nsis\Include\Win\Propkey.nsh
+App\nsis\Include\Win\RestartManager.nsh
+App\nsis\Include\Win\WinDef.nsh
+App\nsis\Include\Win\WinError.nsh
+App\nsis\Include\Win\WinNT.nsh
+App\nsis\Include\Win\WinUser.nsh
+App\nsis\Plugins\EmbeddedLists.dll
+App\nsis\Plugins\x86-ansi\advsplash.dll
+App\nsis\Plugins\x86-ansi\Banner.dll
+App\nsis\Plugins\x86-ansi\BgImage.dll
+App\nsis\Plugins\x86-ansi\Dialer.dll
+App\nsis\Plugins\x86-ansi\DialogsA.dll
+App\nsis\Plugins\x86-ansi\ExecDos.dll
+App\nsis\Plugins\x86-ansi\filecheck.dll
+App\nsis\Plugins\x86-ansi\FindProcDLL.dll
+App\nsis\Plugins\x86-ansi\INetC.dll
+App\nsis\Plugins\x86-ansi\InstallOptions.dll
+App\nsis\Plugins\x86-ansi\KillProc.dll
+App\nsis\Plugins\x86-ansi\KillProcDLL.dll
+App\nsis\Plugins\x86-ansi\LangDLL.dll
+App\nsis\Plugins\x86-ansi\libDialogsA.dll
+App\nsis\Plugins\x86-ansi\Math.dll
+App\nsis\Plugins\x86-ansi\MoreInfo.dll
+App\nsis\Plugins\x86-ansi\newadvsplash.dll
+App\nsis\Plugins\x86-ansi\NScurl.dll
+App\nsis\Plugins\x86-ansi\nsDialogs.dll
+App\nsis\Plugins\x86-ansi\nsExec.dll
+App\nsis\Plugins\x86-ansi\nsisdl.dll
+App\nsis\Plugins\x86-ansi\nsJSON.dll
+App\nsis\Plugins\x86-ansi\registry.dll
+App\nsis\Plugins\x86-ansi\splash.dll
+App\nsis\Plugins\x86-ansi\StartMenu.dll
+App\nsis\Plugins\x86-ansi\System.dll
+App\nsis\Plugins\x86-ansi\textreplace.dll
+App\nsis\Plugins\x86-ansi\TypeLib.dll
+App\nsis\Plugins\x86-ansi\UserInfo.dll
+App\nsis\Plugins\x86-ansi\VPatch.dll
+App\nsis\Plugins\x86-ansi\w7tbp.dll
+App\nsis\Plugins\x86-unicode\advsplash.dll
+App\nsis\Plugins\x86-unicode\Banner.dll
+App\nsis\Plugins\x86-unicode\BgImage.dll
+App\nsis\Plugins\x86-unicode\Dialer.dll
+App\nsis\Plugins\x86-unicode\dialogsEx.dll
+App\nsis\Plugins\x86-unicode\DialogsW.dll
+App\nsis\Plugins\x86-unicode\EmbeddedLists.dll
+App\nsis\Plugins\x86-unicode\EnumINI.dll
+App\nsis\Plugins\x86-unicode\execDos.dll
+App\nsis\Plugins\x86-unicode\filecheck.dll
+App\nsis\Plugins\x86-unicode\FindProcDLL.dll
+App\nsis\Plugins\x86-unicode\inetc.dll
+App\nsis\Plugins\x86-unicode\InstallOptions.dll
+App\nsis\Plugins\x86-unicode\KillProcDLL.dll
+App\nsis\Plugins\x86-unicode\LangDLL.dll
+App\nsis\Plugins\x86-unicode\libDialogsW.dll
+App\nsis\Plugins\x86-unicode\Math.dll
+App\nsis\Plugins\x86-unicode\md5dll.dll
+App\nsis\Plugins\x86-unicode\MoreInfo.dll
+App\nsis\Plugins\x86-unicode\newadvsplash.dll
+App\nsis\Plugins\x86-unicode\newtextreplace.dll
+App\nsis\Plugins\x86-unicode\NScurl.dll
+App\nsis\Plugins\x86-unicode\nsDialogs.dll
+App\nsis\Plugins\x86-unicode\nsExec.dll
+App\nsis\Plugins\x86-unicode\nsisdl.dll
+App\nsis\Plugins\x86-unicode\nsJSON.dll
+App\nsis\Plugins\x86-unicode\RealProgress.dll
+App\nsis\Plugins\x86-unicode\registry.dll
+App\nsis\Plugins\x86-unicode\SelfDel.dll
+App\nsis\Plugins\x86-unicode\splash.dll
+App\nsis\Plugins\x86-unicode\StartMenu.dll
+App\nsis\Plugins\x86-unicode\System.dll
+App\nsis\Plugins\x86-unicode\TypeLib.dll
+App\nsis\Plugins\x86-unicode\UserInfo.dll
+App\nsis\Plugins\x86-unicode\VPatch.dll
+App\nsis\Plugins\x86-unicode\w7tbp.dll
+App\nsis\Stubs\bzip2_solid-x86-ansi
+App\nsis\Stubs\bzip2_solid-x86-unicode
+App\nsis\Stubs\bzip2-x86-ansi
+App\nsis\Stubs\bzip2-x86-unicode
+App\nsis\Stubs\lzma_solid-x86-ansi
+App\nsis\Stubs\lzma_solid-x86-unicode
+App\nsis\Stubs\lzma-x86-ansi
+App\nsis\Stubs\lzma-x86-unicode
+App\nsis\Stubs\uninst
+App\nsis\Stubs\zlib_solid-x86-ansi
+App\nsis\Stubs\zlib_solid-x86-unicode
+App\nsis\Stubs\zlib-x86-ansi
+App\nsis\Stubs\zlib-x86-unicode
+Other\Help\images\donation_button.png
+Other\Help\images\favicon.ico
+Other\Help\images\help_background_footer.png
+Other\Help\images\help_background_header.png
+Other\Help\images\help_logo_top.png
+Other\Source\header_rtl.bmp
+Other\Source\header.bmp
+Other\Source\InstallerWizard.nsi
+Other\Source\License.txt
+Other\Source\MoveFiles.nsh
+Other\Source\ReadINIStrWithDefault.nsh
+Other\Source\Readme.txt
+Other\Source\TBProgress.nsh
+Other\Source\welcomefinish.bmp
