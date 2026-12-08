@@ -4,9 +4,11 @@ Last updated: 2026-12-07.
 
 ## Round 4 post-release hardening (unreleased)
 
-Implemented on `arena/325b62c6-appwrap` after the v1.3.1 audit. **Nothing on this
-list has been built, run, or packaged by the sandbox; all Rust changes are
-unverified until the Windows CI workflow completes.**
+Implemented on `arena/325b62c6-appwrap` after the v1.3.1 audit. **Status:
+verified by CI run 48180545394 (Linux and Windows jobs both green, including
+MSVC build, library tests with the DPAPI roundtrip, clippy, CLI/MCP smoke, and
+the portable-launcher lifecycle smoke test) plus local static checks. Unverified
+remains everything interactive or host-dependent; see “Still open” below.**
 
 - Centralized authorization policy (`crates/runtime/src/policy.rs`): one
   `load_validated_receipt`/`locate_installation`/`require_pinned_signer`
@@ -65,7 +67,7 @@ unverified until the Windows CI workflow completes.**
   are rejected instead of creating a literal `{...}` folder. This fixes a
   latent v1.3.1 defect where generated installers defaulted the directory
   field to an unexpanded token.
-- Windows CI status (run 48179003733, branch `arena/325b62c6-appwrap`): Linux
+- Windows CI status (run 48180545394, branch `arena/325b62c6-appwrap`): Linux
   core/compiler/launcher tests, UI contrast, a11y structure, and UI syntax
   pass; the Windows job passes formatting, portable-packaging inputs, Tauri
   custom-protocol/capability checks, all library tests, clippy, the MSVC
