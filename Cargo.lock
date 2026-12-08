@@ -65,6 +65,7 @@ dependencies = [
  "appwrap-compiler",
  "appwrap-core",
  "appwrap-runtime",
+ "appwrap-service",
  "base64 0.22.1",
  "hex",
  "serde",
@@ -86,18 +87,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "appwrap-service"
-version = "1.3.0"
-dependencies = [
- "appwrap-compiler",
- "appwrap-core",
- "appwrap-runtime",
- "hex",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -170,6 +159,18 @@ dependencies = [
  "windows-sys 0.59.0",
  "winreg 0.52.0",
  "zip",
+]
+
+[[package]]
+name = "appwrap-service"
+version = "1.3.0"
+dependencies = [
+ "appwrap-compiler",
+ "appwrap-core",
+ "appwrap-runtime",
+ "hex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3387,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "stable_deref_trait"
-version = "1.3.0"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
