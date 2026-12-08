@@ -107,7 +107,7 @@ fn run_inner() -> std::io::Result<i32> {
         ("APPDATA".to_string(), roaming.into_os_string()),
         ("LOCALAPPDATA".to_string(), local.into_os_string()),
         ("PROGRAMDATA".to_string(), program_data.into_os_string()),
-        ("TEMP".to_string(), temporary.into_os_string()),
+        ("TEMP".to_string(), temporary.clone().into_os_string()),
         ("TMP".to_string(), temporary.clone().into_os_string()),
         (
             "WEBVIEW2_USER_DATA_FOLDER".to_string(),

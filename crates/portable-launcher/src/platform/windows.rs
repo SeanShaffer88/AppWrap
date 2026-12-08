@@ -12,16 +12,17 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, SYNCHRONIZE};
+use windows_sys::Win32::System::Console::GetStdHandle;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, CreateProcessW, GetExitCodeProcess, GetProcessTimes, GetStdHandle, OpenProcess,
-    ReleaseMutex, ResumeThread, TerminateProcess, WaitForSingleObject, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, SYNCHRONIZE,
+    CreateMutexW, CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess, ReleaseMutex,
+    ResumeThread, TerminateProcess, WaitForSingleObject, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
@@ -296,7 +297,7 @@ fn environment_block(overrides: &BTreeMap<String, std::ffi::OsString>) -> io::Re
     let mut values = BTreeMap::<String, (std::ffi::OsString, std::ffi::OsString)>::new();
     for (name, value) in std::env::vars_os() {
         let name = name.to_string_lossy().to_uppercase();
-        values.insert(name, (name.into(), value));
+        values.insert(name.clone(), (name.into(), value));
     }
     for (name, value) in overrides {
         values.insert(name.to_uppercase(), (name.as_str().into(), value.clone()));
