@@ -30,6 +30,12 @@ class PortablePackagingTests(unittest.TestCase):
         self.assertEqual(appinfo["Details"]["AppID"], "AppWrapPortable-SeanShaffer88")
         self.assertEqual(appinfo["Details"]["Category"], "Development")
         self.assertEqual(appinfo["Control"]["Start"], "AppWrapPortable.exe")
+        self.assertEqual(appinfo["Control"]["BaseAppID"], "NOT-NEEDED")
+        self.assertNotIn("ExtractIcon", appinfo["Control"])
+        self.assertNotIn("ExtractName", appinfo["Control"])
+        self.assertNotIn("EULAVersion", appinfo["License"])
+        self.assertNotIn("UsesDotNetVersion", appinfo["Dependencies"])
+        self.assertNotIn("RequiresPortableApp", appinfo["Dependencies"])
         self.assertEqual(appinfo["Dependencies"]["Requires64bitOS"], "yes")
         self.assertEqual(appinfo["Dependencies"]["RequiresAdmin"], "no")
 
