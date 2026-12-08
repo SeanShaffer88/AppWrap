@@ -12,7 +12,7 @@ Rust/Tauri rewrite release.
 - Rust/Tauri rewrite with an offline manifest compiler and transactional generated-installer runtime.
 - Signed `AWRAPKG1` overlays binding the runtime, archive, and manifest hashes.
 - Windows integration, WebView2 preflight, plugin ABI, updates, delta, journaling, and rollback.
-- Framework-free compiler studio and generated-installer UI.
+- Framework-free compiler studio and generated-installer UI embedded in the executable; no development server is required.
 - PortableApps.com-format distribution with package-local preferences, telemetry, logs, temporary files, and WebView2 state.
 
 ## Verification

@@ -26,7 +26,7 @@ cargo test --workspace
 cargo build --release -p appwrap
 ```
 
-The desktop application is written to `target/release/appwrap.exe`. Use the same executable as the `--runtime` template when compiling a package. The compiler appends the signed archive to a copy of that runtime and refuses to overwrite an existing output unless `--overwrite` is explicit.
+The desktop application is written to `target/release/appwrap.exe`. Release builds embed the UI through Tauri's `custom-protocol` feature and do not need the development server. Use the same executable as the `--runtime` template when compiling a package. The compiler appends the signed archive to a copy of that runtime and refuses to overwrite an existing output unless `--overwrite` is explicit.
 
 For UI-only development:
 

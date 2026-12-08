@@ -47,7 +47,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_RestartManager",
 ] }
 libloading = "0.8"
-tauri = "2.5"
+tauri = { version = "2.5", features = ["custom-protocol"] }
 appwrap-core = { path = "crates/core" }
 appwrap-compiler = { path = "crates/compiler" }
 appwrap-runtime = { path = "crates/runtime" }

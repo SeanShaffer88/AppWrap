@@ -31,6 +31,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Verify embedded frontend feature
+        shell: pwsh
+        run: |
+          $features = cargo tree --locked -e features -i tauri | Out-String
+          if ($features -notmatch 'custom-protocol') {
+            throw "Tauri custom-protocol must be enabled so release builds embed the UI."
+          }
       - name: Library tests
         run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
       - name: Clippy
