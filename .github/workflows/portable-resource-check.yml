@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
       - name: Build portable launcher
         run: cargo build --locked --release -p appwrap-portable-launcher
       - name: Preserve launcher for resource inspection
@@ -32,23 +33,42 @@ jobs:
           git fetch origin $env:GITHUB_REF_NAME
           git rebase "origin/$env:GITHUB_REF_NAME"
           git push origin "HEAD:$env:GITHUB_REF_NAME"
+      - name: Compare native resource linking
+        shell: pwsh
+        run: |
+          $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
+          if (-not $generated) { throw 'Generated Windows resource was not found.' }
+          Copy-Item $generated.FullName 'reference.rc'
+          Set-Content 'reference.c' 'int main(void) { return 0; }'
+          rc.exe /nologo /fo reference.res reference.rc
+          if ($LASTEXITCODE -ne 0) { throw "Reference resource compilation failed: $LASTEXITCODE" }
+          cl.exe /nologo /Fe:reference.exe reference.c reference.res
+          if ($LASTEXITCODE -ne 0) { throw "Reference executable compilation failed: $LASTEXITCODE" }
       - name: Inspect embedded icon and version resource
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'target/release/AppWrapPortable.exe').Path
           $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($launcher)
+          $reference = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'reference.exe').Path)
           $resources = Get-ChildItem 'target/release/build/*portable*launcher*/out/*' -Recurse |
             Select-Object FullName, Length
+          $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
           $resources | Format-Table | Out-String | Write-Host
-          Write-Host "ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
+          Write-Host "Launcher ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
+          Write-Host "Reference ProductName=$($reference.ProductName) FileVersion=$($reference.FileVersion)"
           if ($version.ProductName -ne 'AppWrap Portable') {
-            $diagnostics = @("ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)")
+            $diagnostics = @(
+              "Launcher ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
+              "Reference ProductName=$($reference.ProductName) FileVersion=$($reference.FileVersion)"
+            )
             $diagnostics += $resources | ForEach-Object { "Resource: $($_.FullName) ($($_.Length) bytes)" }
-            $diagnostics += Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | ForEach-Object { Get-Content $_.FullName }
+            $diagnostics += Get-Content $generated.FullName
             $diagnostics | Set-Content 'portable-resource-output.txt'
+            Copy-Item 'reference.exe' 'portable-reference.exe'
+            Copy-Item 'reference.res' 'portable-reference.res'
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add -f portable-resource-output.txt
+            git add -f portable-resource-output.txt portable-reference.exe portable-reference.res
             git commit -m 'Record portable launcher resource diagnostics'
             git fetch origin $env:GITHUB_REF_NAME
             git rebase "origin/$env:GITHUB_REF_NAME"
