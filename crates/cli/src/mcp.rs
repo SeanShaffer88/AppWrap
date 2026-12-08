@@ -115,7 +115,7 @@ fn serve() -> Result<(), String> {
 }
 
 fn write_response(writer: &mut impl Write, response: &Value) -> Result<(), String> {
-    serde_json::to_writer(writer, response)
+    serde_json::to_writer(&mut *writer, response)
         .map_err(|error| format!("cannot write MCP output: {error}"))?;
     writer
         .write_all(b"\n")
@@ -686,7 +686,7 @@ fn redact_value(value: Value) -> Value {
             values
                 .into_iter()
                 .map(|(key, value)| (key, redact_value(value)))
-                .collect::<BTreeMap<_, _>>(),
+                .collect(),
         ),
         other => other,
     }
