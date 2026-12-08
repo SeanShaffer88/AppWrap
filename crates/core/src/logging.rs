@@ -1,4 +1,5 @@
 //! Local, secret-redacted diagnostics shared by the CLI, MCP server, and desktop.
+//! Writes are append-only per process and never open a viewer themselves.
 //!
 //! Logging is deliberately best-effort: a full disk or read-only profile must not
 //! turn a successful install into a failed transaction.
