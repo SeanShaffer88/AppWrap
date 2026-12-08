@@ -40,6 +40,26 @@ The archive reader bounds file reads, validates descriptor sizes and chunk order
 
 The front end is framework-free JavaScript. It never receives filesystem credentials or executes package-authored commands. Tauri commands validate manifests, return bounded branding/license assets, emit install events, and bind every install request to `std::env::current_exe()`. Finish-action roots are resolved from the install receipt, with an explicit non-empty caller root as fallback and the manifest default as final fallback.
 
+## Automation and diagnostics boundary
+
+`appwrap-service` contains the headless Studio operations: manifest analysis,
+source scanning, environment reporting, signing-key creation, template handling,
+and receipt save/verify. `src-tauri/src/studio.rs` is only the command/native
+dialog adapter over those services.
+
+`appwrap-cli` owns the manual command parser and the embedded MCP stdio server.
+The MCP adapter implements newline-delimited JSON-RPC directly to avoid an SDK
+or network dependency. Focused tools map to CLI invocations, while
+`appwrap_command` preserves access to the full public command surface. Each
+invocation runs in an isolated child of the same executable with `--cli`,
+`--json`, and `APPWRAP_HEADLESS=1`; no shell is involved and stdout remains
+protocol-only in the parent.
+
+`appwrap-core::logging` provides timestamped redacted JSONL and bounded tail
+reads. All writers use the same local app-data path, which the portable launcher
+redirects below `Data`. Logging is best-effort. Native desktop detection and
+path opening stay in the Windows platform adapter; MCP never invokes them.
+
 ## Platform boundary
 
 Core, compiler, delta, cryptography, and manifest tests run on Linux. Windows integration is isolated under `crates/runtime/src/platform/windows.rs`; non-Windows builds use a stub that returns explicit unsupported errors. Windows behavior must still be exercised on real Windows hosts.

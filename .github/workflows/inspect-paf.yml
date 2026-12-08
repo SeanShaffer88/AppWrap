@@ -1,0 +1,79 @@
+name: Inspect PortableApps installer tooling
+
+on:
+  push:
+    branches:
+      - arena/325b62c6-appwrap
+    paths:
+      - '.github/workflows/inspect-paf.yml'
+      - 'scripts/prepare_paf_installer.ps1'
+      - 'packaging/AppWrap-Portable-*.ini'
+      - 'packaging/AppWrap-Portable-Banner.bmp'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: inspect-paf
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download, verify, and inertly extract official installer
+        shell: pwsh
+        run: |
+          ./scripts/prepare_paf_installer.ps1 -Destination "$env:RUNNER_TEMP/paf-tool" -Force
+          $root = Join-Path $env:RUNNER_TEMP 'paf-tool'
+          $receipt = Get-Content -LiteralPath (Join-Path $root 'paf-tool-receipt.json') -Raw | ConvertFrom-Json
+          if ($receipt.version -ne '3.9.26' -or $receipt.packageSha256 -ne '819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa') {
+            throw 'Official installer receipt verification failed.'
+          }
+      - name: Record installer files, help, configuration, and banner
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'paf-tool'
+          New-Item -ItemType Directory -Path .paf-inspection -Force | Out-Null
+          Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) } | Out-File .paf-inspection/files.txt -Encoding utf8
+          & (Join-Path $root 'App/nsis/makensis.exe') /VERSION 2>&1 | Out-File .paf-inspection/makensis-version.txt -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw "makensis /VERSION failed: $LASTEXITCODE" }
+          $files = @(
+            'paf-tool-receipt.json',
+            'help.html',
+            'App/AppInfo/appinfo.ini',
+            'App/DefaultData/settings.ini',
+            'App/installer/PortableApps.comInstaller.nsi',
+            'App/installer/PortableApps.comInstallerConfig.nsh',
+            'Other/Source/InstallerWizard.nsi',
+            'Other/Source/Readme.txt'
+          )
+          foreach ($relative in $files) {
+            $source = Join-Path $root $relative
+            if (-not (Test-Path $source)) { throw "Inspection input is missing: $relative" }
+            $target = Join-Path '.paf-inspection/content' $relative
+            New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
+            Copy-Item -LiteralPath $source -Destination $target
+          }
+          Add-Type -AssemblyName System.Drawing
+          $banner = [System.Drawing.Image]::FromFile((Join-Path $root 'App/installer/PortableApps.comInstaller.bmp'))
+          try {
+            "Official left-pane banner: $($banner.Width)x$($banner.Height)" | Out-File .paf-inspection/banner.txt -Encoding utf8
+          } finally { $banner.Dispose() }
+          Get-FileHash -LiteralPath (Join-Path $root 'App/installer/PortableApps.comInstaller.bmp') -Algorithm SHA256 |
+            Select-Object Algorithm, Hash, Path | Format-List | Out-File .paf-inspection/banner.txt -Append -Encoding utf8
+      - name: Preserve inspection
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f .paf-inspection
+          if git diff --cached --quiet; then
+            echo "PortableApps installer inspection is unchanged."
+            exit 0
+          fi
+          git commit -m "Record official PortableApps installer inspection"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git rebase "origin/${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

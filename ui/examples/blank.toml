@@ -1,0 +1,18 @@
+schema_version = 1
+
+[package]
+id = "myapp"
+name = "MyApp"
+version = "1.0.0"
+publisher = "Acme Software"
+description = "A desktop application"
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}\\Programs\\{app.id}"
+architectures = ["x64"]
+launch_after_install = true
+
+[update]
+enabled = false
+automatic_check = false

@@ -1,16 +1,16 @@
-name: Publish v1.1.0 assets
+name: Publish v1.2.1 assets
 
 on:
   push:
     tags:
-      - v1.1.0
+      - v1.2.1
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-v1.1.0
+  group: release-v1.2.1
   cancel-in-progress: false
 
 jobs:
@@ -32,12 +32,12 @@ jobs:
       - name: Verify tagged source
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -ne "refs/tags/v1.1.0") {
-            throw "Release assets must be built from tag v1.1.0."
+          if ($env:GITHUB_REF -ne "refs/tags/v1.2.1") {
+            throw "Release assets must be built from tag v1.2.1."
           }
-          $tagCommit = git rev-list -n 1 v1.1.0
+          $tagCommit = git rev-list -n 1 v1.2.1
           if ($tagCommit -ne $env:GITHUB_SHA) {
-            throw "Tag v1.1.0 does not match the checked-out commit."
+            throw "Tag v1.2.1 does not match the checked-out commit."
           }
 
       - name: Verify embedded frontend feature
@@ -55,7 +55,11 @@ jobs:
           $required = @(
             "core:event:allow-listen",
             "core:event:allow-unlisten",
-            "core:window:allow-close"
+            "core:window:allow-close",
+            "core:window:allow-set-size",
+            "core:window:allow-set-min-size",
+            "core:window:allow-scale-factor",
+            "core:window:allow-inner-size"
           )
           foreach ($permission in $required) {
             if ($capability.permissions -notcontains $permission) {
@@ -64,7 +68,10 @@ jobs:
           }
 
       - name: Build Windows x64 release
-        run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p appwrap -p appwrap-portable-launcher 2>&1 | Tee-Object -FilePath release-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build release tools
         run: cargo build --locked -p appwrap-compiler --example build_release_installer --example verify_release_installer
@@ -95,14 +102,14 @@ jobs:
       - name: Package release
         shell: pwsh
         run: |
-          python scripts/package_release.py --version 1.1.0 `
+          python scripts/package_release.py --version 1.2.1 `
             --runtime target/release/appwrap.exe `
             --launcher target/release/AppWrapPortable.exe `
             --webview2-loader target/release/WebView2Loader.dll `
             --installer-compiler target/debug/examples/build_release_installer.exe `
             --installer-verifier target/debug/examples/verify_release_installer.exe `
             --overwrite
-          $inspection = Get-Content artifacts/release/v1.1.0/installer-inspection.json -Raw | ConvertFrom-Json
+          $inspection = Get-Content artifacts/release/v1.2.1/installer-inspection.json -Raw | ConvertFrom-Json
           if (-not $inspection.trusted) {
             throw "Installer overlay verification failed."
           }
@@ -112,20 +119,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $setup = "artifacts/release/v1.1.0/AppWrap-v1.1.0-x64-Setup.exe"
-          $portable = "artifacts/release/v1.1.0/AppWrap-v1.1.0-x64-Portable.zip"
+          $setup = "artifacts/release/v1.2.1/AppWrap-v1.2.1-x64-Setup.exe"
+          $portable = "artifacts/release/v1.2.1/AppWrap-v1.2.1-x64-Portable.zip"
           $allowed = @(
-            "AppWrap-v1.1.0-x64-Setup.exe",
-            "AppWrap-v1.1.0-x64-Portable.zip"
+            "AppWrap-v1.2.1-x64-Setup.exe",
+            "AppWrap-v1.2.1-x64-Portable.zip"
           )
-          $release = gh release view v1.1.0 --json assets | ConvertFrom-Json
+          $release = gh release view v1.2.1 --json assets | ConvertFrom-Json
           foreach ($asset in $release.assets) {
             if ($allowed -notcontains $asset.name) {
-              gh release delete-asset v1.1.0 $asset.name
+              gh release delete-asset v1.2.1 $asset.name
             }
           }
-          gh release upload v1.1.0 $setup $portable --clobber
-          $release = gh release view v1.1.0 --json assets | ConvertFrom-Json
+          gh release upload v1.2.1 $setup $portable --clobber
+          $release = gh release view v1.2.1 --json assets | ConvertFrom-Json
           $expected = @($allowed | Sort-Object)
           $actual = @($release.assets | ForEach-Object { $_.name } | Sort-Object)
           if (Compare-Object $expected $actual) {
@@ -135,10 +142,10 @@ jobs:
           $portableHash = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant()
           $notes = (Get-Content packaging/RELEASE-NOTES.md -Raw).TrimEnd()
           $notes += "`n`n## SHA-256`n`n"
-          $notes += "- ``AppWrap-v1.1.0-x64-Setup.exe``: ``$setupHash``" + [Environment]::NewLine
-          $notes += "- ``AppWrap-v1.1.0-x64-Portable.zip``: ``$portableHash``" + [Environment]::NewLine
+          $notes += "- ``AppWrap-v1.2.1-x64-Setup.exe``: ``$setupHash``" + [Environment]::NewLine
+          $notes += "- ``AppWrap-v1.2.1-x64-Portable.zip``: ``$portableHash``" + [Environment]::NewLine
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
           Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
-          gh release edit v1.1.0 --draft=false --latest --notes-file $notesPath
-          Write-Host "Published AppWrap-v1.1.0-x64-Setup.exe $setupHash"
-          Write-Host "Published AppWrap-v1.1.0-x64-Portable.zip $portableHash"
+          gh release edit v1.2.1 --draft=false --latest --notes-file $notesPath
+          Write-Host "Published AppWrap-v1.2.1-x64-Setup.exe $setupHash"
+          Write-Host "Published AppWrap-v1.2.1-x64-Portable.zip $portableHash"

@@ -10,6 +10,7 @@ description = "Command-line interface for AppWrap"
 appwrap-core.workspace = true
 appwrap-compiler.workspace = true
 appwrap-runtime.workspace = true
+appwrap-service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true

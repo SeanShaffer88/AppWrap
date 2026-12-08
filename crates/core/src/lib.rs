@@ -7,6 +7,7 @@ pub mod health;
 pub mod i18n;
 pub mod integrity;
 pub mod journal;
+pub mod logging;
 pub mod manifest;
 pub mod paths;
 pub mod planner;

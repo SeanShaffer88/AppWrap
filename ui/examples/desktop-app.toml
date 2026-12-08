@@ -1,0 +1,32 @@
+schema_version = 1
+
+[package]
+id = "myapp"
+name = "MyApp"
+version = "1.0.0"
+publisher = "Acme Software"
+description = "A modern desktop application"
+main_executable = "MyApp.exe"
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}\\Programs\\{app.id}"
+architectures = ["x64"]
+launch_after_install = true
+
+[[install.shortcuts]]
+name = "MyApp"
+target = "{app}\\MyApp.exe"
+location = "start_menu"
+
+[[components]]
+id = "core"
+name = "MyApp"
+description = "The application and its required resources"
+required = true
+default = true
+features = ["desktop"]
+
+[update]
+enabled = false
+automatic_check = false

@@ -55,6 +55,27 @@ impl Error {
     pub fn message(message: impl Into<String>) -> Self {
         Self::Message(message.into())
     }
+
+    /// Stable machine-readable category for CLI and MCP clients.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Message(_) => "message",
+            Self::Io { .. } => "io",
+            Self::Json(_) => "json",
+            Self::Toml(_) => "toml",
+            Self::TomlSerialize(_) => "toml_serialize",
+            Self::Validation(_) => "validation",
+            Self::Format(_) => "format",
+            Self::Integrity(_) => "integrity",
+            Self::Crypto(_) => "crypto",
+            Self::Cancelled => "cancelled",
+            Self::ElevationRequired => "elevation_required",
+        }
+    }
+
+    pub fn is_elevation_required(&self) -> bool {
+        matches!(self, Self::ElevationRequired)
+    }
 }
 
 pub trait IoContext<T> {

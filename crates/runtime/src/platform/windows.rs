@@ -97,6 +97,46 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Open a local path with the Windows shell. Kept behind the platform adapter
+/// so headless cores never depend on Explorer or native window APIs.
+/// True only when this process has access to the visible interactive input
+/// desktop. Used to keep crash dialogs and editors out of CI and headless jobs.
+pub fn is_interactive_desktop() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS,
+    };
+    unsafe {
+        let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if desktop.is_null() {
+            return false;
+        }
+        CloseDesktop(desktop);
+        true
+    }
+}
+
+pub fn open_path(path: impl AsRef<Path>) -> Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let path = wide_null(&path.as_ref().to_string_lossy());
+    let verb = wide_null("open");
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        Err(Error::message("Windows could not open the requested path"))
+    } else {
+        Ok(())
+    }
+}
+
 pub fn elevation_arguments() -> Result<Vec<String>> {
     Ok(std::env::args_os()
         .skip(1)

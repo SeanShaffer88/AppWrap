@@ -16,10 +16,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Core and compiler tests
-        run: cargo test --locked -p appwrap-core -p appwrap-compiler
+      - name: Core, compiler, and portable launcher tests
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher
+      - name: Portable packaging inputs
+        run: python3 scripts/test-portable-packaging.py
       - name: UI syntax
-        run: node --check ui/app.js
+        run: |
+          node --check ui/app.js
+          node --check ui/studio.js
+          node --check scripts/dev-server.mjs
 
   windows-workspace:
     runs-on: windows-latest
@@ -31,6 +36,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Portable packaging inputs
+        shell: pwsh
+        run: python scripts/test-portable-packaging.py
       - name: Verify embedded frontend feature
         shell: pwsh
         run: |
@@ -45,7 +53,11 @@ jobs:
           $required = @(
             "core:event:allow-listen",
             "core:event:allow-unlisten",
-            "core:window:allow-close"
+            "core:window:allow-close",
+            "core:window:allow-set-size",
+            "core:window:allow-set-min-size",
+            "core:window:allow-scale-factor",
+            "core:window:allow-inner-size"
           )
           foreach ($permission in $required) {
             if ($capability.permissions -notcontains $permission) {
@@ -53,9 +65,39 @@ jobs:
             }
           }
       - name: Library tests
-        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
+        shell: pwsh
+        run: |
+          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
+          $testExit = $LASTEXITCODE
+          Get-Content windows-test-output.txt | Write-Host
+          if ($testExit -ne 0) {
+            $diagnostics = Get-Content windows-test-output.txt |
+              Where-Object { $_ -match '(?i)error|failed|panicked|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+' } |
+              Select-Object -Unique
+            $selected = if ($diagnostics) { $diagnostics | Select-Object -First 8 } else { Get-Content windows-test-output.txt -Tail 8 }
+            $selected | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
+            exit $testExit
+          }
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets
+        shell: pwsh
+        run: |
+          cmd /d /c "cargo clippy --locked --workspace --all-targets > windows-clippy-output.txt 2>&1"
+          $clippyExit = $LASTEXITCODE
+          Get-Content windows-clippy-output.txt | Write-Host
+          if ($clippyExit -ne 0) {
+            $diagnostics = Get-Content windows-clippy-output.txt |
+              Where-Object { $_ -match '(?i)error(\[|:)|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+' } |
+              Select-Object -Unique
+            $selected = if ($diagnostics) { $diagnostics | Select-Object -First 8 } else { Get-Content windows-clippy-output.txt -Tail 8 }
+            $selected | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
+            exit $clippyExit
+          }
       - name: Build
         shell: pwsh
         run: |
@@ -73,6 +115,56 @@ jobs:
             }
             exit $buildExit
           }
+      - name: CLI and MCP stdio smoke test
+        shell: pwsh
+        run: |
+          $smokeExit = 0
+          try {
+            & ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe 2>&1 | Tee-Object -FilePath windows-smoke-output.txt
+            $smokeExit = $LASTEXITCODE
+          } catch {
+            $_ | Out-File -FilePath windows-smoke-output.txt -Append
+            $smokeExit = 1
+          }
+          if ($smokeExit -ne 0) {
+            exit $smokeExit
+          }
+      - name: Build portable job fixture
+        shell: pwsh
+        run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
+      - name: Portable launcher lifecycle smoke test
+        shell: pwsh
+        run: |
+          $lifecycleExit = 0
+          $lifecycleOutput = @()
+          try {
+            $lifecycleOutput = & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe -JobFixture "$env:RUNNER_TEMP/portable-job-fixture.exe" 2>&1
+            if (-not $?) { throw 'Portable launcher lifecycle script reported a failure.' }
+          } catch {
+            $lifecycleOutput += $_ | Out-String
+            $lifecycleExit = 1
+          }
+          $lifecycleOutput | Set-Content windows-lifecycle-output.txt
+          $lifecycleOutput | Write-Host
+          if ($lifecycleExit -ne 0) {
+            Get-Content windows-lifecycle-output.txt -Tail 30 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
+            exit $lifecycleExit
+          }
+      - name: Upload Windows diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostics
+          path: |
+            windows-test-output.txt
+            windows-clippy-output.txt
+            windows-build-output.txt
+            windows-smoke-output.txt
+            windows-lifecycle-output.txt
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: appwrap-windows-x64

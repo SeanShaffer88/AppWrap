@@ -5,10 +5,18 @@ id = "sample"
 name = "Sample App"
 version = "1.0.0"
 publisher = "AppWrap Tests"
+description = "A sample desktop application"
+main_executable = "App.exe"
 
 [package.license]
 name = "MIT"
 require_acceptance = false
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}\\Programs\\{app.id}"
+architectures = ["x64"]
+launch_after_install = true
 
 [[components]]
 id = "core"
@@ -20,17 +28,23 @@ features = ["desktop", "shortcuts"]
 [[components]]
 id = "extras"
 name = "Optional extras"
+required = false
 default = false
+depends_on = ["core"]
 features = ["samples", "optional"]
 
 [[files]]
 source = "App.exe"
-destination = "{app}/App.exe"
+destination = "{app}\\App.exe"
 component = "core"
 size = 12
 
 [[files]]
 source = "extras.txt"
-destination = "{app}/extras.txt"
+destination = "{app}\\extras.txt"
 component = "extras"
 size = 10
+
+[update]
+enabled = false
+automatic_check = false

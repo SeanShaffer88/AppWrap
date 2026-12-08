@@ -1,0 +1,65 @@
+name: Format workspace
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/325b62c6-appwrap
+
+permissions:
+  contents: write
+
+concurrency:
+  group: format-workspace
+  cancel-in-progress: false
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Format Rust sources
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo fmt --all 2>&1 | tee rustfmt-output.txt
+          formatExit=${PIPESTATUS[0]}
+          if [ "$formatExit" -ne 0 ]; then
+            grep -Ei 'error|failed|could not|not found' rustfmt-output.txt | head -12 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              line=${line//$'\n'/'%0A'}
+              echo "::error::$line"
+            done
+          fi
+          exit "$formatExit"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rustfmt-diagnostics
+          path: rustfmt-output.txt
+          if-no-files-found: ignore
+      - name: Preserve formatter diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          mkdir -p .format-diagnostics
+          cp rustfmt-output.txt .format-diagnostics/rustfmt-output.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f .format-diagnostics/rustfmt-output.txt
+          git commit -m "Preserve formatter diagnostics"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+      - name: Commit formatting
+        shell: bash
+        run: |
+          if git diff --quiet; then
+            echo "Rust sources are formatted."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- '*.rs'
+          git commit -m "Format Rust workspace"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

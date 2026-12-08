@@ -897,6 +897,22 @@ impl OverlayInfo {
     }
 }
 
+/// Checks only for the overlay trailer magic. This is an O(1) mode probe for
+/// startup paths; it deliberately does not hash or authenticate the payload.
+pub fn has_overlay(path: impl AsRef<Path>) -> Result<bool> {
+    let path = path.as_ref();
+    let mut file = File::open(path).context(path)?;
+    let length = file.metadata().context(path)?.len();
+    if length < OVERLAY_TRAILER_LEN {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(length - OVERLAY_TRAILER_LEN))
+        .context(path)?;
+    let mut magic = [0u8; OVERLAY_MAGIC.len()];
+    file.read_exact(&mut magic).context(path)?;
+    Ok(magic.as_slice() == OVERLAY_MAGIC.as_slice())
+}
+
 pub fn read_overlay(path: impl AsRef<Path>) -> Result<OverlayInfo> {
     let path = path.as_ref();
     let mut file = File::open(path).context(path)?;
@@ -1142,6 +1158,21 @@ mod tests {
                 std::fs::read(source).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn overlay_presence_probe_does_not_verify_payload() {
+        let temp = tempfile::tempdir().unwrap();
+        let plain = temp.path().join("plain.exe");
+        std::fs::write(&plain, vec![0u8; OVERLAY_TRAILER_LEN as usize]).unwrap();
+        assert!(!has_overlay(&plain).unwrap());
+
+        let marked = temp.path().join("marked.exe");
+        let mut bytes = vec![0u8; OVERLAY_TRAILER_LEN as usize];
+        bytes[..OVERLAY_MAGIC.len()].copy_from_slice(OVERLAY_MAGIC);
+        std::fs::write(&marked, bytes).unwrap();
+        assert!(has_overlay(&marked).unwrap());
+        assert!(read_overlay(&marked).is_err());
     }
 
     #[test]

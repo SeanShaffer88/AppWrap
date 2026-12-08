@@ -17,6 +17,31 @@ Last updated: 2026-12-07.
 
 The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler, linker, resource, and archive wrappers. They validate Rust type/config integration and PE production in this environment; they do **not** validate MSVC linking, GNU binutils behavior, or Windows runtime behavior.
 
+### v1.2.0 and v1.2.1 publication
+
+- Both versions completed the Windows MSVC release workflow and Rust checks successfully.
+- Both public releases contain exactly `AppWrap-v<version>-x64-Setup.exe` and `AppWrap-v<version>-x64-Portable.zip`; final SHA-256 values are recorded in the corresponding release bodies.
+- v1.2.0 release run: `47968957091`; Rust checks: `47968957057`.
+- v1.2.1 release run: `47971001719`; Rust checks: `47971001625` and `47970998527`.
+- After the v1.2.1 Studio IPC fixes, the browser suites passed Standard first-run build, Expert changes, actionable failure recovery, preview, quality, dry-run sandbox, receipts, compact layout, and generated-installer controls.
+- These results qualify build/package/UI orchestration only, not the real Windows installer lifecycle.
+
+### v1.3.0 automation checks
+
+- New headless services, CLI command parity, redacted run.log, structured errors, and embedded MCP stdio transport are implemented in commit `4df0cde`.
+- The Windows Rust-checks workflow now tests `appwrap-service` and `appwrap-cli` and runs `scripts/test-cli-mcp.ps1` against the release binary. The smoke test covers initialization, tool discovery, source scan, structured failure, key generation, MCP compilation, embedded-signer verification, receipt verification, and EOF shutdown.
+- MCP is implemented directly as a small JSON-RPC stdio adapter with no SDK or network dependency. It reuses the public CLI for every command rather than duplicating compiler/runtime behavior.
+- The UI suites were rerun after adding **Open local run.log…** and passed. Native Windows execution of MCP and the desktop crash hook remains a CI/release-qualification item.
+
+### v1.3.0 portable packaging checks
+
+- The portable release asset is `AppWrap-v<version>-x64-Portable.paf.exe`; the ZIP is retained only as local inspection evidence.
+- `scripts/prepare_paf_installer.ps1` verifies official PortableApps.com Installer 3.9.26 against SHA-256 `819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa` and extracts it inertly with 7-Zip.
+- `scripts/package_release.py` builds the PAF with the official installer, then verifies its PE/product identity, required PortableApps.com layout, unique AppID, 16/32/75/128/256 icons, launcher/runtime/loader hashes, source/license files, and embedded custom banner.
+- The custom welcome/finish left-pane image is 328×628 and must match `$PLUGINSDIR/modern-wizard.bmp` in the generated PAF byte-for-byte.
+- `scripts/test-portable-launcher.ps1` is configured to execute the Windows launcher and verify package-local logging, stale-session recovery, temporary cleanup, descendant termination after parent exit, and MCP stdio forwarding.
+- These checks are implemented but the tagged v1.3.0 Windows CI/release run must be observed before claiming they passed. The generated PAF wizard itself is not executed by the packaging script.
+
 ### Pre-release v1.1.0 Windows-GNU candidate artifacts
 
 The following hashes record the earlier Linux cross-build candidate. The published v1.1.0 assets are rebuilt by the Windows release workflow; their final SHA-256 values are recorded in the GitHub release body.
@@ -85,11 +110,13 @@ Run on clean Windows 10 and Windows 11 x64 hosts with MSVC:
 10. Plugin approval, ABI mismatch, hash mismatch, and panic isolation.
 11. Long paths, Unicode paths, locked files, antivirus interference, and low-disk conditions.
 12. Accessibility, localization, themes, and browser/Tauri UI smoke tests.
+13. Install the generated `.paf.exe` through its wizard, confirm the custom left-pane banner, launch/exit the portable app, upgrade over an existing package with `Data` preserved, relocate the folder, and uninstall it.
+14. Run two portable launchers concurrently and interrupt one; confirm the surviving session is not cleaned up and the interrupted session is recovered on the next launch.
 
 ## Known limitations
 
 - No Windows execution, elevation, WebView2, service, firewall, plugin-loading, hardware-binding, rollback, update, or installer-lifecycle behavior has been qualified on real Windows.
-- No MSVC build or link has been performed.
+- MSVC release builds and packaging passed for v1.2.0/v1.2.1; v1.3.0 native automation results must be confirmed from its tagged CI run before publication.
 - No Authenticode signing or verification has been performed.
 - Native Linux Tauri checking remains blocked by missing `pkg-config` and GLib/GTK/WebKit development packages.
 - Linux/macOS runtime stubs intentionally return unsupported errors.

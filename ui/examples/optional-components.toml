@@ -1,0 +1,35 @@
+schema_version = 1
+
+[package]
+id = "sample-suite"
+name = "Sample Suite"
+version = "1.0.0"
+publisher = "AppWrap Tests"
+description = "A required application with optional sample projects"
+main_executable = "SampleApp.exe"
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}\\Programs\\{app.id}"
+architectures = ["x64"]
+launch_after_install = true
+
+[[components]]
+id = "core"
+name = "Sample Suite"
+required = true
+default = true
+features = ["desktop"]
+
+[[components]]
+id = "samples"
+name = "Sample projects"
+description = "Optional examples; requires the core application"
+required = false
+default = false
+depends_on = ["core"]
+features = ["samples", "optional"]
+
+[update]
+enabled = false
+automatic_check = false

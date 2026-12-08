@@ -1,0 +1,6 @@
+Official left-pane banner: 328x628
+
+Algorithm : SHA256
+Hash      : EE13539F3D66CC0592942EA1A4C35D8FD9AF67B1A7F272D0D791931E6E9CE4EB
+Path      : D:\a\_temp\paf-tool\App\installer\PortableApps.comInstaller.bmp
+

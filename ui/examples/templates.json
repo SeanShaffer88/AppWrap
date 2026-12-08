@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "templates": [
+    {
+      "id": "desktop-app",
+      "version": "1.0.0",
+      "name": "Desktop app",
+      "description": "A per-user Windows desktop app with a Start menu shortcut.",
+      "file": "desktop-app.toml",
+      "requiredFields": ["package.id", "package.name", "package.version", "package.publisher", "install.default_dir"],
+      "defaults": { "installScope": "per_user", "architecture": "x64", "signing": "required" },
+      "validationRules": ["At least one payload file before building", "Main executable must be included in the payload"]
+    },
+    {
+      "id": "portable-utility",
+      "version": "1.0.0",
+      "name": "Portable utility",
+      "description": "A small per-user utility without automatic launch.",
+      "file": "portable-utility.toml",
+      "requiredFields": ["package.id", "package.name", "package.version", "package.publisher"],
+      "defaults": { "installScope": "per_user", "architecture": "any", "launchAfterInstall": false },
+      "validationRules": ["Use a stable package ID", "Payload sources must stay beneath the selected folder"]
+    },
+    {
+      "id": "optional-components",
+      "version": "1.0.0",
+      "name": "Optional components",
+      "description": "A required core with optional samples, demonstrating conditional installer steps.",
+      "file": "optional-components.toml",
+      "requiredFields": ["package.id", "package.name", "package.version", "package.publisher", "components"],
+      "defaults": { "installScope": "per_user", "architecture": "x64" },
+      "validationRules": ["Optional components must declare their dependencies", "Required components cannot be deselected"]
+    },
+    {
+      "id": "blank",
+      "version": "1.0.0",
+      "name": "Blank package",
+      "description": "A minimal valid package for experienced authors.",
+      "file": "blank.toml",
+      "requiredFields": ["package.id", "package.name", "package.version", "package.publisher"],
+      "defaults": { "installScope": "per_user", "architecture": "x64" },
+      "validationRules": ["Schema version must remain 1", "Unknown fields are rejected"]
+    }
+  ]
+}

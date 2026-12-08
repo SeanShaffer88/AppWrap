@@ -1,0 +1,26 @@
+schema_version = 1
+
+[package]
+id = "my-utility"
+name = "My Utility"
+version = "1.0.0"
+publisher = "Acme Software"
+description = "A small local Windows utility"
+main_executable = "Utility.exe"
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}\\Programs\\{app.id}"
+architectures = []
+launch_after_install = false
+
+[[components]]
+id = "core"
+name = "Utility"
+required = true
+default = true
+features = ["utility"]
+
+[update]
+enabled = false
+automatic_check = false

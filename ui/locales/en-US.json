@@ -4,5 +4,14 @@
   "next": "Next",
   "install": "Install",
   "finish": "Finish",
-  "style": "Style"
+  "style": "Style",
+  "studio": "Installer Studio",
+  "createInstaller": "Create an installer",
+  "package": "Package",
+  "configure": "Configure",
+  "review": "Review",
+  "build": "Build",
+  "startDescription": "Start with a description",
+  "packageDefinition": "Package definition",
+  "filesOutputSigning": "Files, output & signing"
 }

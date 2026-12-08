@@ -1,0 +1,102 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$Executable,
+    [string]$RuntimeTemplate
+)
+
+$ErrorActionPreference = 'Stop'
+$resolved = (Resolve-Path $Executable).Path
+if ([string]::IsNullOrWhiteSpace($RuntimeTemplate)) { $RuntimeTemplate = $resolved }
+$runtimeTemplatePath = (Resolve-Path $RuntimeTemplate).Path
+$temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("appwrap-mcp-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temporary | Out-Null
+$source = Join-Path $temporary 'source'
+New-Item -ItemType Directory -Path $source | Out-Null
+Set-Content -LiteralPath (Join-Path $source 'App.exe') -Value 'hello world!' -NoNewline
+Set-Content -LiteralPath (Join-Path $source 'extras.txt') -Value '1234567890' -NoNewline
+$repository = Split-Path $PSScriptRoot -Parent
+$manifest = (Resolve-Path (Join-Path $repository 'ui/examples/minimal.toml')).Path
+$signingKey = Join-Path $temporary 'release.key'
+$installer = Join-Path $temporary 'Sample-Setup.exe'
+
+function Start-AppWrapMcp {
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $resolved
+    $info.Arguments = '--mcp'
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    $info.Environment['APPWRAP_HEADLESS'] = '1'
+    return [System.Diagnostics.Process]::Start($info)
+}
+
+function Read-Response($process, $id) {
+    while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $response = $line | ConvertFrom-Json
+        if ($null -ne $response.id -and "$($response.id)" -eq "$id") { return $response }
+    }
+    throw "MCP exited before responding to request $id. $($process.StandardError.ReadToEnd())"
+}
+
+try {
+    $process = Start-AppWrapMcp
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 1; method = 'initialize'; params = @{ protocolVersion = '2025-11-25'; capabilities = @{}; clientInfo = @{ name = 'appwrap-ci'; version = '1' } } } | ConvertTo-Json -Depth 8 -Compress))
+    $initialize = Read-Response $process 1
+    if ($initialize.result.serverInfo.name -ne 'appwrap') { throw 'MCP initialization did not identify AppWrap.' }
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; method = 'notifications/initialized' } | ConvertTo-Json -Compress))
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 2; method = 'tools/list' } | ConvertTo-Json -Compress))
+    $tools = Read-Response $process 2
+    $names = @($tools.result.tools | ForEach-Object { $_.name })
+    foreach ($required in @('appwrap_command', 'analyze_package', 'compile_package', 'preview_install', 'verify_receipt', 'read_run_log')) {
+        if ($names -notcontains $required) { throw "MCP tool list is missing $required." }
+    }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 3; method = 'tools/call'; params = @{ name = 'appwrap_command'; arguments = @{ command = 'scan'; arguments = @($source); timeout_seconds = 60 } } } | ConvertTo-Json -Depth 8 -Compress))
+    $scan = Read-Response $process 3
+    if ($scan.result.isError) { throw "MCP scan failed: $($scan.result.content[0].text)" }
+    $scanData = $scan.result.structuredContent
+    $scanSources = @($scanData.files | ForEach-Object { $_.source } | Sort-Object)
+    if ($scanSources.Count -ne 2 -or $scanSources[0] -ne 'App.exe' -or $scanSources[1] -ne 'extras.txt') {
+        throw "MCP scan returned the wrong local payload: $($scanData | ConvertTo-Json -Depth 8 -Compress)"
+    }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 4; method = 'tools/call'; params = @{ name = 'appwrap_command'; arguments = @{ command = 'validate'; arguments = @((Join-Path $temporary 'missing.toml')) } } } | ConvertTo-Json -Depth 8 -Compress))
+    $failure = Read-Response $process 4
+    if (-not $failure.result.isError -or $failure.result.structuredContent.error.code -ne 'io') { throw 'MCP did not return a structured local failure.' }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 5; method = 'tools/call'; params = @{ name = 'appwrap_command'; arguments = @{ command = 'keygen'; arguments = @($signingKey) } } } | ConvertTo-Json -Depth 8 -Compress))
+    $keygen = Read-Response $process 5
+    if ($keygen.result.isError) { throw "MCP keygen failed: $($keygen.result.content[0].text)" }
+    $trustedKey = $keygen.result.structuredContent.public_key
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 6; method = 'tools/call'; params = @{ name = 'compile_package'; arguments = @{ manifest = $manifest; source_root = $source; output = $installer; runtime_template = $runtimeTemplatePath; signing_key = $signingKey; key_id = 'release' } } } | ConvertTo-Json -Depth 8 -Compress))
+    $build = Read-Response $process 6
+    if ($build.result.isError) { throw "MCP compile failed: $($build.result.content[0].text)" }
+    if (-not (Test-Path $installer)) { throw 'MCP compile did not produce an installer.' }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 7; method = 'tools/call'; params = @{ name = 'verify_installer'; arguments = @{ installer = $installer; trusted_key = $trustedKey } } } | ConvertTo-Json -Depth 8 -Compress))
+    $verify = Read-Response $process 7
+    if ($verify.result.isError -or -not $verify.result.structuredContent.trusted) { throw 'MCP could not verify the compiled installer signer.' }
+
+    $receipt = [System.IO.Path]::ChangeExtension($installer, 'build.json')
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 8; method = 'tools/call'; params = @{ name = 'verify_receipt'; arguments = @{ receipt = $receipt } } } | ConvertTo-Json -Depth 8 -Compress))
+    $receiptCheck = Read-Response $process 8
+    if ($receiptCheck.result.isError -or -not $receiptCheck.result.structuredContent.valid) { throw 'MCP could not verify the build receipt output hash.' }
+
+    $process.StandardInput.Close()
+    if (-not $process.WaitForExit(15000)) { throw 'MCP server did not stop on EOF.' }
+    if ($process.ExitCode -ne 0) { throw "MCP exited with $($process.ExitCode)." }
+    Write-Host 'MCP initialize, discovery, scan, structured error, key generation, compile, signer/receipt verification, and EOF shutdown passed.'
+}
+finally {
+    if ($null -ne $process -and -not $process.HasExited) {
+        $process.Kill($true)
+        $process.WaitForExit()
+    }
+    if (Test-Path $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }
+}
