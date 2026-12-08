@@ -80,12 +80,10 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path release-build.log) {
-            $notes = gh release view v1.2.0 --json body --jq .body
-            $details = Get-Content release-build.log -Raw
-            if ($details.Length -gt 50000) { $details = $details.Substring($details.Length - 50000) }
-            $notes += "`n`n## Compiler diagnostic`n```text`n$details`n```"
-            Set-Content -LiteralPath diagnostic-notes.md -Value $notes -Encoding utf8
-            gh release edit v1.2.0 --notes-file diagnostic-notes.md
+            $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path release-build.log)))
+            @{ message = "Temporary v1.2.0 compiler diagnostics"; content = $content; branch = "arena/325b62c6-appwrap" } |
+              ConvertTo-Json -Compress |
+              gh api --method PUT "repos/$env:GITHUB_REPOSITORY/contents/release-diagnostic.log" --input -
           }
 
       - name: Build release tools
