@@ -60,7 +60,10 @@ try {
     $scan = Read-Response $process 3
     if ($scan.result.isError) { throw "MCP scan failed: $($scan.result.content[0].text)" }
     $scanData = $scan.result.structuredContent
-    if (@($scanData.files).Count -ne 1 -or $scanData.files[0].source -ne 'App.exe') { throw 'MCP scan returned the wrong local payload.' }
+    $scanSources = @($scanData.files | ForEach-Object { $_.source } | Sort-Object)
+    if ($scanSources.Count -ne 2 -or $scanSources[0] -ne 'App.exe' -or $scanSources[1] -ne 'extras.txt') {
+        throw "MCP scan returned the wrong local payload: $($scanData | ConvertTo-Json -Depth 8 -Compress)"
+    }
 
     $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 4; method = 'tools/call'; params = @{ name = 'appwrap_command'; arguments = @{ command = 'validate'; arguments = @((Join-Path $temporary 'missing.toml')) } } } | ConvertTo-Json -Depth 8 -Compress))
     $failure = Read-Response $process 4
