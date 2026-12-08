@@ -82,11 +82,54 @@ jobs:
           $resources | Format-Table | Out-String | Write-Host
           Write-Host "Launcher ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
           Write-Host "Reference ProductName=$($reference.ProductName) FileVersion=$($reference.FileVersion)"
+          Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class NativeVersionInfo {
+    [DllImport("version.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetFileVersionInfoSize(string fileName, out uint handle);
+    [DllImport("version.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetFileVersionInfo(string fileName, uint handle, uint size, byte[] data);
+    [DllImport("version.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool VerQueryValue(byte[] block, string subBlock, out IntPtr buffer, out uint length);
+}
+'@
+          $nativeHandle = [uint32]0
+          $nativeSize = [NativeVersionInfo]::GetFileVersionInfoSize($launcher, [ref]$nativeHandle)
+          $nativeError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+          $nativeData = New-Object byte[] $nativeSize
+          $nativeRead = $false
+          if ($nativeSize -gt 0) {
+            $nativeRead = [NativeVersionInfo]::GetFileVersionInfo($launcher, $nativeHandle, $nativeSize, $nativeData)
+          }
+          $nativeReadError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+          function Get-NativeVersionValue([string]$Path) {
+            if (-not $nativeRead) { return 'not read' }
+            $buffer = [IntPtr]::Zero
+            $length = [uint32]0
+            $found = [NativeVersionInfo]::VerQueryValue($nativeData, $Path, [ref]$buffer, [ref]$length)
+            $error = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            if (-not $found) { return "not found (error $error)" }
+            if ($Path -eq '\\') { return "root length=$length" }
+            if ($Path -eq '\\VarFileInfo\\Translation') {
+              return [BitConverter]::ToString([byte[]]$nativeData[$buffer.ToInt32()..($buffer.ToInt32() + $length - 1)])
+            }
+            return [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer)
+          }
+          $nativeValues = @(
+            "Native size=$nativeSize error=$nativeError read=$nativeRead readError=$nativeReadError"
+            "Native root=$(Get-NativeVersionValue '\\')"
+            "Native translation=$(Get-NativeVersionValue '\\VarFileInfo\\Translation')"
+            "Native product=$(Get-NativeVersionValue '\\StringFileInfo\040904b0\ProductName')"
+          )
+          $nativeValues | Write-Host
           if ($version.ProductName -ne 'AppWrap Portable') {
             $diagnostics = @(
               "Launcher ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
               "Reference ProductName=$($reference.ProductName) FileVersion=$($reference.FileVersion)"
-            )
+            ) + $nativeValues
             $diagnostics += $resources | ForEach-Object { "Resource: $($_.FullName) ($($_.Length) bytes)" }
             $diagnostics += Get-Content $generated.FullName
             $diagnostics | Set-Content 'portable-resource-output.txt'
