@@ -89,9 +89,9 @@ class PortablePackagingTests(unittest.TestCase):
         self.assertIn("Version 2", license_text)
 
     def test_release_workflow_publishes_paf_instead_of_zip(self) -> None:
-        workflow = (ROOT / ".github/workflows/release-v1.3.1.yml").read_text()
-        self.assertIn("AppWrap-v1.3.1-x64-Portable.paf.exe", workflow)
-        self.assertNotIn("AppWrap-v1.3.1-x64-Portable.zip", workflow)
+        workflow = (ROOT / ".github/workflows/release-v1.4.0.yml").read_text()
+        self.assertIn("AppWrap-v1.4.0-x64-Portable.paf.exe", workflow)
+        self.assertNotIn("AppWrap-v1.4.0-x64-Portable.zip", workflow)
         self.assertIn("--paf-tool", workflow)
         self.assertIn("test-portable-launcher.ps1", workflow)
 

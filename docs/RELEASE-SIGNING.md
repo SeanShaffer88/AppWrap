@@ -2,7 +2,7 @@
 
 This document describes how AppWrap release artifacts are signed and how anyone
 can verify a published release. v1.3.1 was published **without** Authenticode
-signatures; see "v1.3.1 status" below. Do not add `.pfx`/`.p12` files, signing
+signatures; v1.4.0 is likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
 keys, hardware secrets, or passwords to this repository.
 
 ## Artifacts
@@ -64,7 +64,18 @@ jobs:
 - The timestamp countersignature keeps signatures valid after the certificate
   expires; always use `/tr ... /td SHA256`.
 
-## v1.3.1 status
+## Release status
+
+### v1.4.0
+
+- v1.4.0 assets are published unsigned for the same reason as v1.3.1: no
+  Authenticode certificate is available. This document does not claim one.
+- Their SHA-256 hashes are recorded in the v1.4.0 release notes and in
+  docs/VERIFICATION.md once the release workflow publishes them.
+- The Setup payload additionally verifies itself through the embedded Ed25519
+  signature before any staging or host mutation occurs.
+
+### v1.3.1
 
 - v1.3.1 assets are immutable. They remain unsigned because no Authenticode
   certificate was available at release time; this document does not claim one.

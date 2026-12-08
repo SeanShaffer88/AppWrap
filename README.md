@@ -2,7 +2,7 @@
 
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
-> **Status:** v1.3.1 packages the Rust/Tauri compiler/runtime—including embedded MCP automation and complete CLI support—as a per-user installer and a real PortableApps.com `.paf.exe` portable installer. This patch release reduces GUI startup blocking with an O(1) overlay-mode probe, background environment/asset work, and single-pass installer branding loads. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results must be confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
+> **Status:** v1.4.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation and complete CLI support—as a per-user installer and a real PortableApps.com `.paf.exe` portable installer. This release adds a centralized install-policy layer (validated receipts, scope resolution, signer pinning), end-to-end license enforcement, finish-action validation, release-signing and verification workflows, DPAPI-protected signing keys, CI accessibility/contrast gates, and LED dot-matrix progress bars. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results must be confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
 
 ## Workspace
 
@@ -114,10 +114,10 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The v1.3.1 release contains exactly two assets:
+The v1.4.0 release contains exactly two assets:
 
-- `AppWrap-v1.3.1-x64-Setup.exe`
-- `AppWrap-v1.3.1-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
+- `AppWrap-v1.4.0-x64-Setup.exe`
+- `AppWrap-v1.4.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
 
 The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
 and `Data` directories and includes a custom AppWrap left-pane banner. Its
