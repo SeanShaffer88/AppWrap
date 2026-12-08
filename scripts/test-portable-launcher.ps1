@@ -16,7 +16,12 @@ Copy-Item $applicationPath (Join-Path $app 'AppWrap.exe')
 $portable = Join-Path $root 'AppWrapPortable.exe'
 Add-Type -AssemblyName System.Drawing
 $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($portable)
-if ($version.ProductName -ne 'AppWrap Portable') { throw "Portable launcher icon/version resource is missing: $($version.ProductName)" }
+if ($version.ProductName -ne 'AppWrap Portable') {
+    $resources = Get-ChildItem 'target/release/build/appwrap-portable-launcher-*/out/*' -Recurse -ErrorAction SilentlyContinue |
+        Select-Object FullName, Length
+    $resourceText = $resources | Out-String
+    throw "Portable launcher icon/version resource is missing: $($version.ProductName). Resources: $resourceText"
+}
 $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($portable)
 if ($null -eq $icon) { throw 'Portable launcher has no embedded icon.' }
 $icon.Dispose()
