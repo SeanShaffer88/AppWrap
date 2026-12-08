@@ -83,19 +83,19 @@ jobs:
           Write-Host "Launcher ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
           Write-Host "Reference ProductName=$($reference.ProductName) FileVersion=$($reference.FileVersion)"
           Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class NativeVersionInfo {
-    [DllImport("version.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern uint GetFileVersionInfoSize(string fileName, out uint handle);
-    [DllImport("version.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool GetFileVersionInfo(string fileName, uint handle, uint size, byte[] data);
-    [DllImport("version.dll", CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool VerQueryValue(byte[] block, string subBlock, out IntPtr buffer, out uint length);
-}
-'@
+          using System;
+          using System.Runtime.InteropServices;
+          public static class NativeVersionInfo {
+              [DllImport("version.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+              public static extern uint GetFileVersionInfoSize(string fileName, out uint handle);
+              [DllImport("version.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              public static extern bool GetFileVersionInfo(string fileName, uint handle, uint size, byte[] data);
+              [DllImport("version.dll", CharSet = CharSet.Unicode)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              public static extern bool VerQueryValue(byte[] block, string subBlock, out IntPtr buffer, out uint length);
+          }
+          '@
           $nativeHandle = [uint32]0
           $nativeSize = [NativeVersionInfo]::GetFileVersionInfoSize($launcher, [ref]$nativeHandle)
           $nativeError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
