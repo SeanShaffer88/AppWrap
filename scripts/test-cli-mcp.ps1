@@ -59,7 +59,7 @@ try {
     $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 3; method = 'tools/call'; params = @{ name = 'appwrap_command'; arguments = @{ command = 'scan'; arguments = @($source); timeout_seconds = 60 } } } | ConvertTo-Json -Depth 8 -Compress))
     $scan = Read-Response $process 3
     if ($scan.result.isError) { throw "MCP scan failed: $($scan.result.content[0].text)" }
-    $scanData = $scan.result.structuredContent | ConvertFrom-Json
+    $scanData = $scan.result.structuredContent
     if (@($scanData.files).Count -ne 1 -or $scanData.files[0].source -ne 'App.exe') { throw 'MCP scan returned the wrong local payload.' }
 
     $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 4; method = 'tools/call'; params = @{ name = 'appwrap_command'; arguments = @{ command = 'validate'; arguments = @((Join-Path $temporary 'missing.toml')) } } } | ConvertTo-Json -Depth 8 -Compress))
