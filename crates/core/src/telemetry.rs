@@ -81,7 +81,7 @@ impl TelemetryStore {
             .append(true)
             .open(&self.path)
             .context(&self.path)?;
-        serde_json::to_writer(&mut file, &event).map_err(Error::from)?;
+        serde_json::to_writer(&mut file, &event)?;
         file.write_all(b"\n").context(&self.path)?;
         self.prune()?;
         Ok(())
@@ -110,7 +110,7 @@ impl TelemetryStore {
             .append(true)
             .open(&self.path)
             .context(&self.path)?;
-        serde_json::to_writer(&mut file, &event).map_err(Error::from)?;
+        serde_json::to_writer(&mut file, &event)?;
         file.write_all(b"\n").context(&self.path)?;
         let _ = digest;
         Ok(())
@@ -133,7 +133,7 @@ impl TelemetryStore {
         }
         let mut output = String::new();
         for event in retained {
-            output.push_str(&serde_json::to_string(&event).map_err(Error::from)?);
+            output.push_str(&serde_json::to_string(&event)?);
             output.push('\n');
         }
         fs::write(&self.path, output).context(&self.path)

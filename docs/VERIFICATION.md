@@ -16,9 +16,12 @@ unverified until the Windows CI workflow completes.**
   missing, foreign, version-mismatched, ambiguous, and corrupt receipts.
 - License acceptance is enforced in the runtime (`require_acceptance` gate with
   `--accept-license` / UI confirmation), persisted in receipts as
-  `license_accepted`, and surfaced across CLI, UI, and GUI paths. Updates carry
-  the installed receipt's license acceptance forward; finish actions require
-  the pinned-signer check or explicit `--allow-untrusted`.
+  `license_accepted`, and surfaced across CLI, UI, GUI, and MCP paths. The UI
+  carries a single canonical field (`licenseAccepted`); short licenses that fit
+  on screen enable the acceptance button without requiring a scroll, but the
+  explicit “Accept & continue” click is still required. Updates carry the
+  installed receipt's license acceptance forward; finish actions require the
+  pinned-signer check or explicit `--allow-untrusted`.
 - Finish actions are validated at manifest-compile time: token-rooted paths
   (`{app}`, `{localappdata}`, `{programdata}`, `{programfiles}`), relative
   paths only, no absolute/UNC/traversal/drive-letter targets; URLs restricted

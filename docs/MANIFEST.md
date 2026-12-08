@@ -21,7 +21,7 @@ require_acceptance = false
 file = "LICENSE.txt"   # optional; relative to the source root
 ```
 
-When `require_acceptance = true` (the default), the runtime refuses to install unless the user accepted the license in the UI or the caller passed `--accept-license`. Acceptance is recorded in the install receipt as `license_accepted`, and updates carry the recorded acceptance forward. `require_acceptance = false` renders the license screen informational only.
+When `require_acceptance = true` (the default), the runtime refuses to install unless the user accepted the license in the UI or the caller passed `--accept-license`. Acceptance is recorded in the install receipt as `license_accepted`, and updates carry the recorded acceptance forward. `require_acceptance = false` renders the license screen informational only. In the GUI, the acceptance button is enabled once the license has been read to the end (or when the license fits on screen without scrolling) and still requires the explicit “Accept & continue” click; simulation runs (`preview_install`, `--simulate`) never touch the host, so they do not demand acceptance but also never record one. The CLI exposes a single canonical flag (`--accept-license`), and the GUI request carries a single canonical field (`licenseAccepted`, mapped to `license_accepted`); headless MCP clients reach the same flag through `appwrap_command`.
 
 `id` must be a stable identifier. Versions use semantic-version comparison. Set `install.architectures` to constrain the whole package, or use an `arch == x64` condition for architecture-specific files/components.
 

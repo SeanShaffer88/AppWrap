@@ -278,26 +278,16 @@ pub fn shortcut_path(
     // and immediately removing a shortcut would mutate the host, so resolve the
     // same well-known directories here for snapshotting.
     let directory = match definition.location {
-        appwrap_core::manifest::ShortcutLocation::Desktop => match scope {
-            InstallScope::PerUser => {
-                std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Desktop"))
-            }
-            InstallScope::PerMachine => {
-                std::env::var_os("PUBLIC").map(|public| PathBuf::from(public).join("Desktop"))
-            }
-        },
-        appwrap_core::manifest::ShortcutLocation::StartMenu => match scope {
-            InstallScope::PerUser => std::env::var_os("APPDATA"),
-            InstallScope::PerMachine => std::env::var_os("ProgramData"),
+        appwrap_core::manifest::ShortcutLocation::Desktop => {
+            platform::desktop_directory(scope)
         }
-        .map(|base| PathBuf::from(base).join("Microsoft\\Windows\\Start Menu\\Programs")),
-        appwrap_core::manifest::ShortcutLocation::Startup => match scope {
-            InstallScope::PerUser => std::env::var_os("APPDATA"),
-            InstallScope::PerMachine => std::env::var_os("ProgramData"),
+        appwrap_core::manifest::ShortcutLocation::StartMenu => {
+            platform::start_menu_directory(scope)
         }
-        .map(|base| PathBuf::from(base).join("Microsoft\\Windows\\Start Menu\\Programs\\Startup")),
-    }
-    .ok_or_else(|| Error::message("shortcut location is unavailable"))?;
+        appwrap_core::manifest::ShortcutLocation::Startup => {
+            platform::startup_directory(scope)
+        }
+    }?;
     Ok(directory.join(format!("{}.lnk", definition.name)))
 }
 

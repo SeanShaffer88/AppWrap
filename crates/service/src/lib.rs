@@ -152,14 +152,14 @@ fn parse_format(format: &str) -> Result<ManifestFormat> {
 
 pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value> {
     let format = parse_format(&request.format)?;
-    let manifest = PackageManifest::parse(&request.manifest_text, format).map_err(Error::from)?;
+    let manifest = PackageManifest::parse(&request.manifest_text, format)?;
     let mut context = EvaluationContext::default();
     context.os_version = appwrap_runtime::platform::os_version();
     context.architecture = appwrap_runtime::platform::architecture();
     context.per_machine =
         manifest.install.default_scope == appwrap_core::manifest::InstallScope::PerMachine;
     context.elevated = appwrap_runtime::platform::is_elevated();
-    let plan = create_plan(&manifest, &context, None).map_err(Error::from)?;
+    let plan = create_plan(&manifest, &context, None)?;
     let mut issues = Vec::new();
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
@@ -289,7 +289,7 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
     secret_issues(&request.manifest_text, "package.manifest", &mut issues);
 
     let runtime = if request.runtime_template.trim().is_empty() {
-        std::env::current_exe().map_err(Error::from)?
+        std::env::current_exe()?
     } else {
         PathBuf::from(&request.runtime_template)
     };
@@ -690,13 +690,13 @@ pub fn studio_environment() -> serde_json::Value {
 pub fn create_signing_key(path: String) -> Result<serde_json::Value> {
     let path = PathBuf::from(path);
     if path.exists() {
-        appwrap_core::crypto::parse_signing_key(&path).map_err(Error::from)?;
+        appwrap_core::crypto::parse_signing_key(&path)?;
         return Ok(serde_json::json!({ "path": path.to_string_lossy(), "created": false }));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| io(parent, source))?;
     }
-    let public_key = appwrap_compiler::keygen(&path, false).map_err(Error::from)?;
+    let public_key = appwrap_compiler::keygen(&path, false)?;
     Ok(serde_json::json!({
         "path": path.to_string_lossy(), "created": true, "publicKey": public_key
     }))
@@ -706,12 +706,12 @@ pub fn save_build_receipt(output: String, receipt: String) -> Result<String> {
     if receipt.len() > 4 * 1024 * 1024 {
         return Err(Error::Validation("Build receipt exceeds 4 MiB".into()));
     }
-    let value: serde_json::Value = serde_json::from_str(&receipt).map_err(Error::from)?;
+    let value: serde_json::Value = serde_json::from_str(&receipt)?;
     if value.get("schemaVersion").and_then(|value| value.as_u64()) != Some(1) {
         return Err(Error::Validation("Unsupported build receipt schema".into()));
     }
     let path = PathBuf::from(output).with_extension("receipt.json");
-    let text = serde_json::to_string_pretty(&value).map_err(Error::from)?;
+    let text = serde_json::to_string_pretty(&value)?;
     atomic_write_text(&path, &text)?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -719,7 +719,7 @@ pub fn save_build_receipt(output: String, receipt: String) -> Result<String> {
 pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
     let path = PathBuf::from(path);
     let bytes = fs::read(&path).map_err(|source| io(&path, source))?;
-    let receipt: serde_json::Value = serde_json::from_slice(&bytes).map_err(Error::from)?;
+    let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
     let derived_output = path.with_extension("");
     let derived_output = derived_output.to_string_lossy();
     let (output, expected) = if let Some(output) = receipt.get("output").and_then(Value::as_str) {
@@ -747,7 +747,7 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
         )
     };
     let output = PathBuf::from(output);
-    let actual = hex::encode(sha256_file(&output).map_err(Error::from)?);
+    let actual = hex::encode(sha256_file(&output)?);
     Ok(serde_json::json!({
         "path": path.to_string_lossy(), "valid": actual == expected,
         "expectedSha256": expected, "actualSha256": actual
@@ -759,7 +759,7 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
 pub fn list_templates() -> Result<serde_json::Value> {
     let value: serde_json::Value =
         serde_json::from_str(include_str!("../../../ui/examples/templates.json"))
-            .map_err(Error::from)?;
+            ?;
     Ok(value)
 }
 
@@ -770,7 +770,7 @@ pub fn export_template(
     version: &str,
 ) -> Result<String> {
     let parsed_format = parse_format(format)?;
-    let manifest = PackageManifest::parse(manifest_text, parsed_format).map_err(Error::from)?;
+    let manifest = PackageManifest::parse(manifest_text, parsed_format)?;
     let value = serde_json::json!({
         "schemaVersion": 1,
         "template": {
@@ -794,7 +794,7 @@ pub fn export_template(
 }
 
 pub fn import_template(template_text: &str) -> Result<(String, String)> {
-    let value: serde_json::Value = serde_json::from_str(template_text).map_err(Error::from)?;
+    let value: serde_json::Value = serde_json::from_str(template_text)?;
     if value.get("schemaVersion").and_then(|value| value.as_u64()) != Some(1) {
         return Err(Error::Validation("unsupported template schema".into()));
     }
@@ -813,7 +813,7 @@ pub fn import_template(template_text: &str) -> Result<(String, String)> {
         .and_then(|value| value.as_str())
         .ok_or_else(|| Error::Validation("template.manifest.text is missing".into()))?;
     let parsed_format = parse_format(format)?;
-    PackageManifest::parse(text, parsed_format).map_err(Error::from)?;
+    PackageManifest::parse(text, parsed_format)?;
     if !template
         .get("requiredFields")
         .is_some_and(|value| value.is_array())

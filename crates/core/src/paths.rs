@@ -116,12 +116,24 @@ pub fn expand_install_root(
     version: &Version,
 ) -> Result<PathBuf> {
     let text = path.as_ref().to_string_lossy().into_owned();
-    let expanded = text
+    let mut expanded = text
         .replace("{app.id}", app_id)
-        .replace("{version}", &version.to_string())
-        .replace("{localappdata}", &local_app_data()?.to_string_lossy())
-        .replace("{programfiles}", &program_files()?.to_string_lossy())
-        .replace("{programdata}", &program_data()?.to_string_lossy());
+        .replace("{version}", &version.to_string());
+    // Resolve each remaining token lazily so roots that do not reference a
+    // well-known folder do not fail just because that folder is unavailable.
+    for token in ["{localappdata}", "{programfiles}", "{programdata}"] {
+        if !expanded.contains(token) {
+            continue;
+        }
+        let resolved = match token {
+            "{localappdata}" => local_app_data()?,
+            "{programfiles}" => program_files()?,
+            _ => program_data()?,
+        }
+        .to_string_lossy()
+        .into_owned();
+        expanded = expanded.replace(token, &resolved);
+    }
     if expanded.contains('{') || expanded.contains('}') {
         return Err(Error::Validation(format!(
             "installation root contains an unknown token: {expanded}"

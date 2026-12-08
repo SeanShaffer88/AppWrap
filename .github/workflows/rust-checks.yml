@@ -17,7 +17,20 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Core, compiler, and portable launcher tests
-        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher 2>&1 | tee linux-test-output.txt
+          testExit=${PIPESTATUS[0]}
+          if [ "$testExit" -ne 0 ]; then
+            grep -Ei 'error|failed|panicked|not found|could not compile' linux-test-output.txt | sort -u | head -12 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              line=${line//$'\n'/'%0A'}
+              echo "::error::$line"
+            done
+            exit "$testExit"
+          fi
       - name: Portable packaging inputs
         run: python3 scripts/test-portable-packaging.py
       - name: UI contrast and high-contrast tokens

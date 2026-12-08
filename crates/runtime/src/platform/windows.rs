@@ -8,7 +8,6 @@ use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use appwrap_core::condition::RegistryHive;
@@ -24,8 +23,6 @@ use winreg::enums::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_BINARY,
 };
 use winreg::RegKey;
-
-static MUTEX_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub struct InstanceMutex {
     handle: windows_sys::Win32::Foundation::HANDLE,
@@ -56,7 +53,6 @@ pub fn acquire_instance_mutex(app_id: &str, per_machine: bool) -> Result<Instanc
             "Another AppWrap installer is already running for this application",
         ));
     }
-    let _ = MUTEX_COUNTER.fetch_add(1, Ordering::Relaxed);
     Ok(InstanceMutex { handle })
 }
 
@@ -706,7 +702,7 @@ pub fn remove_shortcut(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn desktop_directory(scope: InstallScope) -> Result<PathBuf> {
+pub(crate) fn desktop_directory(scope: InstallScope) -> Result<PathBuf> {
     match scope {
         InstallScope::PerUser => std::env::var_os("USERPROFILE")
             .map(|home| PathBuf::from(home).join("Desktop"))
@@ -717,7 +713,7 @@ fn desktop_directory(scope: InstallScope) -> Result<PathBuf> {
     }
 }
 
-fn start_menu_directory(scope: InstallScope) -> Result<PathBuf> {
+pub(crate) fn start_menu_directory(scope: InstallScope) -> Result<PathBuf> {
     let base = match scope {
         InstallScope::PerUser => std::env::var_os("APPDATA"),
         InstallScope::PerMachine => std::env::var_os("ProgramData"),
@@ -726,7 +722,7 @@ fn start_menu_directory(scope: InstallScope) -> Result<PathBuf> {
     Ok(PathBuf::from(base).join("Microsoft\\Windows\\Start Menu\\Programs"))
 }
 
-fn startup_directory(scope: InstallScope) -> Result<PathBuf> {
+pub(crate) fn startup_directory(scope: InstallScope) -> Result<PathBuf> {
     match scope {
         InstallScope::PerUser => std::env::var_os("APPDATA")
             .map(|data| {

@@ -98,16 +98,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         && !loaded.trusted
         && !request.allow_untrusted
     {
-        return Err(Error::Validation("the payload signer is not pinned; verify the publisher key and explicitly allow this signer".into()));
-    }
-    if request.silent
-        && loaded.manifest.security.require_payload_signature
-        && !loaded.trusted
-        && !request.allow_untrusted
-    {
-        return Err(Error::Validation(
-            "silent installation refuses an untrusted payload signer".into(),
-        ));
+        return Err(Error::Validation(if request.silent {
+            "silent installation refuses an untrusted payload signer".into()
+        } else {
+            "the payload signer is not pinned; verify the publisher key and explicitly allow this signer".into()
+        }));
     }
     if loaded.manifest.package.license.require_acceptance
         && !request.license_accepted

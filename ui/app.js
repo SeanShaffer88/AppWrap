@@ -392,7 +392,7 @@ async function showInstaller(pkg) {
     scope: scopeValue(manifest.install.default_scope), components: [...(defaultComponentIds(manifest) || [])],
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcut.name, shortcut.default_enabled ?? true])),
     createDesktop: true, createStartMenu: true, launchAfterInstall: manifest.install.launch_after_install ?? true,
-    acceptLicense: false, licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
+    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
   };
   setStep('welcome');
@@ -448,9 +448,29 @@ function renderLicense() {
   const license = state.manifest.package.license;
   const required = license.require_acceptance !== false;
   let body = `<p class="lede">${required ? 'Review the license before continuing.' : 'License terms (acceptance is not required for this package).'}</p><label class="theme-file-button button secondary small" for="license-file">Open license file</label><input id="license-file" class="sr-only" type="file" accept=".txt,.md,.html,.rtf,text/plain,text/markdown,text/html,application/rtf"><div id="license-content" class="license-box" tabindex="0"></div>`;
-  const enabled = state.request.acceptLicense || !required;
+  const enabled = state.request.licenseAccepted || !required;
   const label = required ? 'Accept &amp; continue' : 'Continue';
   return shell(license.name || 'License agreement', body, `<button class="button primary" type="button" data-action="accept-license" ${enabled ? '' : 'disabled'}>${label}</button>`);
+}
+
+function licenseFitsOrScrolled() {
+  const content = $('license-content');
+  return content.scrollHeight <= content.clientHeight + 8
+    || content.scrollTop + content.clientHeight >= content.scrollHeight - 8;
+}
+function enableLicenseButton() {
+  const button = document.querySelector('[data-action="accept-license"]');
+  if (button) {
+    button.disabled = false;
+    button.textContent = 'Accept & continue';
+  }
+}
+function refreshLicenseGate() {
+  const required = state.manifest.package.license.require_acceptance !== false;
+  if (!required || state.request.licenseAccepted || licenseFitsOrScrolled()) {
+    state.request.licenseAccepted = true;
+    enableLicenseButton();
+  }
 }
 function renderComponents() {
   const selected = new Set(state.request.components);
@@ -539,25 +559,22 @@ function wireStep() {
       const decoded = new TextDecoder().decode(Uint8Array.from(raw, (character) => character.charCodeAt(0)));
       state.fileBodies.license = asset.mime.startsWith('text/html') ? new DOMParser().parseFromString(decoded, 'text/html').body.textContent : decoded;
       $('license-content').textContent = state.fileBodies.license;
-    }).catch((error) => { $('license-content').textContent = `License could not be read: ${errorMessage(error)}`; });
+      refreshLicenseGate();
+    }).catch((error) => { $('license-content').textContent = `License could not be read: ${errorMessage(error)}. Use "Open license file" to review it manually.`; });
     $('license-file').addEventListener('change', async () => {
       try {
         const file = await loadFile('license-file');
         state.fileBodies.license = file.text;
         $('license-content').textContent = file.text;
-        state.request.acceptLicense = true;
         state.request.licenseAccepted = true;
         document.querySelector('[data-action="accept-license"]').disabled = false;
       } catch (error) { toast(errorMessage(error), true); }
     });
     $('license-content').addEventListener('scroll', () => {
-      if (state.request.acceptLicense) return;
-      if ($('license-content').scrollTop + $('license-content').clientHeight >= $('license-content').scrollHeight - 8) {
-        state.request.acceptLicense = true;
+      if (state.request.licenseAccepted) return;
+      if (licenseFitsOrScrolled()) {
         state.request.licenseAccepted = true;
-        const button = document.querySelector('[data-action="accept-license"]');
-        button.disabled = false;
-        button.textContent = 'Accept & continue';
+        enableLicenseButton();
       }
     });
   }
@@ -588,7 +605,7 @@ function wireStep() {
     const action = node.dataset.action;
     if (action === 'cancel') await cancelInstall();
     if (action === 'next' || action === 'back') setStep(action === 'next' ? availableSteps()[currentStepIndex() + 1] : availableSteps()[currentStepIndex() - 1]);
-    if (action === 'accept-license') { state.request.acceptLicense = true; state.request.licenseAccepted = true; setStep('components'); }
+    if (action === 'accept-license') { state.request.licenseAccepted = true; setStep('components'); }
     if (action === 'simulate') { await installOrPreview(true); }
     if (action === 'install') await installOrPreview(false);
     if (action === 'finish') {
