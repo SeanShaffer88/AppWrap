@@ -1,0 +1,6 @@
+Exception: D:\a\AppWrap\AppWrap\scripts\test-cli-mcp.ps1:63
+Line |
+  63 |  … -ne 'App.exe') { throw 'MCP scan returned the wrong local payload.' }
+     |                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | MCP scan returned the wrong local payload.
+
