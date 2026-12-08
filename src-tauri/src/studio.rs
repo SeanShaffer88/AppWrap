@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 use appwrap_service::{self, StudioAnalysisRequest};
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn analyze_package(
-    request: StudioAnalysisRequest,
-) -> Result<serde_json::Value, String> {
+pub async fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         appwrap_service::analyze_package(request).map_err(|error| error.to_string())
     })

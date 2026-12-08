@@ -1195,14 +1195,29 @@ fn validate_finish_actions(
             }
             FinishAction::OpenUrl { url, description } => {
                 validate_finish_url(url, &format!("{label} open_url.url"))?;
-                validate_text(description, &format!("{label} open_url.description"), 1, 200)?;
+                validate_text(
+                    description,
+                    &format!("{label} open_url.description"),
+                    1,
+                    200,
+                )?;
             }
             FinishAction::OpenFolder { path, description } => {
                 validate_finish_folder(path, &format!("{label} open_folder.path"))?;
-                validate_text(description, &format!("{label} open_folder.description"), 1, 200)?;
+                validate_text(
+                    description,
+                    &format!("{label} open_folder.description"),
+                    1,
+                    200,
+                )?;
             }
             FinishAction::Rollback { description } => {
-                validate_text(description, &format!("{label} rollback.description"), 1, 200)?;
+                validate_text(
+                    description,
+                    &format!("{label} rollback.description"),
+                    1,
+                    200,
+                )?;
             }
             FinishAction::Custom {
                 action,
@@ -1281,7 +1296,8 @@ fn validate_sha256(value: &str) -> Result<()> {
     Ok(())
 }
 
-const FINISH_TARGET_TOKENS: [&str; 4] = ["{app}", "{localappdata}", "{programdata}", "{programfiles}"];
+const FINISH_TARGET_TOKENS: [&str; 4] =
+    ["{app}", "{localappdata}", "{programdata}", "{programfiles}"];
 
 fn normalized_token_path(value: &str, label: &str) -> Result<String> {
     let normalized = value.replace('\\', "/");
@@ -1307,7 +1323,10 @@ fn normalized_token_path(value: &str, label: &str) -> Result<String> {
 /// Splits a token-rooted or relative finish-action path into its root token
 /// (if any) and the remaining relative remainder. Absolute paths, UNC paths,
 /// device paths, and `..` traversal are rejected.
-fn split_token_path<'a>(normalized: &'a str, label: &str) -> Result<(Option<&'static str>, &'a str)> {
+fn split_token_path<'a>(
+    normalized: &'a str,
+    label: &str,
+) -> Result<(Option<&'static str>, &'a str)> {
     for token in FINISH_TARGET_TOKENS {
         if normalized == token {
             return Ok((Some(token), ""));
@@ -1369,7 +1388,9 @@ pub fn validate_finish_folder(path: &str, label: &str) -> Result<()> {
 /// URLs without embedded credentials are allowed.
 pub fn validate_finish_url(url: &str, label: &str) -> Result<()> {
     if url.len() > 2048 {
-        return Err(Error::Validation(format!("{label} must be at most 2048 characters")));
+        return Err(Error::Validation(format!(
+            "{label} must be at most 2048 characters"
+        )));
     }
     validate_url(url, label)
 }
@@ -1480,7 +1501,9 @@ component = "core"
         assert!(validate_finish_run_target("{app}/AppWrap.exe", "finish.run.target").is_ok());
         assert!(validate_finish_run_target("tools/helper.exe", "finish.run.target").is_ok());
         assert!(validate_finish_run_target("{app}", "finish.run.target").is_err());
-        assert!(validate_finish_run_target("C:/Windows/System32/x.exe", "finish.run.target").is_err());
+        assert!(
+            validate_finish_run_target("C:/Windows/System32/x.exe", "finish.run.target").is_err()
+        );
         assert!(validate_finish_run_target("../outside.exe", "finish.run.target").is_err());
         assert!(validate_finish_run_target(r"\\server\share\x.exe", "finish.run.target").is_err());
         assert!(validate_finish_run_target("{unknown}/x.exe", "finish.run.target").is_err());

@@ -206,11 +206,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 &loaded.manifest.package.id,
                 loaded.manifest.package.version.clone(),
                 policy::load_validated_receipt(
-                &paths.receipt(),
-                &loaded.manifest.package.id,
-                None,
-            )?
-            .map(|receipt| receipt.version),
+                    &paths.receipt(),
+                    &loaded.manifest.package.id,
+                    None,
+                )?
+                .map(|receipt| receipt.version),
                 paths.root.clone(),
                 paths.staging.clone(),
                 paths.state.join("integration-before.json"),
@@ -234,11 +234,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         );
     }
 
-    let previous_receipt = policy::load_validated_receipt(
-        &paths.receipt(),
-        &loaded.manifest.package.id,
-        None,
-    )?;
+    let previous_receipt =
+        policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?;
     let root_existed = paths.root.exists();
     let mut root_backup = None;
     if root_existed {
@@ -640,7 +637,12 @@ fn apply_integrations(
                 .map(|id| plan.components.contains(id))
                 .unwrap_or(true)
     }) {
-        platform::apply_association(root, association, &manifest.package.version, context.architecture)?;
+        platform::apply_association(
+            root,
+            association,
+            &manifest.package.version,
+            context.architecture,
+        )?;
     }
     for service in manifest.services.iter().filter(|entry| {
         entry.condition.evaluate(context)
@@ -653,7 +655,12 @@ fn apply_integrations(
         if !platform::is_elevated() {
             return Err(Error::ElevationRequired);
         }
-        platform::apply_service(root, service, &manifest.package.version, context.architecture)?;
+        platform::apply_service(
+            root,
+            service,
+            &manifest.package.version,
+            context.architecture,
+        )?;
     }
     for rule in manifest.firewall.iter().filter(|entry| {
         entry.condition.evaluate(context)
@@ -951,9 +958,12 @@ pub fn uninstall(
     }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
     let mut paths = paths;
-    let receipt: InstallReceipt =
-        policy::load_validated_receipt(&paths.receipt(), app_id, Some(&loaded.manifest.package.version))?
-            .ok_or_else(|| Error::message("installation receipt not found"))?;
+    let receipt: InstallReceipt = policy::load_validated_receipt(
+        &paths.receipt(),
+        app_id,
+        Some(&loaded.manifest.package.version),
+    )?
+    .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
@@ -1308,21 +1318,11 @@ pub fn run_finish_action(
             platform::open_folder(Path::new(&expanded))?
         }
         FinishAction::Rollback { .. } => {
-            let versions = list_rollback_versions(
-                &loaded.manifest.package.id,
-                scope,
-                version,
-            )?;
+            let versions = list_rollback_versions(&loaded.manifest.package.id, scope, version)?;
             let previous = versions
                 .last()
                 .ok_or_else(|| Error::message("no previous version is available for rollback"))?;
-            rollback_to(
-                &loaded.manifest.package.id,
-                scope,
-                version,
-                previous,
-                sink,
-            )?;
+            rollback_to(&loaded.manifest.package.id, scope, version, previous, sink)?;
         }
         FinishAction::Custom { action, .. } => {
             let custom = loaded

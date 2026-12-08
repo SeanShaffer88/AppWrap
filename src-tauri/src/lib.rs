@@ -227,9 +227,7 @@ async fn compile_package(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn load_package(
-    app: AppHandle,
-) -> std::result::Result<Option<serde_json::Value>, String> {
+async fn load_package(app: AppHandle) -> std::result::Result<Option<serde_json::Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         if !has_overlay(&executable).map_err(|error| error.to_string())? {
@@ -259,11 +257,7 @@ async fn load_package(
         // The desktop shell never supplies external trust anchors, so a
         // trusted result can only come from manifest-declared keys. Surface
         // that distinction to the UI instead of claiming third-party trust.
-        let trust_source = if loaded.trusted {
-            "manifest"
-        } else {
-            "none"
-        };
+        let trust_source = if loaded.trusted { "manifest" } else { "none" };
         Ok(Some(serde_json::json!({
             "manifest": loaded.manifest,
             "trusted": loaded.trusted,
@@ -303,10 +297,7 @@ fn read_asset_from_reader(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn read_asset(
-    name: String,
-    app: AppHandle,
-) -> std::result::Result<AssetResponse, String> {
+async fn read_asset(name: String, app: AppHandle) -> std::result::Result<AssetResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let state = app.state::<UiState>();

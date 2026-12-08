@@ -148,9 +148,9 @@ fn extract_zip(archive_path: &Path, destination: &Path) -> Result<()> {
                 "WebView2 archive entry '{index}' is larger than the per-file limit"
             )));
         }
-        total_bytes = total_bytes.checked_add(size).ok_or_else(|| {
-            Error::Format("WebView2 archive size accounting overflowed".into())
-        })?;
+        total_bytes = total_bytes
+            .checked_add(size)
+            .ok_or_else(|| Error::Format("WebView2 archive size accounting overflowed".into()))?;
         if total_bytes > MAX_TOTAL_BYTES {
             return Err(Error::Validation(
                 "WebView2 archive exceeds the total extraction limit".into(),

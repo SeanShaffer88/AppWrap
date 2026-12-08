@@ -858,7 +858,12 @@ pub fn apply_firewall(
     if !rule.remote_addresses.is_empty() {
         args.push(format!("remoteip={}", rule.remote_addresses.join(",")));
     }
-    let result = run_process(&system_exe("netsh.exe"), &args, Path::new("."), Duration::from_secs(30))?;
+    let result = run_process(
+        &system_exe("netsh.exe"),
+        &args,
+        Path::new("."),
+        Duration::from_secs(30),
+    )?;
     if !result.status.success() {
         return Err(Error::message(result.stderr.trim()));
     }
@@ -1153,7 +1158,9 @@ const MAX_CAPTURED_LOG_BYTES: usize = 1024 * 1024;
 /// How long to wait for reader threads to drain after the child exits.
 const READER_JOIN_GRACE: Duration = Duration::from_secs(2);
 
-fn read_pipe_capped(pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+fn read_pipe_capped(
+    pipe: impl std::io::Read + Send + 'static,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
@@ -1289,9 +1296,7 @@ pub fn resolve_target(
     let expanded = appwrap_core::paths::expand_tokens(target, root, version, arch);
     let mut allowed: Vec<PathBuf> = Vec::new();
     allowed.push(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()));
-    let canonicalize_root = |path: PathBuf| {
-        path.canonicalize().unwrap_or(path)
-    };
+    let canonicalize_root = |path: PathBuf| path.canonicalize().unwrap_or(path);
     if target.contains("{localappdata}") {
         if let Ok(path) = appwrap_core::paths::local_app_data() {
             allowed.push(canonicalize_root(path));
@@ -1315,10 +1320,7 @@ pub fn resolve_target(
         let joined = root.join(&path);
         joined.canonicalize().context(joined.as_path())?
     };
-    if !allowed
-        .iter()
-        .any(|prefix| candidate.starts_with(prefix))
-    {
+    if !allowed.iter().any(|prefix| candidate.starts_with(prefix)) {
         return Err(Error::Validation(
             "target escapes the installation root".into(),
         ));

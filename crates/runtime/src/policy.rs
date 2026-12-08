@@ -268,7 +268,10 @@ mod tests {
         let version = Version::parse("1.2.3").expect("version");
         let per_user = paths_at(&base.join("user"));
         let per_machine = paths_at(&base.join("machine"));
-        write_receipt(&per_user, &receipt("test.app", &version, &base.join("install-user")));
+        write_receipt(
+            &per_user,
+            &receipt("test.app", &version, &base.join("install-user")),
+        );
         write_receipt(
             &per_machine,
             &receipt("test.app", &version, &base.join("install-machine")),

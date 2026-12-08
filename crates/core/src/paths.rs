@@ -205,17 +205,19 @@ mod tests {
     fn install_root_expansion_expands_known_tokens() {
         let version = Version::parse("1.2.3").unwrap();
         let local = local_app_data().expect("local app data");
-        let expanded =
-            expand_install_root("{localappdata}/Programs/{app.id}", "demo", &version)
-                .expect("expand");
+        let expanded = expand_install_root("{localappdata}/Programs/{app.id}", "demo", &version)
+            .expect("expand");
         assert!(
             expanded.starts_with(&local),
             "expanded root must stay below the token root: {expanded:?}"
         );
-        assert!(expanded.to_string_lossy().replace('\\', "/").ends_with("Programs/demo"));
+        assert!(expanded
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("Programs/demo"));
 
-        let versioned =
-            expand_install_root("{localappdata}/demo/{version}", "demo", &version).expect("expand version");
+        let versioned = expand_install_root("{localappdata}/demo/{version}", "demo", &version)
+            .expect("expand version");
         assert!(versioned.to_string_lossy().contains("1.2.3"));
     }
 
