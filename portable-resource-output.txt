@@ -1,1 +1,38 @@
-ProductName= FileVersion=
+Launcher ProductName= FileVersion=
+Reference ProductName= FileVersion=
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\6f0dfb6233c4949a\out\build_script_build.d (329 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\6f0dfb6233c4949a\out\build_script_build.exe (687104 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\6f0dfb6233c4949a\out\build_script_build.pdb (2134016 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\71e92fe39d5f387f\out\windows.lib (370872 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\71e92fe39d5f387f\out\windows.rc (654 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\d086529d1044a640\out\AppWrapPortable.d (616 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\d086529d1044a640\out\AppWrapPortable.exe (584704 bytes)
+Resource: D:\a\AppWrap\AppWrap\target\release\build\appwrap-portable-launcher\d086529d1044a640\out\AppWrapPortable.pdb (1003520 bytes)
+#include <windows.h>
+
+1 ICON "//?/D:/a/AppWrap/AppWrap/crates/portable-launcher/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION 1, 3, 0, 0
+PRODUCTVERSION 1, 3, 0, 0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "AppWrap Portable Launcher"
+            VALUE "InternalName", "AppWrapPortable"
+            VALUE "OriginalFilename", "AppWrapPortable.exe"
+            VALUE "ProductName", "AppWrap Portable"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
