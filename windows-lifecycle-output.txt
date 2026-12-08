@@ -1,7 +1,8 @@
-Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:124
+Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:125
 Line |
- 124 |  … de -ne 0) { throw "Portable job fixture failed: $($jobProcess.ExitCod …
-     |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-     | Portable job fixture failed: 1
+ 125 |          throw "Portable job fixture failed: $($jobProcess.ExitCode).  …
+     |          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Portable job fixture failed: 1. Output:  Error: The shell cannot be started. A failure occurred during
+     | initialization: The type initializer for 'System.Net.ServicePointManager' threw an exception.
 
 
