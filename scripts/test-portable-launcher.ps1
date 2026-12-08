@@ -82,7 +82,7 @@ try {
         if (Test-Path (Join-Path $root $relative)) { throw "Portable cleanup left $relative behind." }
     }
     if (Get-ChildItem $sessions -Filter '*.session' -File) { throw 'Portable cleanup left a session marker behind.' }
-    if (-not (Test-Path $logPath)) { throw 'Portable cleanup removed persistent diagnostics.' }
+    if (-not (Test-Path -LiteralPath $normalizedLogPath)) { throw 'Portable cleanup removed persistent diagnostics.' }
 
     # Exercise the MCP stdio transport through the portable launcher as well.
     & (Join-Path $PSScriptRoot 'test-cli-mcp.ps1') -Executable $portable -RuntimeTemplate $applicationPath
