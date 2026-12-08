@@ -80,7 +80,7 @@ fn restrict_key_acl(path: &Path) -> Result<()> {
         ));
     }
     let account = match std::env::var("USERDOMAIN") {
-        Ok(domain) if !domain.trim().is_empty() => format!("{domain}\{username}:(F)"),
+        Ok(domain) if !domain.trim().is_empty() => format!("{domain}\\{username}:(F)"),
         _ => format!("{username}:(F)"),
     };
     let status = std::process::Command::new(&icacls)
