@@ -18,7 +18,10 @@ main_executable = "App.exe"
 [package.license]
 name = "MIT"
 require_acceptance = false
+file = "LICENSE.txt"   # optional; relative to the source root
 ```
+
+When `require_acceptance = true` (the default), the runtime refuses to install unless the user accepted the license in the UI or the caller passed `--accept-license`. Acceptance is recorded in the install receipt as `license_accepted`, and updates carry the recorded acceptance forward. `require_acceptance = false` renders the license screen informational only. In the GUI, the acceptance button is enabled once the license has been read to the end (or when the license fits on screen without scrolling) and still requires the explicit “Accept & continue” click; simulation runs (`preview_install`, `--simulate`) never touch the host, so they do not demand acceptance but also never record one. The CLI exposes a single canonical flag (`--accept-license`), and the GUI request carries a single canonical field (`licenseAccepted`, mapped to `license_accepted`); headless MCP clients reach the same flag through `appwrap_command`.
 
 `id` must be a stable identifier. Versions use semantic-version comparison. Set `install.architectures` to constrain the whole package, or use an `arch == x64` condition for architecture-specific files/components.
 
@@ -38,7 +41,7 @@ required = true
 # allow_install_bundle = false
 ```
 
-The runtime validates local roots and rejects UNC/network destinations. Per-machine installation requires an elevated process. WebView2 can use an installed runtime, an embedded standalone installer, or an embedded fixed runtime.
+The runtime validates local roots and rejects UNC/network destinations. `install.default_dir` may contain `{localappdata}`, `{programfiles}`, `{programdata}`, `{app.id}`, and `{version}`; these are expanded by the runtime (never by string-splitting through a shell) before the installation begins, and unknown tokens are rejected rather than created literally on disk. Per-machine installation requires an elevated process. WebView2 can use an installed runtime, an embedded standalone installer, or an embedded fixed runtime.
 
 ## Compression
 
@@ -151,6 +154,15 @@ description = "Open installation folder"
 ```
 
 Other types are `open_url`, `rollback`, and `custom`. Finish actions resolve against the installation receipt root.
+
+Finish actions are validated at compile time and re-validated at execution time:
+
+- `run.target` must be a relative path or a token-rooted path using `{app}`, `{localappdata}`, `{programdata}`, or `{programfiles}`. Absolute, drive-letter, UNC, traversal, and unknown-token targets are rejected. The target is resolved from the installed root and confined to it.
+- `open_url.url` must be an absolute http(s) URL without embedded credentials.
+- `open_folder.path` may name the token root itself or a relative/token-rooted location below it.
+- `custom.action` must reference an action id declared in the manifest.
+
+The finish step pins the payload signer (externally or via the manifest's `security.trusted_public_keys`); running finish actions from an unverified payload requires explicit user confirmation (`--allow-untrusted` on the CLI / the finish button in the UI).
 
 ## Branding and themes
 

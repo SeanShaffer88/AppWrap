@@ -6,5 +6,6 @@ pub mod installer;
 pub mod model;
 pub mod platform;
 pub mod plugin_host;
+pub mod policy;
 pub mod transaction;
 pub mod webview;

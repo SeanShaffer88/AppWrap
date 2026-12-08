@@ -14,7 +14,7 @@ use appwrap_core::recommend::{load_feedback, recommend, RecommendationFeedback};
 use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::EvaluationContext;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use appwrap_runtime::installer::{
     apply_update, check_update, install, list_rollback_versions, load_installer,
@@ -28,6 +28,9 @@ mod studio;
 #[derive(Default)]
 struct UiState {
     last_summary: Mutex<Option<InstallSummary>>,
+    /// Verified overlay reader cached for the process lifetime so repeated
+    /// asset reads (branding, license) do not re-authenticate the archive.
+    assets: Mutex<Option<ArchiveReader>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,8 +227,8 @@ async fn compile_package(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn load_package() -> std::result::Result<Option<serde_json::Value>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn load_package(app: AppHandle) -> std::result::Result<Option<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         if !has_overlay(&executable).map_err(|error| error.to_string())? {
             return Ok(None);
@@ -244,9 +247,21 @@ async fn load_package() -> std::result::Result<Option<serde_json::Value>, String
                 loaded.manifest.branding.banner.as_deref(),
             ),
         });
+        let state = app.state::<UiState>();
+        let mut guard = state
+            .assets
+            .lock()
+            .map_err(|_| "UI asset cache lock poisoned".to_string())?;
+        *guard = Some(reader);
+        drop(guard);
+        // The desktop shell never supplies external trust anchors, so a
+        // trusted result can only come from manifest-declared keys. Surface
+        // that distinction to the UI instead of claiming third-party trust.
+        let trust_source = if loaded.trusted { "manifest" } else { "none" };
         Ok(Some(serde_json::json!({
             "manifest": loaded.manifest,
             "trusted": loaded.trusted,
+            "trust_source": trust_source,
             "key_id": loaded.key_id,
             "public_key": loaded.public_key,
             "branding": branding,
@@ -272,7 +287,7 @@ fn read_asset_from_reader(
 ) -> std::result::Result<AssetResponse, String> {
     let archive_path = asset_archive_path(relative).map_err(|error| error.to_string())?;
     let bytes = reader
-        .read_file(&archive_path, None)
+        .read_file_with_limit(&archive_path, None, 32 * 1024 * 1024)
         .map_err(|error| error.to_string())?;
     Ok(AssetResponse {
         name: name.to_string(),
@@ -282,22 +297,37 @@ fn read_asset_from_reader(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn read_asset(name: String) -> std::result::Result<AssetResponse, String> {
+async fn read_asset(name: String, app: AppHandle) -> std::result::Result<AssetResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        let overlay = read_overlay(&executable).map_err(|error| error.to_string())?;
-        let mut reader = ArchiveReader::open_overlay(&executable, &overlay)
-            .map_err(|error| error.to_string())?;
-        let manifest = reader.manifest().clone();
+        let state = app.state::<UiState>();
+        let mut guard = state
+            .assets
+            .lock()
+            .map_err(|_| "UI asset cache lock poisoned".to_string())?;
+        if guard.is_none() {
+            let overlay = read_overlay(&executable).map_err(|error| error.to_string())?;
+            let reader = ArchiveReader::open_overlay(&executable, &overlay)
+                .map_err(|error| error.to_string())?;
+            *guard = Some(reader);
+        }
+        let reader = guard.as_mut().expect("reader initialized above");
         let relative = match name.as_str() {
-            "banner" => manifest.branding.banner,
-            "icon" => manifest.branding.icon,
-            "logo" => manifest.branding.logo,
-            "license" => manifest.package.license.file,
+            "banner" => reader.manifest().branding.banner.clone(),
+            "icon" => reader.manifest().branding.icon.clone(),
+            "logo" => reader.manifest().branding.logo.clone(),
+            "license" => reader.manifest().package.license.file.clone(),
             _ => return Err("unknown asset".into()),
         }
         .ok_or_else(|| "asset is not configured".to_string())?;
-        read_asset_from_reader(&mut reader, &name, &relative)
+        match read_asset_from_reader(reader, &name, &relative) {
+            Ok(response) => Ok(response),
+            Err(error) => {
+                // Drop a possibly corrupted cache; the next read re-authenticates.
+                *guard = None;
+                Err(error)
+            }
+        }
     })
     .await
     .map_err(|error| error.to_string())?
@@ -348,7 +378,7 @@ fn installer_update() -> std::result::Result<Option<appwrap_core::update::Update
 {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
-    check_update(&loaded, &appwrap_runtime::model::NullSink)
+    check_update(&loaded, &[], &appwrap_runtime::model::NullSink)
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -358,7 +388,7 @@ async fn apply_installer_update(app: AppHandle) -> std::result::Result<InstallSu
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        apply_update(&loaded, &TauriSink::new(app)).map_err(|error| error.to_string())
+        apply_update(&loaded, &[], &TauriSink::new(app)).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -400,9 +430,11 @@ async fn finish_action(
     app: AppHandle,
     index: usize,
     arguments: Vec<String>,
+    allow_untrusted: Option<bool>,
 ) -> std::result::Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
+    let allow_untrusted = allow_untrusted.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         run_finish_action(
             &loaded,
@@ -410,6 +442,7 @@ async fn finish_action(
             index,
             &arguments,
             &TauriSink::new(app),
+            allow_untrusted,
         )
         .map_err(|error| error.to_string())
     })
@@ -503,19 +536,18 @@ pub fn run() {
     if arguments.iter().any(|argument| argument == "--cli") {
         std::process::exit(appwrap_cli::run(&arguments));
     }
+    install_crash_logging();
     if let Some(executable) = std::env::current_exe().ok() {
         if has_overlay(&executable).unwrap_or(false) {
             if let Some(arguments) = silent_arguments(&arguments, &executable) {
                 std::process::exit(appwrap_cli::run(&arguments));
             }
-            install_crash_logging();
             if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
                 appwrap_runtime::webview::show_native_error(&error.to_string());
                 std::process::exit(1);
             }
         }
     }
-    install_crash_logging();
     tauri::Builder::default()
         .manage(UiState::default())
         .invoke_handler(tauri::generate_handler![

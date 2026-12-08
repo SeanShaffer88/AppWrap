@@ -115,7 +115,13 @@ impl IntegrationSnapshot {
         }
         let mut shortcut_snapshots = Vec::new();
         for (index, definition) in shortcuts.iter().enumerate() {
-            let path = shortcut_path(root, definition, scope)?;
+            let path = shortcut_path(
+                root,
+                definition,
+                scope,
+                &manifest.package.version,
+                appwrap_core::Architecture::current(),
+            )?;
             let backup = if path.exists() {
                 let backup = backup_directory.join(format!("shortcut-{index}.lnk"));
                 copy_file(&path, &backup)?;
@@ -263,33 +269,21 @@ pub fn shortcut_path(
     root: &Path,
     definition: &ShortcutDefinition,
     scope: InstallScope,
+    version: &appwrap_core::Version,
+    arch: appwrap_core::Architecture,
 ) -> Result<PathBuf> {
-    let target = platform::resolve_target(root, &definition.target)?;
+    let target = platform::resolve_target(root, &definition.target, version, arch)?;
     let _ = target;
     // The platform helper owns the shell-specific location resolution. Creating
     // and immediately removing a shortcut would mutate the host, so resolve the
     // same well-known directories here for snapshotting.
     let directory = match definition.location {
-        appwrap_core::manifest::ShortcutLocation::Desktop => match scope {
-            InstallScope::PerUser => {
-                std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Desktop"))
-            }
-            InstallScope::PerMachine => {
-                std::env::var_os("PUBLIC").map(|public| PathBuf::from(public).join("Desktop"))
-            }
-        },
-        appwrap_core::manifest::ShortcutLocation::StartMenu => match scope {
-            InstallScope::PerUser => std::env::var_os("APPDATA"),
-            InstallScope::PerMachine => std::env::var_os("ProgramData"),
+        appwrap_core::manifest::ShortcutLocation::Desktop => platform::desktop_directory(scope),
+        appwrap_core::manifest::ShortcutLocation::StartMenu => {
+            platform::start_menu_directory(scope)
         }
-        .map(|base| PathBuf::from(base).join("Microsoft\\Windows\\Start Menu\\Programs")),
-        appwrap_core::manifest::ShortcutLocation::Startup => match scope {
-            InstallScope::PerUser => std::env::var_os("APPDATA"),
-            InstallScope::PerMachine => std::env::var_os("ProgramData"),
-        }
-        .map(|base| PathBuf::from(base).join("Microsoft\\Windows\\Start Menu\\Programs\\Startup")),
-    }
-    .ok_or_else(|| Error::message("shortcut location is unavailable"))?;
+        appwrap_core::manifest::ShortcutLocation::Startup => platform::startup_directory(scope),
+    }?;
     Ok(directory.join(format!("{}.lnk", definition.name)))
 }
 
@@ -297,20 +291,30 @@ pub fn copy_file(source: &Path, destination: &Path) -> Result<()> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).context(parent)?;
     }
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = destination.with_file_name(format!(
-        ".{}.appwrap-{}.tmp",
+        ".{}.appwrap-{}-{}.tmp",
         destination
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("file"),
-        std::process::id()
+        std::process::id(),
+        sequence
     ));
-    fs::copy(source, &temporary).context(&temporary)?;
-    if destination.exists() {
-        fs::remove_file(destination).context(destination)?;
+    let result = (|| -> Result<()> {
+        fs::copy(source, &temporary).context(&temporary)?;
+        if destination.exists() {
+            fs::remove_file(destination).context(destination)?;
+        }
+        fs::rename(&temporary, destination).context(destination)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // Never strand the in-flight temporary file next to the target.
+        let _ = fs::remove_file(&temporary);
     }
-    fs::rename(&temporary, destination).context(destination)?;
-    Ok(())
+    result
 }
 
 pub fn copy_tree(source: &Path, destination: &Path) -> Result<()> {

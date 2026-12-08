@@ -28,6 +28,11 @@ pub struct InstallRequest {
     pub approved_plugins: BTreeSet<String>,
     pub trusted_keys: Vec<[u8; 32]>,
     pub allow_untrusted: bool,
+    /// The user accepted the package license shown by the installer or passed
+    /// `--accept-license` on the command line. Required when the manifest
+    /// declares `package.license.require_acceptance = true`.
+    #[serde(default)]
+    pub license_accepted: bool,
     pub hardware_secret: Option<String>,
     pub passthrough_arguments: Vec<String>,
 }
@@ -52,6 +57,7 @@ impl Default for InstallRequest {
             approved_plugins: BTreeSet::new(),
             trusted_keys: Vec::new(),
             allow_untrusted: false,
+            license_accepted: false,
             hardware_secret: None,
             passthrough_arguments: Vec::new(),
         }

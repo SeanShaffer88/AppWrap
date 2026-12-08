@@ -1,0 +1,132 @@
+# Release signing and asset verification
+
+This document describes how AppWrap release artifacts are signed and how anyone
+can verify a published release. v1.3.1 was published **without** Authenticode
+signatures; v1.4.0 is likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
+keys, hardware secrets, or passwords to this repository.
+
+## Artifacts
+
+Every release publishes exactly two files:
+
+| File | Purpose |
+| ---- | ------- |
+| `AppWrap-<version>-x64-Setup.exe` | Per-user Windows installer (overlay-signed with Ed25519) |
+| `AppWrap-<version>-x64-Portable.paf.exe` | PortableApps.com installer built with the official PAF 3.9.26 tool |
+
+The embedded Ed25519 package signature authenticates the *payload* of the
+Setup executable. It is **not** an Authenticode signature, and it does not make
+Windows SmartScreen treat the file as a known publisher.
+
+## How future releases are signed
+
+Signing is gated on secrets that only exist in the release environment —
+never in the repository. `.github/workflows/sign-release.yml` is a reusable
+workflow (`workflow_call`) that:
+
+1. Decodes the Base64-encoded PFX held in the `WINDOWS_SIGNING_CERTIFICATE`
+   secret to a temporary file with restricted ACLs, and wipes it afterwards.
+2. Fails closed unless the PFX and `WINDOWS_SIGNING_CERT_PASSWORD` are present
+   and the certificate subject matches the required `expected_subject` input
+   (RFC 2253 form, e.g. `CN=Example Corp, O=Example Corp, ...`).
+3. Signs both artifacts with `signtool sign /fd SHA256 /tr <timestamp> /td SHA256`.
+4. Verifies each artifact with `signtool verify /pa` and
+   `Get-AuthenticodeSignature`, requiring `Status == Valid` and the expected
+   subject before the job succeeds.
+5. When the secrets are absent, the job fails with a clear message — it never
+   silently publishes unsigned binaries from a signing-labeled job.
+
+A future release workflow opts in with one job block:
+
+```yaml
+jobs:
+  sign:
+    uses: ./.github/workflows/sign-release.yml
+    with:
+      artifacts: artifacts/release/vX.Y.Z/AppWrap-vX.Y.Z-x64-Setup.exe
+                 artifacts/release/vX.Y.Z/AppWrap-vX.Y.Z-x64-Portable.paf.exe
+      expected_subject: CN=<your legal entity>, O=<your organization>
+    secrets: inherit
+```
+
+### Certificate handling on the signing host
+
+- Prefer an HSM- or CA-backed certificate (for example Azure Trusted Signing
+  or a hardware token) over an exportable PFX.
+- When a PFX must be used, keep it outside the repository, ACL it to the
+  signing identity only, and prefer DPAPI-protected storage
+  (`ConvertFrom-SecureString`) on the signing host.
+- `appwrap keygen` protects the generated Ed25519 private key with Windows
+  DPAPI (current-user scope, no UI prompts) and restricts the file ACL to the
+  owner via `icacls`; keys created by older versions (plain hex) remain
+  readable. Move keys off shared machines by re-running `keygen` per host —
+  a DPAPI blob does not roam with the account profile.
+- The timestamp countersignature keeps signatures valid after the certificate
+  expires; always use `/tr ... /td SHA256`.
+
+## Release status
+
+### v1.4.0
+
+- v1.4.0 assets are published unsigned for the same reason as v1.3.1: no
+  Authenticode certificate is available. This document does not claim one.
+- Their SHA-256 hashes are recorded in the v1.4.0 release notes and in
+  docs/VERIFICATION.md once the release workflow publishes them.
+- The Setup payload additionally verifies itself through the embedded Ed25519
+  signature before any staging or host mutation occurs.
+
+### v1.3.1
+
+- v1.3.1 assets are immutable. They remain unsigned because no Authenticode
+  certificate was available at release time; this document does not claim one.
+- Their integrity can be verified against the SHA-256 hashes recorded in the
+  release notes (and mirrored below):
+
+  - `AppWrap-v1.3.1-x64-Setup.exe` `ccce54ac9944c5d60ba023955d443f833ee40fd629c5f4b6a7cdf7ead503863b`
+  - `AppWrap-v1.3.1-x64-Portable.paf.exe` `f71ef543b75cf951e36f1e1160b6b308f483256a18c695bcea32d6fa6494dbd9`
+
+- The Setup payload additionally verifies itself through the embedded Ed25519
+  signature before any staging or host mutation occurs.
+
+## Verifying a published release
+
+From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
+
+```powershell
+./scripts/verify-release-assets.ps1 -ReleaseTag v1.3.1 `
+  -ExpectedSetupSha256 ccce54ac9944c5d60ba023955d443f833ee40fd629c5f4b6a7cdf7ead503863b `
+  -ExpectedPortableSha256 f71ef543b75cf951e36f1e1160b6b308f483256a18c695bcea32d6fa6494dbd9
+```
+
+Or without a local Windows machine, dispatch the read-only
+`verify-release.yml` workflow from the Actions tab (or with
+`gh workflow run verify-release.yml`), passing the same tag and hashes; it
+downloads the published assets on a GitHub-hosted Windows runner and fails on
+any mismatch. Pass `require_authenticode: true` and `expected_subject: ...`
+for future signed releases. The workflow never modifies the release.
+
+The script checks that the release contains exactly the two expected asset
+names, downloads them to a temporary directory, verifies both SHA-256 hashes,
+and reports — but does not require — Authenticode status (v1.3.1 is unsigned;
+future signed releases can pass `-RequireAuthenticode` to fail on anything
+but a valid signature with the expected subject).
+
+## What CI verifies today
+
+- `rust-checks.yml` (every push/PR): formatting, core/compiler/runtime/service
+  CLI tests, clippy, MSVC release build, CLI/MCP stdio smoke, portable-launcher
+  lifecycle including descendant-process cleanup, WCAG AA contrast tokens, and a
+  static accessibility-structure check (`scripts/test-ui-a11y.mjs`).
+- `inspect-paf.yml` (on PAF tooling changes): re-downloads the official PAF
+  3.9.26 installer, verifies the pinned SHA-256, extracts inertly, and records
+  the receipt.
+- The tag-driven release workflow rebuilds both artifacts and verifies the
+  overlay/PAF structure before uploading; it rejects any ref other than the
+  exact release tag.
+
+## What still requires manual qualification
+
+Installer UI rendering on WebView2, interactive lifecycle on clean Windows
+10/11 hosts, services/firewall integration under elevation, PAF upgrade
+behavior, rollback/update flows in the field, and Authenticode reputation for
+SmartScreen. None of these are claimed by CI alone; see `docs/VERIFICATION.md`.

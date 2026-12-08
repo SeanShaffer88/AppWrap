@@ -3,10 +3,8 @@
 //! Headless studio services shared by Tauri, the CLI, and MCP adapters.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use appwrap_core::condition::EvaluationContext;
 use appwrap_core::integrity::sha256_file;
@@ -100,46 +98,7 @@ fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Error {
 /// Replace a local output only after its complete contents are written. The
 /// temporary lives beside the destination so rename remains on one volume.
 pub fn atomic_write_text(path: impl AsRef<Path>, text: &str) -> Result<()> {
-    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
-    let path = path.as_ref();
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent).map_err(|source| io(parent, source))?;
-    }
-    for _ in 0..100 {
-        let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
-        let temporary = path.with_extension(format!(
-            "{}.{}.{}.tmp",
-            std::process::id(),
-            sequence,
-            path.extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or("tmp")
-        ));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        let mut file = match options.open(&temporary) {
-            Ok(file) => file,
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => return Err(io(&temporary, source)),
-        };
-        let written = file
-            .write_all(text.as_bytes())
-            .and_then(|_| file.sync_all());
-        drop(file);
-        if let Err(source) = written {
-            let _ = fs::remove_file(&temporary);
-            return Err(io(&temporary, source));
-        }
-        if let Err(source) = fs::rename(&temporary, path) {
-            let _ = fs::remove_file(&temporary);
-            return Err(io(path, source));
-        }
-        return Ok(());
-    }
-    Err(Error::message("could not allocate a temporary output file"))
+    appwrap_core::journal::atomic_write_bytes(path, text.as_bytes())
 }
 
 fn parse_format(format: &str) -> Result<ManifestFormat> {
@@ -152,14 +111,14 @@ fn parse_format(format: &str) -> Result<ManifestFormat> {
 
 pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value> {
     let format = parse_format(&request.format)?;
-    let manifest = PackageManifest::parse(&request.manifest_text, format).map_err(Error::from)?;
+    let manifest = PackageManifest::parse(&request.manifest_text, format)?;
     let mut context = EvaluationContext::default();
     context.os_version = appwrap_runtime::platform::os_version();
     context.architecture = appwrap_runtime::platform::architecture();
     context.per_machine =
         manifest.install.default_scope == appwrap_core::manifest::InstallScope::PerMachine;
     context.elevated = appwrap_runtime::platform::is_elevated();
-    let plan = create_plan(&manifest, &context, None).map_err(Error::from)?;
+    let plan = create_plan(&manifest, &context, None)?;
     let mut issues = Vec::new();
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
@@ -289,7 +248,7 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
     secret_issues(&request.manifest_text, "package.manifest", &mut issues);
 
     let runtime = if request.runtime_template.trim().is_empty() {
-        std::env::current_exe().map_err(Error::from)?
+        std::env::current_exe()?
     } else {
         PathBuf::from(&request.runtime_template)
     };
@@ -661,7 +620,14 @@ pub fn studio_environment() -> serde_json::Value {
         .join("AppWrap")
         .join("keys")
         .join("appwrap.key");
-    let rust_version = Command::new("rustc")
+    // Prefer an explicitly configured Rust toolchain over whatever "rustc"
+    // happens to resolve first on the caller's PATH.
+    let rustc = std::env::var_os("RUSTC").map(PathBuf::from);
+    let rustc_label = rustc
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("rustc"));
+    let rust_version = Command::new(&rustc_label)
         .arg("--version")
         .output()
         .ok()
@@ -683,13 +649,13 @@ pub fn studio_environment() -> serde_json::Value {
 pub fn create_signing_key(path: String) -> Result<serde_json::Value> {
     let path = PathBuf::from(path);
     if path.exists() {
-        appwrap_core::crypto::parse_signing_key(&path).map_err(Error::from)?;
+        appwrap_core::crypto::parse_signing_key(&path)?;
         return Ok(serde_json::json!({ "path": path.to_string_lossy(), "created": false }));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| io(parent, source))?;
     }
-    let public_key = appwrap_compiler::keygen(&path, false).map_err(Error::from)?;
+    let public_key = appwrap_compiler::keygen(&path, false)?;
     Ok(serde_json::json!({
         "path": path.to_string_lossy(), "created": true, "publicKey": public_key
     }))
@@ -699,12 +665,12 @@ pub fn save_build_receipt(output: String, receipt: String) -> Result<String> {
     if receipt.len() > 4 * 1024 * 1024 {
         return Err(Error::Validation("Build receipt exceeds 4 MiB".into()));
     }
-    let value: serde_json::Value = serde_json::from_str(&receipt).map_err(Error::from)?;
+    let value: serde_json::Value = serde_json::from_str(&receipt)?;
     if value.get("schemaVersion").and_then(|value| value.as_u64()) != Some(1) {
         return Err(Error::Validation("Unsupported build receipt schema".into()));
     }
     let path = PathBuf::from(output).with_extension("receipt.json");
-    let text = serde_json::to_string_pretty(&value).map_err(Error::from)?;
+    let text = serde_json::to_string_pretty(&value)?;
     atomic_write_text(&path, &text)?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -712,7 +678,7 @@ pub fn save_build_receipt(output: String, receipt: String) -> Result<String> {
 pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
     let path = PathBuf::from(path);
     let bytes = fs::read(&path).map_err(|source| io(&path, source))?;
-    let receipt: serde_json::Value = serde_json::from_slice(&bytes).map_err(Error::from)?;
+    let receipt: serde_json::Value = serde_json::from_slice(&bytes)?;
     let derived_output = path.with_extension("");
     let derived_output = derived_output.to_string_lossy();
     let (output, expected) = if let Some(output) = receipt.get("output").and_then(Value::as_str) {
@@ -740,7 +706,7 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
         )
     };
     let output = PathBuf::from(output);
-    let actual = hex::encode(sha256_file(&output).map_err(Error::from)?);
+    let actual = hex::encode(sha256_file(&output)?);
     Ok(serde_json::json!({
         "path": path.to_string_lossy(), "valid": actual == expected,
         "expectedSha256": expected, "actualSha256": actual
@@ -751,8 +717,7 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
 /// not depend on a source checkout or network access.
 pub fn list_templates() -> Result<serde_json::Value> {
     let value: serde_json::Value =
-        serde_json::from_str(include_str!("../../../ui/examples/templates.json"))
-            .map_err(Error::from)?;
+        serde_json::from_str(include_str!("../../../ui/examples/templates.json"))?;
     Ok(value)
 }
 
@@ -763,7 +728,7 @@ pub fn export_template(
     version: &str,
 ) -> Result<String> {
     let parsed_format = parse_format(format)?;
-    let manifest = PackageManifest::parse(manifest_text, parsed_format).map_err(Error::from)?;
+    let manifest = PackageManifest::parse(manifest_text, parsed_format)?;
     let value = serde_json::json!({
         "schemaVersion": 1,
         "template": {
@@ -787,7 +752,7 @@ pub fn export_template(
 }
 
 pub fn import_template(template_text: &str) -> Result<(String, String)> {
-    let value: serde_json::Value = serde_json::from_str(template_text).map_err(Error::from)?;
+    let value: serde_json::Value = serde_json::from_str(template_text)?;
     if value.get("schemaVersion").and_then(|value| value.as_u64()) != Some(1) {
         return Err(Error::Validation("unsupported template schema".into()));
     }
@@ -806,7 +771,7 @@ pub fn import_template(template_text: &str) -> Result<(String, String)> {
         .and_then(|value| value.as_str())
         .ok_or_else(|| Error::Validation("template.manifest.text is missing".into()))?;
     let parsed_format = parse_format(format)?;
-    PackageManifest::parse(text, parsed_format).map_err(Error::from)?;
+    PackageManifest::parse(text, parsed_format)?;
     if !template
         .get("requiredFields")
         .is_some_and(|value| value.is_array())

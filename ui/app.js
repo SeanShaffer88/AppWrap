@@ -42,6 +42,7 @@ async function setLanguage(language) {
 }
 
 function setTheme(name) {
+  document.getElementById('custom-theme-style')?.remove();
   state.currentTheme = name;
   document.documentElement.dataset.theme = ['nord', 'dracula', 'catppuccin', 'light'].includes(name) ? name : 'nord';
   $('theme-select').value = ['nord', 'dracula', 'catppuccin', 'light', 'custom'].includes(name) ? name : 'nord';
@@ -49,6 +50,7 @@ function setTheme(name) {
 }
 
 function applyCustomTheme(theme) {
+  document.getElementById('custom-theme-style')?.remove();
   const tokens = theme.tokens || theme;
   const allowed = ['surface', 'surface_raised', 'surface_sunken', 'text', 'text_muted', 'border', 'accent', 'accent_text', 'success', 'warning', 'danger'];
   const names = { surface: '--surface', surface_raised: '--surface-raised', surface_sunken: '--surface-sunken', text: '--text', text_muted: '--text-muted', border: '--border', accent: '--accent', accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger' };
@@ -249,11 +251,12 @@ function defaultComponentIds(manifest) {
 function scopeValue(value) { return value === 'per_machine' ? 'per_machine' : 'per_user'; }
 function defaultInstallDirectory(manifest, scope) {
   const fallback = scope === 'per_machine' ? 'C:\\Program Files\\{app.id}' : '{localappdata}\\Programs\\{app.id}';
-  return (manifest.install?.default_dir || fallback).replaceAll('{app.id}', manifest.package.id).replaceAll('{localappdata}', '{localappdata}');
+  // {localappdata}/{programfiles}/{programdata}/{app.id} are expanded by the runtime when the install resolves its paths.
+  return (manifest.install?.default_dir || fallback).replaceAll('{app.id}', manifest.package.id);
 }
 function finishActions() {
   const configured = state.manifest.install.finish || state.manifest.finish || [];
-  return configured.map((action, index) => ({ action, index })).filter(({ action }) => action.type === 'run' || action.type === 'open_url' || action.type === 'open_folder');
+  return configured.map((action, index) => ({ action, index }));
 }
 
 function buildVirtualPreview(manifest, text, format) {
@@ -377,7 +380,9 @@ async function showInstaller(pkg) {
   $('installer-title').textContent = manifest.package.name;
   $('trust-card').className = `trust-card ${pkg.trusted ? 'trusted' : 'untrusted'}`;
   $('trust-card').innerHTML = pkg.trusted
-    ? `<strong>Verified payload</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span>`
+    ? (pkg.trust_source === 'manifest'
+      ? `<strong>Self-signed package</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span><br><span class="help">This package pins its own signing key in the manifest; verify the publisher through an independent channel before continuing.</span>`
+      : `<strong>Verified payload</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span>`)
     : '<strong>Trust not established</strong><br>Only continue if this package came from a source you independently trust. Elevated and privileged actions require explicit confirmation.';
   for (const step of ['license', 'components', 'path', 'ready', 'progress', 'finish']) {
     $(`step-list`).querySelector(`[data-step="${step}"]`).hidden = step === 'license' ? !manifest.package?.license?.file : false;
@@ -387,10 +392,10 @@ async function showInstaller(pkg) {
     scope: scopeValue(manifest.install.default_scope), components: [...(defaultComponentIds(manifest) || [])],
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcut.name, shortcut.default_enabled ?? true])),
     createDesktop: true, createStartMenu: true, launchAfterInstall: manifest.install.launch_after_install ?? true,
-    acceptLicense: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
+    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
   };
-  setStep(manifest.license ? 'welcome' : manifest.components.length ? 'components' : 'path');
+  setStep('welcome');
   await loadBranding(pkg.branding);
 }
 
@@ -441,8 +446,31 @@ function renderWelcome() {
 }
 function renderLicense() {
   const license = state.manifest.package.license;
-  let body = '<p class="lede">Review the license before continuing.</p><label class="theme-file-button button secondary small" for="license-file">Open license file</label><input id="license-file" class="sr-only" type="file" accept=".txt,.md,.html,.rtf,text/plain,text/markdown,text/html,application/rtf"><div id="license-content" class="license-box" tabindex="0"></div>';
-  return shell(license.name || 'License agreement', body, `<button class="button primary" type="button" data-action="accept-license" ${state.request.acceptLicense ? '' : 'disabled'}>Accept &amp; continue</button>`);
+  const required = license.require_acceptance !== false;
+  let body = `<p class="lede">${required ? 'Review the license before continuing.' : 'License terms (acceptance is not required for this package).'}</p><label class="theme-file-button button secondary small" for="license-file">Open license file</label><input id="license-file" class="sr-only" type="file" accept=".txt,.md,.html,.rtf,text/plain,text/markdown,text/html,application/rtf"><div id="license-content" class="license-box" tabindex="0"></div>`;
+  const enabled = state.request.licenseAccepted || !required;
+  const label = required ? 'Accept &amp; continue' : 'Continue';
+  return shell(license.name || 'License agreement', body, `<button class="button primary" type="button" data-action="accept-license" ${enabled ? '' : 'disabled'}>${label}</button>`);
+}
+
+function licenseFitsOrScrolled() {
+  const content = $('license-content');
+  return content.scrollHeight <= content.clientHeight + 8
+    || content.scrollTop + content.clientHeight >= content.scrollHeight - 8;
+}
+function enableLicenseButton() {
+  const button = document.querySelector('[data-action="accept-license"]');
+  if (button) {
+    button.disabled = false;
+    button.textContent = 'Accept & continue';
+  }
+}
+function refreshLicenseGate() {
+  const required = state.manifest.package.license.require_acceptance !== false;
+  if (!required || state.request.licenseAccepted || licenseFitsOrScrolled()) {
+    state.request.licenseAccepted = true;
+    enableLicenseButton();
+  }
 }
 function renderComponents() {
   const selected = new Set(state.request.components);
@@ -456,7 +484,7 @@ function renderComponents() {
 }
 function renderPath() {
   const user = state.request.scope === 'per_user';
-  return shell('Installation location', `<p class="lede">Choose who should install the application. Paths are validated by the runtime before any changes.</p><div class="scope-options"><label class="scope-card"><input type="radio" name="scope" value="per_user" ${user ? 'checked' : ''}> <strong>Current user</strong><div class="help">No administrator privileges required.</div></label><label class="scope-card"><input type="radio" name="scope" value="per_machine" ${!user ? 'checked' : ''}> <strong>All users</strong><div class="help">Requires administrator approval (UAC).</div></label></div><label class="field-label" for="install-directory">Destination folder<input id="install-directory" type="text" value="${escapeHtml(state.request.directory)}" autocomplete="off" spellcheck="false"></label><p class="help">The installer creates the folder if necessary. UNC and network paths are rejected.</p><div class="shortcut-list">${(state.manifest.install.shortcuts || []).map((shortcut, index) => `<div class="shortcut-card"><input id="shortcut-${escapeHtml(shortcut.name)}" type="checkbox" data-shortcut="${escapeHtml(shortcut.name)}" ${state.request.shortcuts[shortcut.name] !== false ? 'checked' : ''}><label for="shortcut-${escapeHtml(shortcut.name)}"><strong>${escapeHtml(shortcut.name)}</strong><small>${escapeHtml(shortcut.target || '')}</small></label></div>`).join('')}</div><label class="check-row"><input id="launch-after" type="checkbox" ${state.request.launchAfterInstall ? 'checked' : ''}> Launch ${escapeHtml(state.manifest.package.name)} after installation</label>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+  return shell('Installation location', `<p class="lede">Choose who should install the application. Paths are validated by the runtime before any changes.</p><div class="scope-options"><label class="scope-card"><input type="radio" name="scope" value="per_user" ${user ? 'checked' : ''}> <strong>Current user</strong><div class="help">No administrator privileges required.</div></label><label class="scope-card"><input type="radio" name="scope" value="per_machine" ${!user ? 'checked' : ''}> <strong>All users</strong><div class="help">Requires administrator approval (UAC).</div></label></div><label class="field-label" for="install-directory">Destination folder<input id="install-directory" type="text" value="${escapeHtml(state.request.directory)}" autocomplete="off" spellcheck="false"></label><p class="help">The installer creates the folder if necessary. UNC and network paths are rejected. <code>{localappdata}</code>, <code>{programfiles}</code>, <code>{programdata}</code>, <code>{app.id}</code> and <code>{version}</code> are expanded by the runtime before any change is made.</p><div class="shortcut-list">${(state.manifest.install.shortcuts || []).map((shortcut, index) => `<div class="shortcut-card"><input id="shortcut-${escapeHtml(shortcut.name)}" type="checkbox" data-shortcut="${escapeHtml(shortcut.name)}" ${state.request.shortcuts[shortcut.name] !== false ? 'checked' : ''}><label for="shortcut-${escapeHtml(shortcut.name)}"><strong>${escapeHtml(shortcut.name)}</strong><small>${escapeHtml(shortcut.target || '')}</small></label></div>`).join('')}</div><label class="check-row"><input id="launch-after" type="checkbox" ${state.request.launchAfterInstall ? 'checked' : ''}> Launch ${escapeHtml(state.manifest.package.name)} after installation</label>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
 }
 function renderReady() {
   const manifest = state.manifest;
@@ -531,23 +559,22 @@ function wireStep() {
       const decoded = new TextDecoder().decode(Uint8Array.from(raw, (character) => character.charCodeAt(0)));
       state.fileBodies.license = asset.mime.startsWith('text/html') ? new DOMParser().parseFromString(decoded, 'text/html').body.textContent : decoded;
       $('license-content').textContent = state.fileBodies.license;
-    }).catch((error) => { $('license-content').textContent = `License could not be read: ${errorMessage(error)}`; });
+      refreshLicenseGate();
+    }).catch((error) => { $('license-content').textContent = `License could not be read: ${errorMessage(error)}. Use "Open license file" to review it manually.`; });
     $('license-file').addEventListener('change', async () => {
       try {
         const file = await loadFile('license-file');
         state.fileBodies.license = file.text;
         $('license-content').textContent = file.text;
-        state.request.acceptLicense = true;
+        state.request.licenseAccepted = true;
         document.querySelector('[data-action="accept-license"]').disabled = false;
       } catch (error) { toast(errorMessage(error), true); }
     });
     $('license-content').addEventListener('scroll', () => {
-      if (state.request.acceptLicense) return;
-      if ($('license-content').scrollTop + $('license-content').clientHeight >= $('license-content').scrollHeight - 8) {
-        state.request.acceptLicense = true;
-        const button = document.querySelector('[data-action="accept-license"]');
-        button.disabled = false;
-        button.textContent = 'Accept & continue';
+      if (state.request.licenseAccepted) return;
+      if (licenseFitsOrScrolled()) {
+        state.request.licenseAccepted = true;
+        enableLicenseButton();
       }
     });
   }
@@ -578,21 +605,21 @@ function wireStep() {
     const action = node.dataset.action;
     if (action === 'cancel') await cancelInstall();
     if (action === 'next' || action === 'back') setStep(action === 'next' ? availableSteps()[currentStepIndex() + 1] : availableSteps()[currentStepIndex() - 1]);
-    if (action === 'accept-license') { state.request.acceptLicense = true; setStep('components'); }
+    if (action === 'accept-license') { state.request.licenseAccepted = true; setStep('components'); }
     if (action === 'simulate') { await installOrPreview(true); }
     if (action === 'install') await installOrPreview(false);
     if (action === 'finish') {
       if ($('launch-finish')?.checked) {
         const actions = finishActions();
         const action = actions.find(({ action: candidate }) => candidate.type === 'run') || actions[0];
-        if (action) await invoke('finish_action', { index: action.index, arguments: [] }).catch((error) => toast(errorMessage(error), true));
+        if (action) await invoke('finish_action', { index: action.index, arguments: [], allowUntrusted: state.request.allowUntrusted }).catch((error) => toast(errorMessage(error), true));
       }
       if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
       else window.close();
     }
   }));
   $('installer-step').querySelectorAll('[data-finish-action]').forEach((node) => node.addEventListener('click', async () => {
-    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [] }); toast('Finish action completed.'); }
+    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [], allowUntrusted: state.request.allowUntrusted }); toast('Finish action completed.'); }
     catch (error) { toast(errorMessage(error), true); }
   }));
 }
@@ -672,7 +699,9 @@ async function boot() {
   $('language').value = state.currentLanguage;
   $('theme-select').addEventListener('change', () => {
     if ($('theme-select').value === 'custom') { $('theme-json').click(); return; }
-    document.documentElement.removeAttribute('style'); setTheme($('theme-select').value);
+    document.documentElement.removeAttribute('style');
+    document.getElementById('custom-theme-style')?.remove();
+    setTheme($('theme-select').value);
   });
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }

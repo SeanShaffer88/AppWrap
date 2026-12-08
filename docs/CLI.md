@@ -29,7 +29,7 @@ appwrap --cli validate package.toml [--json]
 appwrap --cli recommend package.toml [--json]
 ```
 
-`keygen` prints the public key and writes the private key locally. Keep private keys out of source control. `validate` parses TOML or JSON, validates the schema, and reports package/file/component counts without reading payload files.
+`keygen` prints the public key and writes the private key locally, protected with Windows DPAPI (current user) and an owner-only ACL on Windows. Plain-hex keys written by older versions remain readable. Keep private keys out of source control. `validate` parses TOML or JSON, validates the schema, and reports package/file/component counts without reading payload files.
 
 ## Compile and inspect
 
@@ -96,10 +96,11 @@ appwrap --cli install Sample-Setup.exe [--silent|--quiet|--silent-update] `
   [--dir folder] [--scope user|machine] [--component id] `
   [--shortcut name=on|off] [--resume] [--simulate] [--launch|--no-launch] `
   [--verbose] [--log file] [--trusted-key hex] [--allow-untrusted] `
+  [--accept-license] `
   [--approve-action id] [--approve-plugin id] [-- app arguments]
 ```
 
-`preview` runs the planner and integrity verification in simulation mode and does not mutate the destination. A per-machine install triggers UAC elevation when necessary. Approval flags are required for privileged actions/plugins; `--allow-untrusted` is an explicit risk decision and should be limited to independently verified packages.
+`preview` runs the planner and integrity verification in simulation mode and does not mutate the destination. A per-machine install triggers UAC elevation when necessary. Approval flags are required for privileged actions/plugins; `--allow-untrusted` is an explicit risk decision and should be limited to independently verified packages. When the manifest requires license acceptance and the user has not accepted it, the install fails with an error naming `--accept-license`; acceptance is persisted in the install receipt.
 
 Uninstall uses the original installer or its retained staging assets:
 
@@ -135,10 +136,10 @@ The delta format copies matching 4 KiB blocks and stores authenticated literals 
 
 ```powershell
 appwrap --cli telemetry status|enable|disable|clear [--directory folder]
-appwrap --cli finish Sample-Setup.exe 0 [-- arguments]
+appwrap --cli finish Sample-Setup.exe 0 [--allow-untrusted] [-- arguments]
 ```
 
-Telemetry is local-only and off by default. Finish-action indices are zero-based and refer to the manifest finish-action list.
+Telemetry is local-only and off by default. Finish-action indices are zero-based and refer to the manifest finish-action list. Finish actions re-validate their target against the receipt-rooted installation and require the payload signer to be pinned (externally or via the manifest); pass `--allow-untrusted` only for independently verified packages.
 
 ## Exit codes
 

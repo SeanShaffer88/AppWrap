@@ -1,0 +1,64 @@
+name: Verify published release
+
+# Read-only verification of a published GitHub release: exactly the two
+# expected assets, SHA-256 hashes, and (optionally) Authenticode status and
+# signer subject. Dispatch it instead of trusting release notes:
+#   gh workflow run verify-release.yml -f release_tag=v1.4.0 \
+#     -f expected_setup_sha256=... -f expected_portable_sha256=...
+# Nothing in the release is modified; this workflow only downloads and checks.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag of the release to verify (for example v1.4.0)'
+        required: true
+        type: string
+      expected_setup_sha256:
+        description: 'Expected SHA-256 of AppWrap-<version>-x64-Setup.exe (lowercase hex)'
+        required: true
+        type: string
+      expected_portable_sha256:
+        description: 'Expected SHA-256 of AppWrap-<version>-x64-Portable.paf.exe (lowercase hex)'
+        required: true
+        type: string
+      require_authenticode:
+        description: 'Fail unless both assets carry a valid Authenticode signature'
+        required: false
+        default: false
+        type: boolean
+      expected_subject:
+        description: 'RFC 2253 signer subject to require when require_authenticode is true'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Verify release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SETUP_SHA: ${{ inputs.expected_setup_sha256 }}
+          PORTABLE_SHA: ${{ inputs.expected_portable_sha256 }}
+          REQUIRE_AUTHENTICODE: ${{ inputs.require_authenticode }}
+          EXPECTED_SUBJECT: ${{ inputs.expected_subject }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $params = @{
+            ReleaseTag = $env:RELEASE_TAG
+            ExpectedSetupSha256 = $env:SETUP_SHA
+            ExpectedPortableSha256 = $env:PORTABLE_SHA
+          }
+          if ($env:REQUIRE_AUTHENTICODE -eq 'true') {
+            $params.RequireAuthenticode = $true
+            if ($env:EXPECTED_SUBJECT) { $params.ExpectedSubject = $env:EXPECTED_SUBJECT }
+          }
+          ./scripts/verify-release-assets.ps1 @params

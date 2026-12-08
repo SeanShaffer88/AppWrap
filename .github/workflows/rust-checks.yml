@@ -11,15 +11,32 @@ jobs:
   linux-core:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
       - name: Format
         run: cargo fmt --all -- --check
       - name: Core, compiler, and portable launcher tests
-        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher 2>&1 | tee linux-test-output.txt
+          testExit=${PIPESTATUS[0]}
+          if [ "$testExit" -ne 0 ]; then
+            grep -Ei 'error|failed|panicked|not found|could not compile' linux-test-output.txt | sort -u | head -12 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              line=${line//$'\n'/'%0A'}
+              echo "::error::$line"
+            done
+            exit "$testExit"
+          fi
       - name: Portable packaging inputs
         run: python3 scripts/test-portable-packaging.py
+      - name: UI contrast and high-contrast tokens
+        run: node scripts/test-ui-contrast.mjs
+      - name: UI accessibility structure
+        run: node scripts/test-ui-a11y.mjs
       - name: UI syntax
         run: |
           node --check ui/app.js
@@ -29,11 +46,11 @@ jobs:
   windows-workspace:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
       - name: Format
         run: cargo fmt --all -- --check
       - name: Portable packaging inputs
@@ -155,7 +172,7 @@ jobs:
           }
       - name: Upload Windows diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-diagnostics
           path: |
@@ -165,7 +182,7 @@ jobs:
             windows-smoke-output.txt
             windows-lifecycle-output.txt
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: appwrap-windows-x64
           path: |

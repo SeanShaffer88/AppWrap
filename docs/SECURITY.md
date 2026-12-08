@@ -4,7 +4,9 @@
 
 Package manifests, payload files, plugins, branding assets, custom actions, and local update feeds are untrusted input. The compiler verifies source paths and declared hashes before archive creation. The runtime verifies the complete embedded archive before staging or host mutation.
 
-The embedded Ed25519 key identifies the package signer. Pin the public key with `--trusted-key` or the installer UI trust mechanism. An unpinned signature proves internal consistency, not publisher identity. Authenticode signing is recommended for distribution but remains a separate Windows trust signal.
+The embedded Ed25519 key identifies the package signer. Pin the public key with `--trusted-key` or the installer UI trust mechanism. An unpinned signature proves internal consistency, not publisher identity. Authenticode signing is recommended for distribution but remains a separate Windows trust signal; the release pipeline can apply it with the secret-gated `sign-release.yml` workflow (see `docs/RELEASE-SIGNING.md`), and CI verifies hashes after download.
+
+One authorization layer (`crates/runtime/src/policy.rs`) gates install, finish, update, and rollback: payload-signature requirements, per-user/per-machine receipt scope and root resolution, app id and version binding, approval rules, elevation rules, and SYSTEM restrictions are all enforced there rather than per call site. Ambiguous or corrupt receipts fail closed.
 
 ## Path and resource safety
 
@@ -13,17 +15,17 @@ The embedded Ed25519 key identifies the package signer. Pin the public key with 
 - Extraction verifies chunk hashes, ordering, sizes, full-file hashes, and archive length.
 - File reads are bounded; archive chunk sizes are limited to 64 MiB.
 - Destination roots are canonicalized where they exist and checked before extraction.
-- Process execution uses argument vectors. Package-authored strings are not interpolated into a shell command.
+- Process execution uses argument vectors. Package-authored strings are not interpolated into a shell command. Child-process output is drained into capped memory, and timeouts terminate the Windows process tree.
 
 ## Privileged operations
 
-Per-machine installation requires elevation. Actions with `require_approval`, elevated/system run-as, PowerShell, plugins, services, firewall changes, and registry/environment mutations require explicit approval. The UI displays the action kind and run-as identity before approval.
+Per-machine installation requires elevation. Actions with `require_approval`, elevated/system run-as, PowerShell, plugins, services, firewall changes, and registry/environment mutations require explicit approval. The UI displays the action kind and run-as identity before approval. Finish actions launch only re-validated token-rooted or relative paths inside installation or well-known roots (`{app}`, `{localappdata}`, `{programdata}`, `{programfiles}`), open URLs restricted to credential-free http(s), and refuse privileged/custom execution without explicit confirmation.
 
 WebView2 bootstrap assets are accepted only from the signed archive. Optional WebView2 configurations fail closed when the UI cannot be provided.
 
 ## Rollback and update safety
 
-Registry/environment/integration state is snapshotted before mutation. Install journals and staging data support restoration after failure. Updates require signed local packages; rollback selects only versions older than the installed version. Atomic publication preserves the previous output if rename fails.
+Registry/environment/integration state is snapshotted before mutation. Install journals and staging data support restoration after failure. Updates require signed local packages; rollback selects only versions older than the installed version. Atomic publication preserves the previous output if rename fails. Updates resolve the receipt-bound installation scope and root rather than trusting CLI arguments, and they carry the installed receipt's license acceptance forward. License acceptance is enforced when the manifest requires it and recorded in receipts.
 
 ## MCP and CLI automation boundary
 

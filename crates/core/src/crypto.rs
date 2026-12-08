@@ -9,6 +9,8 @@ use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use crate::archive::ArchiveCipher;
 use crate::error::IoContext;
@@ -23,9 +25,138 @@ pub fn generate_signing_key() -> [u8; 32] {
     bytes
 }
 
+/// Magic prefix marking a signing key whose hex payload is protected with
+/// Windows DPAPI (current-user scope, no UI). Plain keys written by older
+/// versions (32 raw bytes or 64 hex characters) remain readable.
+#[cfg(windows)]
+const DPAPI_MAGIC: &[u8] = b"APPWRAP-DPAPI1\n";
+
+#[cfg(windows)]
+mod dpapi {
+    use super::{Error, Result};
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *const c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h: *mut c_void) -> *mut c_void;
+    }
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+    pub fn protect(data: &[u8]) -> Result<Vec<u8>> {
+        let input = DataBlob {
+            cb_data: data.len() as u32,
+            pb_data: data.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &input,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 {
+            return Err(Error::Crypto(
+                "Windows DPAPI failed to protect the signing key".into(),
+            ));
+        }
+        let bytes = unsafe {
+            let slice = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize);
+            let bytes = slice.to_vec();
+            LocalFree(output.pb_data as *mut c_void);
+            bytes
+        };
+        Ok(bytes)
+    }
+
+    pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
+        let input = DataBlob {
+            cb_data: data.len() as u32,
+            pb_data: data.as_ptr() as *mut u8,
+        };
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 {
+            return Err(Error::Crypto(
+                "Windows DPAPI could not unprotect the signing key (wrong user or machine?)".into(),
+            ));
+        }
+        let bytes = unsafe {
+            let slice = std::slice::from_raw_parts(output.pb_data, output.cb_data as usize);
+            let bytes = slice.to_vec();
+            LocalFree(output.pb_data as *mut c_void);
+            bytes
+        };
+        Ok(bytes)
+    }
+}
+
 pub fn parse_signing_key(path: impl AsRef<Path>) -> Result<SigningKey> {
     let path = path.as_ref();
     let bytes = fs::read(path).context(path)?;
+    #[cfg(windows)]
+    let bytes = if bytes.starts_with(DPAPI_MAGIC) {
+        dpapi::unprotect(&bytes[DPAPI_MAGIC.len()..])?
+    } else {
+        bytes
+    };
+    #[cfg(not(windows))]
+    if bytes.starts_with(b"APPWRAP-DPAPI1\n") {
+        return Err(Error::Crypto(
+            "signing key is protected with Windows DPAPI and cannot be opened on this platform"
+                .into(),
+        ));
+    }
     let bytes = if bytes.len() == 32 {
         bytes
     } else {
@@ -47,11 +178,67 @@ pub fn save_signing_key(path: impl AsRef<Path>, key: &SigningKey) -> Result<()> 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).context(parent)?;
     }
-    fs::write(path, hex::encode(key.to_bytes())).context(path)?;
-    #[cfg(unix)]
+    let hex_key = hex::encode(key.to_bytes());
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).context(path)?;
+        let mut protected = DPAPI_MAGIC.to_vec();
+        protected.extend_from_slice(&dpapi::protect(hex_key.as_bytes())?);
+        fs::write(path, &protected).context(path)?;
+        restrict_key_acl(path)?;
+    }
+    #[cfg(not(windows))]
+    {
+        fs::write(path, hex_key).context(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).context(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Restricts a Windows signing-key file to the current user (and inherited
+/// entries removed) with `icacls.exe` resolved explicitly from the system
+/// directory instead of `PATH`. Signing keys written before this protection
+/// existed are not re-ACLed automatically; regenerate them with `keygen`.
+#[cfg(windows)]
+fn restrict_key_acl(path: &Path) -> Result<()> {
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let icacls = system_root.join("System32").join("icacls.exe");
+    if !icacls.is_file() {
+        return Err(Error::message(
+            "icacls.exe was not found in the system directory; refusing to leave the signing key readable by others",
+        ));
+    }
+    let username = std::env::var("USERNAME").unwrap_or_else(|_| String::from(""));
+    if username.trim().is_empty() {
+        return Err(Error::message(
+            "USERNAME is not set; refusing to leave the signing key without an owner-only ACL",
+        ));
+    }
+    let account = match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.trim().is_empty() => format!("{domain}\\{username}:(F)"),
+        _ => format!("{username}:(F)"),
+    };
+    let status = std::process::Command::new(&icacls)
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(&account)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|source| Error::Io {
+            path: icacls,
+            source,
+        })?;
+    if !status.success() {
+        return Err(Error::message(format!(
+            "icacls failed to restrict the signing key ACL ({status})"
+        )));
     }
     Ok(())
 }
@@ -148,6 +335,26 @@ pub fn constant_time_hex_eq(left: &[u8], right_hex: &str) -> bool {
 mod tests {
     use super::*;
     use crate::manifest::HardwareBinding;
+
+    #[cfg(windows)]
+    #[test]
+    fn signing_key_is_dpapi_protected_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("appwrap-dpapi-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.key");
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        save_signing_key(&path, &key).unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert!(raw.starts_with(b"APPWRAP-DPAPI1\n"));
+        // The hex payload is no longer present in plain text.
+        let plaintext_hex = b"0707070707070707070707070707070707070707070707070707070707070707";
+        assert!(!raw
+            .windows(64)
+            .any(|window| window == plaintext_hex.as_slice()));
+        let loaded = parse_signing_key(&path).unwrap();
+        assert_eq!(loaded.to_bytes(), key.to_bytes());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn hardware_key_is_bound_and_authenticated() {

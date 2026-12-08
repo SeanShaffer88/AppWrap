@@ -20,7 +20,7 @@ impl InstallPaths {
         _version: &Version,
     ) -> Result<Self> {
         let root = match custom {
-            Some(path) => expand_user_path(path)?,
+            Some(path) => expand_install_root(path, app_id, _version)?,
             None => default_install_root(scope, app_id, _version)?,
         };
         if root.as_os_str().is_empty() || root.file_name().is_none() {
@@ -105,6 +105,43 @@ pub fn program_files() -> Result<PathBuf> {
         .ok_or_else(|| Error::message("Program Files is not available"))
 }
 
+/// Expands the install-root tokens allowed in `install.default_dir` and in
+/// user-supplied roots: `{app.id}`, `{version}`, `{localappdata}`,
+/// `{programfiles}`, and `{programdata}`. `~` expands to the user's home.
+/// Unknown tokens are rejected so a literal `{...}` folder can never be
+/// created on disk.
+pub fn expand_install_root(
+    path: impl AsRef<Path>,
+    app_id: &str,
+    version: &Version,
+) -> Result<PathBuf> {
+    let text = path.as_ref().to_string_lossy().into_owned();
+    let mut expanded = text
+        .replace("{app.id}", app_id)
+        .replace("{version}", &version.to_string());
+    // Resolve each remaining token lazily so roots that do not reference a
+    // well-known folder do not fail just because that folder is unavailable.
+    for token in ["{localappdata}", "{programfiles}", "{programdata}"] {
+        if !expanded.contains(token) {
+            continue;
+        }
+        let resolved = match token {
+            "{localappdata}" => local_app_data()?,
+            "{programfiles}" => program_files()?,
+            _ => program_data()?,
+        }
+        .to_string_lossy()
+        .into_owned();
+        expanded = expanded.replace(token, &resolved);
+    }
+    if expanded.contains('{') || expanded.contains('}') {
+        return Err(Error::Validation(format!(
+            "installation root contains an unknown token: {expanded}"
+        )));
+    }
+    expand_user_path(&expanded)
+}
+
 pub fn expand_user_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     let path = path.as_ref();
     let text = path.to_string_lossy();
@@ -175,6 +212,36 @@ pub fn safe_file_name(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_root_expansion_expands_known_tokens() {
+        let version = Version::parse("1.2.3").unwrap();
+        let local = local_app_data().expect("local app data");
+        let expanded = expand_install_root("{localappdata}/Programs/{app.id}", "demo", &version)
+            .expect("expand");
+        assert!(
+            expanded.starts_with(&local),
+            "expanded root must stay below the token root: {expanded:?}"
+        );
+        assert!(expanded
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("Programs/demo"));
+
+        let versioned = expand_install_root("{localappdata}/demo/{version}", "demo", &version)
+            .expect("expand version");
+        assert!(versioned.to_string_lossy().contains("1.2.3"));
+    }
+
+    #[test]
+    fn install_root_expansion_rejects_unknown_tokens() {
+        let version = Version::parse("1.2.3").unwrap();
+        assert!(expand_install_root("{bogus}/app", "demo", &version).is_err());
+        assert!(expand_install_root("{app.name}/app", "demo", &version).is_err());
+        // Plain (token-free) roots pass through unchanged.
+        let plain = expand_install_root("relative/demo", "demo", &version).expect("plain");
+        assert_eq!(plain, PathBuf::from("relative/demo"));
+    }
 
     #[test]
     fn token_expansion_is_deterministic() {
