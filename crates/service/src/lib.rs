@@ -623,7 +623,9 @@ pub fn scan_source_folder(source_root: String) -> Result<serde_json::Value> {
                 walk(root, &path, files)?;
             } else if kind.is_file() {
                 let metadata = entry.metadata().map_err(|source| io(&path, source))?;
-                let relative = path.strip_prefix(root).map_err(|source| io(&path, source))?;
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(|source| io(&path, source))?;
                 files.push(serde_json::json!({
                     "source": relative.to_string_lossy().replace('/', "\\"),
                     "size": metadata.len()
