@@ -5,6 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "PortableApps.com-format launcher for AppWrap"
+build = "build.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[build-dependencies]
+embed-resource = "3.0"
 
 [[bin]]
 name = "AppWrapPortable"

@@ -1,10 +1,13 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$Executable
+    [string]$Executable,
+    [string]$RuntimeTemplate
 )
 
 $ErrorActionPreference = 'Stop'
 $resolved = (Resolve-Path $Executable).Path
+if ([string]::IsNullOrWhiteSpace($RuntimeTemplate)) { $RuntimeTemplate = $resolved }
+$runtimeTemplatePath = (Resolve-Path $RuntimeTemplate).Path
 $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("appwrap-mcp-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temporary | Out-Null
 $source = Join-Path $temporary 'source'
@@ -68,7 +71,7 @@ try {
     if ($keygen.result.isError) { throw "MCP keygen failed: $($keygen.result.content[0].text)" }
     $trustedKey = $keygen.result.structuredContent.public_key
 
-    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 6; method = 'tools/call'; params = @{ name = 'compile_package'; arguments = @{ manifest = $manifest; source_root = $source; output = $installer; runtime_template = $resolved; signing_key = $signingKey; key_id = 'release' } } } | ConvertTo-Json -Depth 8 -Compress))
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 6; method = 'tools/call'; params = @{ name = 'compile_package'; arguments = @{ manifest = $manifest; source_root = $source; output = $installer; runtime_template = $runtimeTemplatePath; signing_key = $signingKey; key_id = 'release' } } } | ConvertTo-Json -Depth 8 -Compress))
     $build = Read-Response $process 6
     if ($build.result.isError) { throw "MCP compile failed: $($build.result.content[0].text)" }
     if (-not (Test-Path $installer)) { throw 'MCP compile did not produce an installer.' }

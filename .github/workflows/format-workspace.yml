@@ -22,15 +22,18 @@ jobs:
       - name: Format Rust sources
         shell: bash
         run: |
+          set -o pipefail
           cargo fmt --all 2>&1 | tee rustfmt-output.txt
-          $formatExit = ${PIPESTATUS[0]}
-          if ($formatExit -ne 0) {
-            Get-Content rustfmt-output.txt | Where-Object { $_ -match '(?i)error|failed|could not|not found' } | Select-Object -First 12 | ForEach-Object {
-              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              "::error::$message"
-            }
-          }
-          exit $formatExit
+          formatExit=${PIPESTATUS[0]}
+          if [ "$formatExit" -ne 0 ]; then
+            grep -Ei 'error|failed|could not|not found' rustfmt-output.txt | head -12 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              line=${line//$'\n'/'%0A'}
+              echo "::error::$line"
+            done
+          fi
+          exit "$formatExit"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

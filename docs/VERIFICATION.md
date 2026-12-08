@@ -33,6 +33,15 @@ The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler
 - MCP is implemented directly as a small JSON-RPC stdio adapter with no SDK or network dependency. It reuses the public CLI for every command rather than duplicating compiler/runtime behavior.
 - The UI suites were rerun after adding **Open local run.log…** and passed. Native Windows execution of MCP and the desktop crash hook remains a CI/release-qualification item.
 
+### v1.3.0 portable packaging checks
+
+- The portable release asset is `AppWrap-v<version>-x64-Portable.paf.exe`; the ZIP is retained only as local inspection evidence.
+- `scripts/prepare_paf_installer.ps1` verifies official PortableApps.com Installer 3.9.26 against SHA-256 `819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa` and extracts it inertly with 7-Zip.
+- `scripts/package_release.py` builds the PAF with the official installer, then verifies its PE/product identity, required PortableApps.com layout, unique AppID, 16/32/75/128/256 icons, launcher/runtime/loader hashes, source/license files, and embedded custom banner.
+- The custom welcome/finish left-pane image is 328×628 and must match `$PLUGINSDIR/modern-wizard.bmp` in the generated PAF byte-for-byte.
+- `scripts/test-portable-launcher.ps1` is configured to execute the Windows launcher and verify package-local logging, stale-session recovery, temporary cleanup, descendant termination after parent exit, and MCP stdio forwarding.
+- These checks are implemented but the tagged v1.3.0 Windows CI/release run must be observed before claiming they passed. The generated PAF wizard itself is not executed by the packaging script.
+
 ### Pre-release v1.1.0 Windows-GNU candidate artifacts
 
 The following hashes record the earlier Linux cross-build candidate. The published v1.1.0 assets are rebuilt by the Windows release workflow; their final SHA-256 values are recorded in the GitHub release body.
@@ -101,6 +110,8 @@ Run on clean Windows 10 and Windows 11 x64 hosts with MSVC:
 10. Plugin approval, ABI mismatch, hash mismatch, and panic isolation.
 11. Long paths, Unicode paths, locked files, antivirus interference, and low-disk conditions.
 12. Accessibility, localization, themes, and browser/Tauri UI smoke tests.
+13. Install the generated `.paf.exe` through its wizard, confirm the custom left-pane banner, launch/exit the portable app, upgrade over an existing package with `Data` preserved, relocate the folder, and uninstall it.
+14. Run two portable launchers concurrently and interrupt one; confirm the surviving session is not cleaned up and the interrupted session is recovered on the next launch.
 
 ## Known limitations
 

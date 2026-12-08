@@ -1,12 +1,13 @@
 # AppWrap v1.3.0
 
-Automation release for the guided Windows installer compiler. The icon and
-exactly-two-assets release packaging are unchanged.
+Automation release for the guided Windows installer compiler. The new AppWrap
+icon is used by the desktop app, portable launcher, and portable installer. The
+release still contains exactly two assets.
 
 ## Included
 
 - `AppWrap-v1.3.0-x64-Setup.exe` — per-user Windows installer.
-- `AppWrap-v1.3.0-x64-Portable.zip` — PortableApps.com-format package; extract it and run `AppWrapPortable.exe`.
+- `AppWrap-v1.3.0-x64-Portable.paf.exe` — real PortableApps.com installer with a custom AppWrap left-pane banner; install it and run `AppWrapPortable.exe`.
 
 ## Added
 
@@ -17,6 +18,8 @@ exactly-two-assets release packaging are unchanged.
 - **Structured failures:** stable core error categories, redacted JSON CLI error envelopes, and structured MCP tool failures preserve codes, messages, and relevant context. Headless elevation requirements never launch UAC or a hidden process.
 - **Local diagnostics:** timestamped, secret-redacted `%LOCALAPPDATA%\AppWrap\Logs\run.log`, bounded log-tail reads, Studio **Open local run.log…**, and desktop-only crash-log opening. CLI/MCP/CI do not pop windows.
 - **Atomic template/receipt output:** complete writes are staged beside the destination before replacement; existing files still require explicit overwrite from the CLI.
+- **Portable lifecycle:** the launcher uses the new icon, a Windows kill-on-close process job, concurrent-session coordination, stale-session recovery, package-local state, and exit cleanup that preserves settings/logs while removing temporary and WebView2 state.
+- **PortableApps.com installer:** the portable asset is now a verified `.paf.exe` built with official PortableApps.com Installer 3.9.26 and a custom 328×628 AppWrap welcome/finish banner.
 
 ## Engineering safeguards
 
@@ -31,7 +34,7 @@ exactly-two-assets release packaging are unchanged.
 - Windows CI runs core, compiler, plugin API, portable launcher, runtime, shared service, and CLI tests.
 - The Windows release binary is exercised through an MCP stdio smoke test: initialize, tool discovery, source scan, structured failure, key generation, compilation, embedded-signer verification, receipt verification, and clean EOF shutdown.
 - Browser suites passed the Standard first-run build, Expert changes, actionable failure recovery, preview, quality checks, dry-run sandbox, receipts, compact layout, and generated-installer controls.
-- The release workflow retains MSVC release builds, embedded frontend/capability checks, installer-overlay verification, portable checksums, and exactly two published assets.
+- The release workflow retains MSVC release builds, embedded frontend/capability checks, installer-overlay verification, portable-launcher lifecycle tests, PAF structure/banner hash verification, and exactly two published assets.
 - Full implementation and remaining qualifications are documented in `docs/VERIFICATION.md` and `ROADMAP.md`.
 
 ## Limits

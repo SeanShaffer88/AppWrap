@@ -16,8 +16,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Core and compiler tests
-        run: cargo test --locked -p appwrap-core -p appwrap-compiler
+      - name: Core, compiler, and portable launcher tests
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher
+      - name: Portable packaging inputs
+        run: python3 scripts/test-portable-packaging.py
       - name: UI syntax
         run: |
           node --check ui/app.js
@@ -34,6 +36,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Portable packaging inputs
+        shell: pwsh
+        run: python scripts/test-portable-packaging.py
       - name: Verify embedded frontend feature
         shell: pwsh
         run: |
@@ -62,7 +67,7 @@ jobs:
       - name: Library tests
         shell: pwsh
         run: |
-          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-cli > windows-test-output.txt 2>&1"
+          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
           $testExit = $LASTEXITCODE
           Get-Content windows-test-output.txt | Write-Host
           if ($testExit -ne 0) {
@@ -123,6 +128,9 @@ jobs:
       - name: CLI and MCP stdio smoke test
         shell: pwsh
         run: ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe
+      - name: Portable launcher lifecycle smoke test
+        shell: pwsh
+        run: ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe
       - uses: actions/upload-artifact@v4
         with:
           name: appwrap-windows-x64

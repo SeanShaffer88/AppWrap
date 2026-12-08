@@ -77,6 +77,14 @@ jobs:
         shell: pwsh
         run: ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe
 
+      - name: Verify portable launcher lifecycle
+        shell: pwsh
+        run: ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe
+
+      - name: Prepare official PortableApps.com Installer
+        shell: pwsh
+        run: ./scripts/prepare_paf_installer.ps1 -Destination "$env:RUNNER_TEMP/paf-tool" -Force
+
       - name: Build release tools
         run: cargo build --locked -p appwrap-compiler --example build_release_installer --example verify_release_installer
 
@@ -112,10 +120,20 @@ jobs:
             --webview2-loader target/release/WebView2Loader.dll `
             --installer-compiler target/debug/examples/build_release_installer.exe `
             --installer-verifier target/debug/examples/verify_release_installer.exe `
+            --paf-tool "$env:RUNNER_TEMP/paf-tool" `
             --overwrite
           $inspection = Get-Content artifacts/release/v1.3.0/installer-inspection.json -Raw | ConvertFrom-Json
           if (-not $inspection.trusted) {
             throw "Installer overlay verification failed."
+          }
+          $portable = Get-Content artifacts/release/v1.3.0/portable-inspection.json -Raw | ConvertFrom-Json
+          if ($portable.custom_left_pane_banner.embedded_sha256 -ne $portable.custom_left_pane_banner.sha256) {
+            throw "Portable installer banner verification failed."
+          }
+          $paf = Get-Item artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Portable.paf.exe
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($paf.FullName)
+          if ($version.ProductName -ne 'AppWrap Portable') {
+            throw "Portable installer product identity is invalid: $($version.ProductName)"
           }
 
       - name: Publish exactly two assets
@@ -124,10 +142,10 @@ jobs:
         shell: pwsh
         run: |
           $setup = "artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Setup.exe"
-          $portable = "artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Portable.zip"
+          $portable = "artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Portable.paf.exe"
           $allowed = @(
             "AppWrap-v1.3.0-x64-Setup.exe",
-            "AppWrap-v1.3.0-x64-Portable.zip"
+            "AppWrap-v1.3.0-x64-Portable.paf.exe"
           )
           $release = gh release view v1.3.0 --json assets | ConvertFrom-Json
           foreach ($asset in $release.assets) {
@@ -147,9 +165,9 @@ jobs:
           $notes = (Get-Content packaging/RELEASE-NOTES.md -Raw).TrimEnd()
           $notes += "`n`n## SHA-256`n`n"
           $notes += "- ``AppWrap-v1.3.0-x64-Setup.exe``: ``$setupHash``" + [Environment]::NewLine
-          $notes += "- ``AppWrap-v1.3.0-x64-Portable.zip``: ``$portableHash``" + [Environment]::NewLine
+          $notes += "- ``AppWrap-v1.3.0-x64-Portable.paf.exe``: ``$portableHash``" + [Environment]::NewLine
           $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
           Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
           gh release edit v1.3.0 --draft=false --latest --notes-file $notesPath
           Write-Host "Published AppWrap-v1.3.0-x64-Setup.exe $setupHash"
-          Write-Host "Published AppWrap-v1.3.0-x64-Portable.zip $portableHash"
+          Write-Host "Published AppWrap-v1.3.0-x64-Portable.paf.exe $portableHash"
