@@ -1,8 +1,7 @@
-Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:79
+Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:85
 Line |
-  79 |  … ath $logPath)) { throw "Portable run.log was not created: $logPath" }
-     |                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-     | Portable run.log was not created: \\?\C:\Users\runneradmin\AppData\Local\Temp\AppWrap Portable Test
-     | 04137bfc640d4059bdefc48e6ab99a9e\Data\AppData\Local\AppWrap\Logs\run.log
+  85 |  … logPath)) { throw 'Portable cleanup removed persistent diagnostics.'  …
+     |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Portable cleanup removed persistent diagnostics.
 
 
