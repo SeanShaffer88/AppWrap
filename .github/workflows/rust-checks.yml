@@ -103,6 +103,13 @@ jobs:
               $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
               "::error::$message"
             }
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f windows-clippy-output.txt
+            git commit -m "Record Windows clippy diagnostics"
+            git fetch origin $env:GITHUB_REF_NAME
+            git rebase "origin/$env:GITHUB_REF_NAME"
+            git push origin "HEAD:$env:GITHUB_REF_NAME"
             exit $clippyExit
           }
       - name: Upload Windows diagnostics
