@@ -1,6 +1,6 @@
 # Verification status
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-07.
 
 ## Completed in this workspace
 
@@ -16,6 +16,22 @@ Last updated: 2026-12-08.
 - Standalone `rustfmt --edition 2021 --check` passed for all Rust sources. The `cargo fmt` subcommand is not installed in this sandbox.
 
 The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler, linker, resource, and archive wrappers. They validate Rust type/config integration and PE production in this environment; they do **not** validate MSVC linking, GNU binutils behavior, or Windows runtime behavior.
+
+### v1.2.0 and v1.2.1 publication
+
+- Both versions completed the Windows MSVC release workflow and Rust checks successfully.
+- Both public releases contain exactly `AppWrap-v<version>-x64-Setup.exe` and `AppWrap-v<version>-x64-Portable.zip`; final SHA-256 values are recorded in the corresponding release bodies.
+- v1.2.0 release run: `47968957091`; Rust checks: `47968957057`.
+- v1.2.1 release run: `47971001719`; Rust checks: `47971001625` and `47970998527`.
+- After the v1.2.1 Studio IPC fixes, the browser suites passed Standard first-run build, Expert changes, actionable failure recovery, preview, quality, dry-run sandbox, receipts, compact layout, and generated-installer controls.
+- These results qualify build/package/UI orchestration only, not the real Windows installer lifecycle.
+
+### v1.3.0 automation checks
+
+- New headless services, CLI command parity, redacted run.log, structured errors, and embedded MCP stdio transport are implemented in commit `4df0cde`.
+- The Windows Rust-checks workflow now tests `appwrap-service` and `appwrap-cli` and runs `scripts/test-cli-mcp.ps1` against the release binary. The smoke test covers initialization, tool discovery, source scan, structured failure, key generation, MCP compilation, embedded-signer verification, receipt verification, and EOF shutdown.
+- MCP is implemented directly as a small JSON-RPC stdio adapter with no SDK or network dependency. It reuses the public CLI for every command rather than duplicating compiler/runtime behavior.
+- The UI suites were rerun after adding **Open local run.log…** and passed. Native Windows execution of MCP and the desktop crash hook remains a CI/release-qualification item.
 
 ### Pre-release v1.1.0 Windows-GNU candidate artifacts
 
@@ -89,7 +105,7 @@ Run on clean Windows 10 and Windows 11 x64 hosts with MSVC:
 ## Known limitations
 
 - No Windows execution, elevation, WebView2, service, firewall, plugin-loading, hardware-binding, rollback, update, or installer-lifecycle behavior has been qualified on real Windows.
-- No MSVC build or link has been performed.
+- MSVC release builds and packaging passed for v1.2.0/v1.2.1; v1.3.0 native automation results must be confirmed from its tagged CI run before publication.
 - No Authenticode signing or verification has been performed.
 - Native Linux Tauri checking remains blocked by missing `pkg-config` and GLib/GTK/WebKit development packages.
 - Linux/macOS runtime stubs intentionally return unsupported errors.
