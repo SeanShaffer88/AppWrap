@@ -10,6 +10,7 @@ Last updated: 2026-12-07.
 - Full root `cargo check --offline --workspace --all-targets --target x86_64-pc-windows-gnu` passed for v1.1.0, including both release-tooling examples.
 - Windows-GNU debug and optimized release cross-builds of `appwrap` passed; the optimized v1.1.0 build also produced `AppWrapPortable.exe`.
 - JavaScript syntax check: `node --check ui/app.js`.
+- Windows CI verifies that Tauri's `custom-protocol` feature is enabled so release builds embed the frontend instead of navigating to the development server.
 - UI JSON and shipped/example TOML parsing passed.
 - Standalone `rustfmt --edition 2021 --check` passed for all Rust sources. The `cargo fmt` subcommand is not installed in this sandbox.
 

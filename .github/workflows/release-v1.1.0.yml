@@ -40,6 +40,14 @@ jobs:
             throw "Tag v1.1.0 does not match the checked-out commit."
           }
 
+      - name: Verify embedded frontend feature
+        shell: pwsh
+        run: |
+          $features = cargo tree --locked -e features -i tauri | Out-String
+          if ($features -notmatch 'custom-protocol') {
+            throw "Tauri custom-protocol must be enabled so release builds embed the UI."
+          }
+
       - name: Build Windows x64 release
         run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
 
