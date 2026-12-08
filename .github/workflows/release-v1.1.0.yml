@@ -48,6 +48,21 @@ jobs:
             throw "Tauri custom-protocol must be enabled so release builds embed the UI."
           }
 
+      - name: Verify Tauri capabilities
+        shell: pwsh
+        run: |
+          $capability = Get-Content src-tauri/capabilities/appwrap.json -Raw | ConvertFrom-Json
+          $required = @(
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-close"
+          )
+          foreach ($permission in $required) {
+            if ($capability.permissions -notcontains $permission) {
+              throw "Missing Tauri permission: $permission"
+            }
+          }
+
       - name: Build Windows x64 release
         run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
 

@@ -11,6 +11,7 @@ Last updated: 2026-12-07.
 - Windows-GNU debug and optimized release cross-builds of `appwrap` passed; the optimized v1.1.0 build also produced `AppWrapPortable.exe`.
 - JavaScript syntax check: `node --check ui/app.js`.
 - Windows CI verifies that Tauri's `custom-protocol` feature is enabled so release builds embed the frontend instead of navigating to the development server.
+- Windows CI verifies the main-window capability grants event listen/unlisten and window close permissions required by the UI.
 - UI JSON and shipped/example TOML parsing passed.
 - Standalone `rustfmt --edition 2021 --check` passed for all Rust sources. The `cargo fmt` subcommand is not installed in this sandbox.
 

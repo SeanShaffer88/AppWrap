@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/windows-schema.json",
+  "identifier": "appwrap-main-window",
+  "description": "Permissions required by the AppWrap studio and generated-installer UI.",
+  "windows": ["main"],
+  "platforms": ["windows"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close"
+  ]
+}
