@@ -38,6 +38,20 @@ jobs:
           if ($features -notmatch 'custom-protocol') {
             throw "Tauri custom-protocol must be enabled so release builds embed the UI."
           }
+      - name: Verify Tauri capabilities
+        shell: pwsh
+        run: |
+          $capability = Get-Content src-tauri/capabilities/appwrap.json -Raw | ConvertFrom-Json
+          $required = @(
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-close"
+          )
+          foreach ($permission in $required) {
+            if ($capability.permissions -notcontains $permission) {
+              throw "Missing Tauri permission: $permission"
+            }
+          }
       - name: Library tests
         run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
       - name: Clippy
