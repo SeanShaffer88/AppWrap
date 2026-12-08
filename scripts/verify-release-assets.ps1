@@ -25,8 +25,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$setupName = "AppWrap-$($ReleaseTag.TrimStart('v'))-x64-Setup.exe"
-$portableName = "AppWrap-$($ReleaseTag.TrimStart('v'))-x64-Portable.paf.exe"
+# GitHub Release asset file names retain the tag's leading 'v'
+# (e.g. AppWrap-v1.4.0-x64-Setup.exe), so the tag is used verbatim.
+
+$setupName = "AppWrap-$ReleaseTag-x64-Setup.exe"
+$portableName = "AppWrap-$ReleaseTag-x64-Portable.paf.exe"
 $expected = @{ $setupName = $ExpectedSetupSha256.ToLowerInvariant(); $portableName = $ExpectedPortableSha256.ToLowerInvariant() }
 
 function Get-AuthenticodeSummary([string]$Path) {

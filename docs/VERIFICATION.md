@@ -1,6 +1,35 @@
 # Verification status
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-08.
+
+## v1.4.0 release
+
+- PR #48 (`arena/325b62c6-appwrap`, merge commit `95e138c`) merged the LED
+  dot-matrix progress-bar fill, the v1.4.0 version bump (Cargo workspace,
+  tauri.conf.json, Cargo.lock), the new tag-guarded `release-v1.4.0.yml`
+  workflow, the rewritten v1.4.0 release notes, and updated packaging/docs.
+- CI run 48186976726 (branch, pre-merge) green: windows-workspace and
+  linux-core (format, tests, clippy, MSVC build, CLI/MCP, portable lifecycle,
+  a11y and contrast gates, packaging test suite).
+- Tag `v1.4.0` (annotated, at `95e138c`) pushed 2026-12-08; the
+  `Publish v1.4.0 assets` workflow (run 48188688449) rebuilt the MSVC release,
+  ran CLI/MCP and the portable-launcher lifecycle, packaged the PAF with the
+  pinned PortableApps.com Installer 3.9.26, verified the embedded custom
+  banner byte-for-byte, uploaded exactly two assets, appended their SHA-256
+  digests to the release notes, and un-drafted the release, which is marked
+  Latest (published 2026-12-08T23:47:07Z).
+- Release assets (immutable; published unsigned — no Authenticode certificate
+  is available):
+  - `AppWrap-v1.4.0-x64-Setup.exe` (13,518,628 bytes)
+    SHA-256 `4549e33d928590db253f0c4bd53694392cd831386c2ffbaa8d86f63594629149`
+  - `AppWrap-v1.4.0-x64-Portable.paf.exe` (3,234,676 bytes)
+    SHA-256 `a7eb798987696abedb4a75a4144231e9bb0a272aa9a36fe98922ae30bf180b40`
+- v1.3.0 and v1.3.1 assets were not modified.
+- Note: the read-only `verify-release.yml` dispatch exposed a defect in
+  `scripts/verify-release-assets.ps1` (asset names were built by stripping the
+  tag's leading `v`, but published asset names retain it). The script is
+  fixed to use the tag verbatim; hashes above are self-consistent with the
+  values recorded in the release notes at publish time.
 
 ## Round 4 post-release hardening (unreleased)
 
