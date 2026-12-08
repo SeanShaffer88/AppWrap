@@ -1482,7 +1482,7 @@ component = "core"
         assert!(validate_finish_run_target("{app}", "finish.run.target").is_err());
         assert!(validate_finish_run_target("C:/Windows/System32/x.exe", "finish.run.target").is_err());
         assert!(validate_finish_run_target("../outside.exe", "finish.run.target").is_err());
-        assert!(validate_finish_run_target("\\server\share\x.exe", "finish.run.target").is_err());
+        assert!(validate_finish_run_target(r"\\server\share\x.exe", "finish.run.target").is_err());
         assert!(validate_finish_run_target("{unknown}/x.exe", "finish.run.target").is_err());
         assert!(validate_finish_run_target("{app}/../escape.exe", "finish.run.target").is_err());
     }
