@@ -40,7 +40,16 @@ The Windows-GNU checks and builds used Rust 1.88.0 with local Zig-based compiler
 - `scripts/package_release.py` builds the PAF with the official installer, then verifies its PE/product identity, required PortableApps.com layout, unique AppID, 16/32/75/128/256 icons, launcher/runtime/loader hashes, source/license files, and embedded custom banner.
 - The custom welcome/finish left-pane image is 328×628 and must match `$PLUGINSDIR/modern-wizard.bmp` in the generated PAF byte-for-byte.
 - `scripts/test-portable-launcher.ps1` is configured to execute the Windows launcher and verify package-local logging, stale-session recovery, temporary cleanup, descendant termination after parent exit, and MCP stdio forwarding.
-- These checks are implemented but the tagged v1.3.0 Windows CI/release run must be observed before claiming they passed. The generated PAF wizard itself is not executed by the packaging script.
+- The tagged v1.3.0 Windows release run `48011837936` passed all build, CLI/MCP, portable-lifecycle, installer-preparation, packaging, banner-verification, and exactly-two-asset publication steps. The generated PAF wizard itself is not executed by the packaging script.
+
+### v1.3.1 startup checks
+
+- Startup mode detection now reads only the overlay trailer magic instead of hashing and authenticating the entire executable before the window is created.
+- Environment detection (`rustc --version`), system appearance queries, installer package loading, and asset reads run on Tauri's blocking pool rather than the UI thread.
+- Generated installers load the verified manifest plus icon and banner in one archive-reader pass, avoiding repeated overlay verification during first paint.
+- The installer renders its first step before optional branding completes, and Studio defers optional appearance and initial validation work without blocking first paint.
+- Asset responses use camelCase `dataBase64` serialization to match the frontend contract.
+- The v1.3.1 Windows release workflow repeats the full Rust build, CLI/MCP, portable-lifecycle, PAF packaging, compiled-banner, and exactly-two-asset checks.
 
 ### Pre-release v1.1.0 Windows-GNU candidate artifacts
 
@@ -116,7 +125,7 @@ Run on clean Windows 10 and Windows 11 x64 hosts with MSVC:
 ## Known limitations
 
 - No Windows execution, elevation, WebView2, service, firewall, plugin-loading, hardware-binding, rollback, update, or installer-lifecycle behavior has been qualified on real Windows.
-- MSVC release builds and packaging passed for v1.2.0/v1.2.1; v1.3.0 native automation results must be confirmed from its tagged CI run before publication.
+- MSVC release builds and packaging passed for v1.2.0/v1.2.1/v1.3.0; v1.3.1 repeats the same native automation and packaging checks.
 - No Authenticode signing or verification has been performed.
 - Native Linux Tauri checking remains blocked by missing `pkg-config` and GLib/GTK/WebKit development packages.
 - Linux/macOS runtime stubs intentionally return unsupported errors.
