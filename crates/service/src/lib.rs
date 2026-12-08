@@ -13,6 +13,7 @@ use appwrap_core::integrity::sha256_file;
 use appwrap_core::manifest::{ManifestFormat, PackageManifest};
 use appwrap_core::planner::create_plan;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use appwrap_core::{Error, Result};
 
@@ -712,17 +713,30 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
     let path = PathBuf::from(path);
     let bytes = fs::read(&path).map_err(|source| io(&path, source))?;
     let receipt: serde_json::Value = serde_json::from_slice(&bytes).map_err(Error::from)?;
-    let output = receipt
-        .get("outputs")
-        .and_then(|value| value.get("installer"))
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| Error::Validation("Receipt has no output path".into()))?;
-    let expected = receipt
-        .get("outputs")
-        .and_then(|value| value.get("installerSha256"))
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| Error::Validation("Receipt has no installer hash".into()))?;
-    let actual = hex::encode(sha256_file(output).map_err(Error::from)?);
+    let (output, expected) = if let Some(output) = receipt.get("output").and_then(Value::as_str) {
+        (
+            output,
+            receipt
+                .get("output_sha256")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::Validation("Receipt has no installer hash".into()))?,
+        )
+    } else {
+        (
+            receipt
+                .get("outputs")
+                .and_then(|value| value.get("installer"))
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| Error::Validation("Receipt has no output path".into()))?,
+            receipt
+                .get("outputs")
+                .and_then(|value| value.get("installerSha256"))
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| Error::Validation("Receipt has no installer hash".into()))?,
+        )
+    };
+    let output = PathBuf::from(output);
+    let actual = hex::encode(sha256_file(&output).map_err(Error::from)?);
     Ok(serde_json::json!({
         "path": path.to_string_lossy(), "valid": actual == expected,
         "expectedSha256": expected, "actualSha256": actual
