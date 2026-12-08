@@ -66,6 +66,7 @@ dependencies = [
  "appwrap-core",
  "appwrap-runtime",
  "base64 0.22.1",
+ "hex",
  "serde",
  "serde_json",
  "tauri",

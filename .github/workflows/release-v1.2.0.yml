@@ -73,19 +73,6 @@ jobs:
           cargo build --locked --release -p appwrap -p appwrap-portable-launcher 2>&1 | Tee-Object -FilePath release-build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Preserve release build log
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          if (Test-Path release-build.log) {
-            $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path release-build.log)))
-            @{ message = "Temporary v1.2.0 compiler diagnostics"; content = $content; branch = "arena/325b62c6-appwrap" } |
-              ConvertTo-Json -Compress |
-              gh api --method PUT "repos/$env:GITHUB_REPOSITORY/contents/release-diagnostic.log" --input -
-          }
-
       - name: Build release tools
         run: cargo build --locked -p appwrap-compiler --example build_release_installer --example verify_release_installer
 
