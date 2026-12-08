@@ -36,20 +36,30 @@ jobs:
       - name: Compare native resource linking
         shell: pwsh
         run: |
-          $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
-          if (-not $generated) { throw 'Generated Windows resource was not found.' }
-          Copy-Item $generated.FullName 'reference.rc'
-          Set-Content 'reference.c' 'int main(void) { return 0; }'
-          rc.exe /nologo /fo reference.res reference.rc
-          if ($LASTEXITCODE -ne 0) { throw "Reference resource compilation failed: $LASTEXITCODE" }
-          cl.exe /nologo /Fe:reference.exe reference.c reference.res
-          if ($LASTEXITCODE -ne 0) { throw "Reference executable compilation failed: $LASTEXITCODE" }
+          try {
+            $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
+            if (-not $generated) { throw 'Generated Windows resource was not found.' }
+            Copy-Item $generated.FullName 'reference.rc'
+            Set-Content 'reference.c' 'int main(void) { return 0; }'
+            rc.exe /nologo /fo reference.res reference.rc
+            if ($LASTEXITCODE -ne 0) { throw "Reference resource compilation failed: $LASTEXITCODE" }
+            Copy-Item 'reference.res' 'portable-reference.res'
+            cl.exe /nologo /Fe:reference.exe reference.c reference.res
+            if ($LASTEXITCODE -ne 0) { throw "Reference executable compilation failed: $LASTEXITCODE" }
+            Copy-Item 'reference.exe' 'portable-reference.exe'
+          }
+          catch {
+            $_ | Out-String | Set-Content 'portable-reference-output.txt'
+            Write-Host ($_ | Out-String)
+          }
       - name: Inspect embedded icon and version resource
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'target/release/AppWrapPortable.exe').Path
           $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($launcher)
-          $reference = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'reference.exe').Path)
+          $reference = if (Test-Path 'reference.exe') {
+            [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'reference.exe').Path)
+          } else { $null }
           $resources = Get-ChildItem 'target/release/build/*portable*launcher*/out/*' -Recurse |
             Select-Object FullName, Length
           $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
@@ -64,11 +74,15 @@ jobs:
             $diagnostics += $resources | ForEach-Object { "Resource: $($_.FullName) ($($_.Length) bytes)" }
             $diagnostics += Get-Content $generated.FullName
             $diagnostics | Set-Content 'portable-resource-output.txt'
-            Copy-Item 'reference.exe' 'portable-reference.exe'
-            Copy-Item 'reference.res' 'portable-reference.res'
+            if (Test-Path 'reference.exe') { Copy-Item 'reference.exe' 'portable-reference.exe' }
+            if (Test-Path 'reference.res') { Copy-Item 'reference.res' 'portable-reference.res' }
+            $files = @('portable-resource-output.txt')
+            foreach ($file in @('portable-reference.exe', 'portable-reference.res', 'portable-reference-output.txt')) {
+              if (Test-Path $file) { $files += $file }
+            }
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add -f portable-resource-output.txt portable-reference.exe portable-reference.res
+            git add -f $files
             git commit -m 'Record portable launcher resource diagnostics'
             git fetch origin $env:GITHUB_REF_NAME
             git rebase "origin/$env:GITHUB_REF_NAME"
