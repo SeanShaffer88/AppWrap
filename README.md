@@ -2,7 +2,7 @@
 
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
-> **Status:** v1.2.1 packages the Rust/Tauri compiler/runtime rewrite as a per-user installer and a PortableApps.com-format portable ZIP. All 22 platform-neutral tests pass, Windows CI passes library tests, Clippy, and the release build, and the release workflow packages the Windows x64 binaries. The installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and portable package checksums are verified during packaging. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
+> **Status:** v1.3.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation and complete CLI support—as a per-user installer and a PortableApps.com-format portable ZIP. Platform-neutral and Windows automation checks cover the shared services, CLI, and MCP stdio workflow; Windows CI passes library tests, Clippy, and the release build, and the release workflow packages the Windows x64 binaries. The installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and portable package checksums are verified during packaging. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
 
 ## Workspace
 
@@ -12,7 +12,8 @@ AppWrap is an offline-first Windows installer compiler and generated-installer r
 | `appwrap-compiler` | Offline package compilation, atomic publication, build records, signing helpers |
 | `appwrap-runtime` | Transactional install/uninstall, Windows integration, WebView2 preflight, plugin host |
 | `appwrap-plugin-api` | Versioned C ABI with panic/ownership boundaries |
-| `appwrap-cli` | Scriptable compiler and installer commands |
+| `appwrap-cli` | Complete Windows CLI and embedded MCP stdio server |
+| `appwrap-service` | Headless Studio analysis, source scanning, environment, templates, signing-key creation, and receipts |
 | `appwrap-portable-launcher` | PortableApps.com-format launcher with package-local mutable state |
 | `src-tauri` | Windows desktop studio and generated-installer UI |
 
@@ -113,10 +114,10 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The v1.2.1 release contains exactly two assets:
+The v1.3.0 release contains exactly two assets:
 
-- `AppWrap-v1.2.1-x64-Setup.exe`
-- `AppWrap-v1.2.1-x64-Portable.zip` — extract the ZIP and run `AppWrapPortable.exe`.
+- `AppWrap-v1.3.0-x64-Setup.exe`
+- `AppWrap-v1.3.0-x64-Portable.zip` — extract the ZIP and run `AppWrapPortable.exe`.
 
 The portable ZIP follows the PortableApps.com format with `AppInfo`, `App`, and
 `Data` directories. Its MIT-licensed launcher forwards arguments to

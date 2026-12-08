@@ -4,6 +4,7 @@
 //! here avoids adding a network stack or GUI runtime to headless clients. The
 //! adapter exposes the public CLI as the single command boundary, so AI clients
 //! receive exactly the same validation and compiler/runtime behavior as humans.
+//! Start it with `AppWrap.exe --mcp`; stdout carries only protocol frames.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
