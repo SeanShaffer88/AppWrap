@@ -15,10 +15,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "AppWrap Portable Launcher\0"
-            VALUE "InternalName", "AppWrapPortable\0"
-            VALUE "OriginalFilename", "AppWrapPortable.exe\0"
-            VALUE "ProductName", "AppWrap Portable\0"
+            VALUE "FileDescription", "AppWrap Portable Launcher"
+            VALUE "InternalName", "AppWrapPortable"
+            VALUE "OriginalFilename", "AppWrapPortable.exe"
+            VALUE "ProductName", "AppWrap Portable"
         END
     END
     BLOCK "VarFileInfo"

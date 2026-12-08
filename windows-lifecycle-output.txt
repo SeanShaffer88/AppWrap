@@ -1,6 +1,0 @@
-Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:19
-Line |
-  19 |  … ortable') { throw "Portable launcher icon/version resource is missing …
-     |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-     | Portable launcher icon/version resource is missing: 
-
