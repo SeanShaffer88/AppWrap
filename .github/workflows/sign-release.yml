@@ -1,0 +1,106 @@
+name: Sign release artifacts
+
+# Reusable, secret-gated Authenticode signing for AppWrap release artifacts.
+# Nothing is signed and nothing succeeds silently when the signing secrets are
+# missing: the job fails with an explicit message. v1.3.1 was published
+# unsigned; see docs/RELEASE-SIGNING.md before wiring this into a release.
+
+on:
+  workflow_call:
+    inputs:
+      artifacts:
+        description: 'Space-separated list of files to sign'
+        required: true
+        type: string
+      expected_subject:
+        description: 'RFC 2253 subject the signing certificate must carry'
+        required: true
+        type: string
+      timestamp_url:
+        description: 'RFC 3161 timestamp server URL'
+        required: false
+        type: string
+        default: 'http://timestamp.digicert.com'
+    secrets:
+      WINDOWS_SIGNING_CERTIFICATE:
+        description: 'Base64-encoded PFX for the signing certificate'
+        required: false
+      WINDOWS_SIGNING_CERT_PASSWORD:
+        description: 'Password protecting the PFX'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Sign and verify artifacts
+        shell: pwsh
+        env:
+          CERT_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          EXPECTED_SUBJECT: ${{ inputs.expected_subject }}
+          TIMESTAMP_URL: ${{ inputs.timestamp_url }}
+          ARTIFACTS: ${{ inputs.artifacts }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:CERT_BASE64) {
+            throw 'WINDOWS_SIGNING_CERTIFICATE is not configured. Refusing to continue: a signing-labeled job must never publish unsigned binaries.'
+          }
+          $files = $env:ARTIFACTS -split '\s+' | Where-Object { $_ }
+          if (-not $files) { throw 'No artifacts were provided to sign.' }
+          foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file)) { throw "Artifact not found: $file" } }
+
+          $work = Join-Path $env:RUNNER_TEMP 'signing'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $pfx = Join-Path $work 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_BASE64))
+          $password = ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force
+
+          # Restrict the PFX to the current user before use.
+          $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          icacls $pfx /inheritance:r /grant:r "$($identity):(R)" | Out-Null
+
+          try {
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfx, $env:CERT_PASSWORD)
+            if ($cert.Subject -ne $env:EXPECTED_SUBJECT) {
+              throw "Certificate subject '$($cert.Subject)' does not match required '$env:EXPECTED_SUBJECT'."
+            }
+            if ($cert.NotAfter -le (Get-Date)) { throw 'Signing certificate is expired.' }
+
+            $thumbprint = $cert.Thumbprint
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('My', 'CurrentUser')
+            $store.Open('ReadWrite')
+            $store.Add($cert)
+            $store.Close()
+
+            $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe |
+              Where-Object { $_.FullName -match 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw 'signtool.exe not found in the Windows 10 SDK.' }
+
+            foreach ($file in $files) {
+              & $signtool.FullName sign /fd SHA256 /tr $env:TIMESTAMP_URL /td SHA256 /sha1 $thumbprint $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $file (exit $LASTEXITCODE)" }
+            }
+            $store.Open('ReadWrite')
+            $installed = $store.Certificates | Where-Object Thumbprint -eq $thumbprint
+            foreach ($entry in $installed) { $store.Remove($entry) }
+            $store.Close()
+
+            foreach ($file in $files) {
+              & $signtool.FullName verify /pa $file
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $file (exit $LASTEXITCODE)" }
+              $signature = Get-AuthenticodeSignature -FilePath $file
+              if ($signature.Status -ne 'Valid') { throw "Authenticode status for $file is $($signature.Status)" }
+              if ($signature.SignerCertificate.Subject -ne $env:EXPECTED_SUBJECT) {
+                throw "Signature subject mismatch for $file: '$($signature.SignerCertificate.Subject)'"
+              }
+              Write-Host "Signed and verified: $file"
+            }
+          }
+          finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }

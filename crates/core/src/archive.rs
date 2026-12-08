@@ -240,15 +240,26 @@ impl ArchiveReader {
     }
 
     pub fn read_file(&mut self, path: &str, cipher: Option<&ArchiveCipher>) -> Result<Vec<u8>> {
+        self.read_file_with_limit(path, cipher, 512 * 1024 * 1024)
+    }
+
+    /// Bounded variant of [`Self::read_file`] for call sites that only need a
+    /// smaller ceiling (for example, UI asset reads are capped at 32 MiB).
+    pub fn read_file_with_limit(
+        &mut self,
+        path: &str,
+        cipher: Option<&ArchiveCipher>,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
         let entries = self.grouped_entries();
         let chunks = entries
             .get(path)
             .ok_or_else(|| Error::message(format!("archive file not found: {path}")))?;
         let full_size = chunks[0].full_size as usize;
-        if full_size > 512 * 1024 * 1024 {
-            return Err(Error::Format(
-                "file is too large for the bounded read API".into(),
-            ));
+        if full_size as u64 > max_bytes {
+            return Err(Error::Format(format!(
+                "file exceeds the {max_bytes}-byte read limit"
+            )));
         }
         let mut output = Vec::with_capacity(full_size);
         for chunk in chunks {

@@ -13,3 +13,7 @@
 *.tmp
 .DS_Store
 Thumbs.db
+# .NET build output and generated diagnostics
+[Bb]in/
+[Oo]bj/
+.format-diagnostics/

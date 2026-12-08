@@ -50,6 +50,7 @@ Commands:
           [--scope user|machine] [--component <id>] [--shortcut <name>=on|off]
           [--resume] [--simulate] [--launch|--no-launch] [--verbose]
           [--log <file>] [--trusted-key <hex>] [--allow-untrusted]
+          [--accept-license]
           [--approve-action <id>] [--approve-plugin <id>] [-- <app arguments>]
   uninstall --app-id <id> [--scope user|machine] [--silent]
   check-update <installer.exe> [--json]
@@ -72,7 +73,7 @@ Commands:
   log path [--json]
   log tail [--lines <count>] [--json]
   telemetry <status|enable|disable|clear> [--directory <folder>]
-  finish <installer.exe> <index> [-- <arguments>]
+  finish <installer.exe> <index> [--allow-untrusted] [-- <arguments>]
 
 Global:
   --json          Structured output and structured errors
@@ -373,13 +374,15 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
             );
         }
         "check-update" => {
-            let loaded = load_installer(positional(parsed, 0)?, &trusted_keys(parsed)?)?;
-            let result = check_update(&loaded, logger)?;
+            let keys = trusted_keys(parsed)?;
+            let loaded = load_installer(positional(parsed, 0)?, &keys)?;
+            let result = check_update(&loaded, &keys, logger)?;
             print_output(parsed, &result, &format_update_check(&result));
         }
         "update" | "self-update" => {
-            let loaded = load_installer(positional(parsed, 0)?, &trusted_keys(parsed)?)?;
-            let result = apply_update(&loaded, logger)?;
+            let keys = trusted_keys(parsed)?;
+            let loaded = load_installer(positional(parsed, 0)?, &keys)?;
+            let result = apply_update(&loaded, &keys, logger)?;
             print_output(
                 parsed,
                 &result,
@@ -663,7 +666,14 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
             let index = positional(parsed, 1)?
                 .parse::<usize>()
                 .map_err(|_| Error::message("finish action index must be a number"))?;
-            run_finish_action(&loaded, Path::new(""), index, &parsed.passthrough, logger)?;
+            run_finish_action(
+                &loaded,
+                Path::new(""),
+                index,
+                &parsed.passthrough,
+                logger,
+                parsed.flags.contains("allow-untrusted"),
+            )?;
             print_output(
                 parsed,
                 &serde_json::json!({ "completed": true }),
@@ -842,6 +852,7 @@ fn install_request(parsed: &Parsed, installer: &str) -> Result<InstallRequest> {
             .collect(),
         trusted_keys: trusted_keys(parsed)?,
         allow_untrusted: parsed.flags.contains("allow-untrusted"),
+        license_accepted: parsed.flags.contains("accept-license"),
         hardware_secret: parsed
             .options
             .get("hardware-secret-env")
@@ -884,6 +895,7 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                 "launch",
                 "no-launch",
                 "allow-untrusted",
+                "accept-license",
             ]
             .contains(&name)
             {

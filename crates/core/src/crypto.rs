@@ -8,7 +8,7 @@ use pbkdf2::pbkdf2;
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::archive::ArchiveCipher;
 use crate::error::IoContext;
@@ -52,6 +52,53 @@ pub fn save_signing_key(path: impl AsRef<Path>, key: &SigningKey) -> Result<()> 
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).context(path)?;
+    }
+    #[cfg(windows)]
+    restrict_key_acl(path)?;
+    Ok(())
+}
+
+/// Restricts a Windows signing-key file to the current user (and inherited
+/// entries removed) with `icacls.exe` resolved explicitly from the system
+/// directory instead of `PATH`. Signing keys written before this protection
+/// existed are not re-ACLed automatically; regenerate them with `keygen`.
+#[cfg(windows)]
+fn restrict_key_acl(path: &Path) -> Result<()> {
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let icacls = system_root.join("System32").join("icacls.exe");
+    if !icacls.is_file() {
+        return Err(Error::message(
+            "icacls.exe was not found in the system directory; refusing to leave the signing key readable by others",
+        ));
+    }
+    let username = std::env::var("USERNAME").unwrap_or_else(|_| String::from(""));
+    if username.trim().is_empty() {
+        return Err(Error::message(
+            "USERNAME is not set; refusing to leave the signing key without an owner-only ACL",
+        ));
+    }
+    let account = match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.trim().is_empty() => format!("{domain}\{username}:(F)"),
+        _ => format!("{username}:(F)"),
+    };
+    let status = std::process::Command::new(&icacls)
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(&account)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|source| Error::Io {
+            path: icacls,
+            source,
+        })?;
+    if !status.success() {
+        return Err(Error::message(format!(
+            "icacls failed to restrict the signing key ACL ({status})"
+        )));
     }
     Ok(())
 }

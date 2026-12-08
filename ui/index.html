@@ -199,7 +199,7 @@
                     <div class="span-2 field-actions"><button id="browse-signing-key" class="button secondary small" type="button">Browse key…</button><button id="create-signing-key" class="button ghost small" type="button">Create signing key</button></div>
                     <label for="key-id">Key ID<input id="key-id" type="text" value="release" maxlength="32" autocomplete="off" /><small>A public label, not a password.</small></label>
                     <label for="hardware-id">Hardware ID <span class="optional">(only for hardware binding)</span><input id="hardware-id" type="text" autocomplete="off" /><small>Requires hardware binding in the manifest.</small></label>
-                    <label class="check-row span-2"><input id="overwrite-output" type="checkbox" /> Allow replacement after reviewing the existing output</label>
+                    <label class="check-row span-2"><input id="overwrite-output" type="checkbox" aria-label="Allow replacement of the existing output package" /> Allow replacement after reviewing the existing output</label>
                   </div>
                 </details>
                 <div id="configure-issues" class="issue-list" aria-live="polite"></div>
@@ -271,7 +271,7 @@
             <div id="installer-banner" class="installer-banner" role="img" aria-label="Application banner"></div>
             <div id="installer-step" class="installer-step"></div>
             <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="Overall installation progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
-            <div id="installer-log" class="installer-log" hidden aria-labelledby="log-heading"><div class="log-heading"><h2 id="log-heading">Activity</h2><label class="check-row compact"><input id="verbose-log" type="checkbox" /> Verbose</label></div><pre id="log-output" tabindex="0" aria-label="Installer activity log"></pre></div>
+            <div id="installer-log" class="installer-log" hidden aria-labelledby="log-heading"><div class="log-heading"><h2 id="log-heading">Activity</h2><label class="check-row compact"><input id="verbose-log" type="checkbox" aria-label="Enable verbose activity logging" /> Verbose</label></div><pre id="log-output" tabindex="0" aria-label="Installer activity log"></pre></div>
           </div>
         </section>
       </main>

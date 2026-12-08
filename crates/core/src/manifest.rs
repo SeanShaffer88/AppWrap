@@ -172,6 +172,15 @@ impl InstallScope {
             Self::PerMachine => "per-machine",
         }
     }
+
+    /// Parses the scope label written into installation receipts.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "per-user" => Some(Self::PerUser),
+            "per-machine" => Some(Self::PerMachine),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -949,6 +958,8 @@ impl PackageManifest {
                 }
             }
         }
+        validate_finish_actions(&self.finish, &action_ids, "finish")?;
+        validate_finish_actions(&self.install.finish, &action_ids, "install.finish")?;
         let plugin_ids = unique_ids(self.plugins.iter().map(|p| p.id.as_str()), "plugin")?;
         for plugin in &self.plugins {
             validate_id(&plugin.id, "plugin.id")?;
@@ -1160,6 +1171,55 @@ pub const fn appwrap_plugin_abi_version() -> u32 {
     1
 }
 
+fn validate_finish_actions(
+    actions: &[FinishAction],
+    action_ids: &BTreeSet<&str>,
+    label: &str,
+) -> Result<()> {
+    for action in actions {
+        match action {
+            FinishAction::Run {
+                target,
+                arguments,
+                description,
+            } => {
+                validate_finish_run_target(target, &format!("{label} run.target"))?;
+                for argument in arguments {
+                    if argument.len() > 1024 || argument.chars().any(char::is_control) {
+                        return Err(Error::Validation(format!(
+                            "{label} run.arguments entries must be at most 1024 printable characters"
+                        )));
+                    }
+                }
+                validate_text(description, &format!("{label} run.description"), 1, 200)?;
+            }
+            FinishAction::OpenUrl { url, description } => {
+                validate_finish_url(url, &format!("{label} open_url.url"))?;
+                validate_text(description, &format!("{label} open_url.description"), 1, 200)?;
+            }
+            FinishAction::OpenFolder { path, description } => {
+                validate_finish_folder(path, &format!("{label} open_folder.path"))?;
+                validate_text(description, &format!("{label} open_folder.description"), 1, 200)?;
+            }
+            FinishAction::Rollback { description } => {
+                validate_text(description, &format!("{label} rollback.description"), 1, 200)?;
+            }
+            FinishAction::Custom {
+                action,
+                description,
+            } => {
+                if !action_ids.contains(action.as_str()) {
+                    return Err(Error::Validation(format!(
+                        "{label} references unknown action '{action}'"
+                    )));
+                }
+                validate_text(description, &format!("{label} custom.description"), 1, 200)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn unique_ids<'a>(values: impl Iterator<Item = &'a str>, label: &str) -> Result<BTreeSet<&'a str>> {
     let mut result = BTreeSet::new();
     for value in values {
@@ -1219,6 +1279,99 @@ fn validate_sha256(value: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+const FINISH_TARGET_TOKENS: [&str; 4] = ["{app}", "{localappdata}", "{programdata}", "{programfiles}"];
+
+fn normalized_token_path(value: &str, label: &str) -> Result<String> {
+    let normalized = value.replace('\\', "/");
+    if normalized.is_empty()
+        || normalized.len() > 1024
+        || normalized.chars().any(char::is_control)
+        || normalized.contains(':')
+    {
+        return Err(Error::Validation(format!(
+            "{label} must be at most 1024 printable characters without drive letters or ADS"
+        )));
+    }
+    for segment in normalized.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(Error::Validation(format!(
+                "{label} must not contain empty, '.', or '..' path segments"
+            )));
+        }
+    }
+    Ok(normalized)
+}
+
+/// Splits a token-rooted or relative finish-action path into its root token
+/// (if any) and the remaining relative remainder. Absolute paths, UNC paths,
+/// device paths, and `..` traversal are rejected.
+fn split_token_path<'a>(normalized: &'a str, label: &str) -> Result<(Option<&'static str>, &'a str)> {
+    for token in FINISH_TARGET_TOKENS {
+        if normalized == token {
+            return Ok((Some(token), ""));
+        }
+        if let Some(rest) = normalized.strip_prefix(token) {
+            if !rest.starts_with('/') {
+                return Err(Error::Validation(format!(
+                    "{label} has '{token}' without a following path separator"
+                )));
+            }
+            return Ok((Some(token), rest.trim_start_matches('/')));
+        }
+    }
+    if normalized.contains('{') {
+        return Err(Error::Validation(format!(
+            "{label} contains an unknown token"
+        )));
+    }
+    if normalized.starts_with('/') || normalized.starts_with("//") {
+        return Err(Error::Validation(format!(
+            "{label} must not be an absolute or UNC path"
+        )));
+    }
+    Ok((None, normalized))
+}
+
+/// Validates the `target` of a finish-action `run` entry: it must be a
+/// relative path or a known token-rooted path that stays inside the
+/// installation or a well-known per-user/per-machine root.
+pub fn validate_finish_run_target(target: &str, label: &str) -> Result<()> {
+    let normalized = normalized_token_path(target, label)?;
+    let (token, rest) = split_token_path(&normalized, label)?;
+    if token.is_some() && rest.is_empty() {
+        return Err(Error::Validation(format!(
+            "{label} must name a file below the token root"
+        )));
+    }
+    if !rest.is_empty() {
+        validate_relative(Path::new(rest), label)?;
+    }
+    Ok(())
+}
+
+/// Validates the `path` of a finish-action `open_folder` entry. The folder
+/// may be the installation root itself or a token-rooted/relative location.
+pub fn validate_finish_folder(path: &str, label: &str) -> Result<()> {
+    let normalized = normalized_token_path(path, label)?;
+    let (token, rest) = split_token_path(&normalized, label)?;
+    if token.is_some() && rest.is_empty() {
+        return Ok(());
+    }
+    if !rest.is_empty() {
+        validate_relative(Path::new(rest), label)?;
+    }
+    Ok(())
+}
+
+/// Validates the `url` of a finish-action `open_url` entry. Only http(s)
+/// URLs without embedded credentials are allowed.
+pub fn validate_finish_url(url: &str, label: &str) -> Result<()> {
+    if url.len() > 2048 {
+        return Err(Error::Validation(format!("{label} must be at most 2048 characters")));
+    }
+    validate_url(url, label)
 }
 
 pub fn validate_public_key(value: &str) -> Result<()> {
@@ -1320,6 +1473,36 @@ component = "core"
         let mut manifest = PackageManifest::parse(SAMPLE, ManifestFormat::Toml).unwrap();
         manifest.files.push(manifest.files[0].clone());
         assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn finish_run_target_validation() {
+        assert!(validate_finish_run_target("{app}/AppWrap.exe", "finish.run.target").is_ok());
+        assert!(validate_finish_run_target("tools/helper.exe", "finish.run.target").is_ok());
+        assert!(validate_finish_run_target("{app}", "finish.run.target").is_err());
+        assert!(validate_finish_run_target("C:/Windows/System32/x.exe", "finish.run.target").is_err());
+        assert!(validate_finish_run_target("../outside.exe", "finish.run.target").is_err());
+        assert!(validate_finish_run_target("\\server\share\x.exe", "finish.run.target").is_err());
+        assert!(validate_finish_run_target("{unknown}/x.exe", "finish.run.target").is_err());
+        assert!(validate_finish_run_target("{app}/../escape.exe", "finish.run.target").is_err());
+    }
+
+    #[test]
+    fn finish_folder_validation() {
+        assert!(validate_finish_folder("{app}", "finish.folder").is_ok());
+        assert!(validate_finish_folder("{localappdata}/Demo", "finish.folder").is_ok());
+        assert!(validate_finish_folder("", "finish.folder").is_err());
+        assert!(validate_finish_folder("C:/Demo", "finish.folder").is_err());
+        assert!(validate_finish_folder("..", "finish.folder").is_err());
+    }
+
+    #[test]
+    fn finish_url_validation() {
+        assert!(validate_finish_url("https://example.com/download", "finish.url").is_ok());
+        assert!(validate_finish_url("http://example.com", "finish.url").is_ok());
+        assert!(validate_finish_url("javascript:alert(1)", "finish.url").is_err());
+        assert!(validate_finish_url("file:///C:/Windows/system32/x", "finish.url").is_err());
+        assert!(validate_finish_url("https://user:secret@example.com", "finish.url").is_err());
     }
 
     #[test]

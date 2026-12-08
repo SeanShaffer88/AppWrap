@@ -606,8 +606,13 @@ fn broadcast_environment_change() {
     }
 }
 
-pub fn apply_association(root: &Path, association: &FileAssociation) -> Result<()> {
-    let executable = resolve_target(root, &association.executable)?;
+pub fn apply_association(
+    root: &Path,
+    association: &FileAssociation,
+    version: &Version,
+    arch: Architecture,
+) -> Result<()> {
+    let executable = resolve_target(root, &association.executable, version, arch)?;
     let command = if association.arguments.is_empty() {
         format!("\"{}\" \"%1\"", executable.display())
     } else {
@@ -637,7 +642,11 @@ pub fn apply_association(root: &Path, association: &FileAssociation) -> Result<(
             RegistryHive::Hkcu,
             &format!("Software\\Classes\\{}\\DefaultIcon", association.prog_id),
             "",
-            &RegistryValue::String(resolve_target(root, icon)?.to_string_lossy().into_owned()),
+            &RegistryValue::String(
+                resolve_target(root, icon, version, arch)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
         )?;
     }
     Ok(())
@@ -661,8 +670,10 @@ pub fn create_shortcut(
     root: &Path,
     shortcut: &ShortcutDefinition,
     scope: InstallScope,
+    version: &Version,
+    arch: Architecture,
 ) -> Result<PathBuf> {
-    let target = resolve_target(root, &shortcut.target)?;
+    let target = resolve_target(root, &shortcut.target, version, arch)?;
     let directory = match shortcut.location {
         ShortcutLocation::Desktop => desktop_directory(scope)?,
         ShortcutLocation::StartMenu => start_menu_directory(scope)?,
@@ -673,7 +684,7 @@ pub fn create_shortcut(
     let working_dir = shortcut
         .working_dir
         .as_ref()
-        .map(|value| resolve_target(root, value))
+        .map(|value| resolve_target(root, value, version, arch))
         .transpose()?
         .unwrap_or_else(|| target.parent().unwrap_or(root).to_path_buf());
     let script = format!(
@@ -682,7 +693,7 @@ pub fn create_shortcut(
         powershell_literal(&target.to_string_lossy()),
         powershell_literal(&shortcut.arguments),
         powershell_literal(&working_dir.to_string_lossy()),
-        powershell_literal(&shortcut.icon.as_ref().map(|value| resolve_target(root, value).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| target.to_string_lossy().into_owned())).unwrap_or_else(|| target.to_string_lossy().into_owned())),
+        powershell_literal(&shortcut.icon.as_ref().map(|value| resolve_target(root, value, version, arch).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| target.to_string_lossy().into_owned())).unwrap_or_else(|| target.to_string_lossy().into_owned())),
     );
     run_powershell_text(&script, &[], Duration::from_secs(30))?;
     Ok(path)
@@ -730,8 +741,13 @@ fn startup_directory(scope: InstallScope) -> Result<PathBuf> {
     }
 }
 
-pub fn apply_service(root: &Path, service: &ServiceDefinition) -> Result<()> {
-    let executable = resolve_target(root, &service.executable)?;
+pub fn apply_service(
+    root: &Path,
+    service: &ServiceDefinition,
+    version: &Version,
+    arch: Architecture,
+) -> Result<()> {
+    let executable = resolve_target(root, &service.executable, version, arch)?;
     let binary = if service.arguments.is_empty() {
         format!("\"{}\"", executable.display())
     } else {
@@ -749,7 +765,7 @@ pub fn apply_service(root: &Path, service: &ServiceDefinition) -> Result<()> {
         ServiceStartType::System => "system",
     };
     let result = run_process(
-        "sc.exe",
+        &system_exe("sc.exe"),
         &[
             "create".into(),
             service.name.clone(),
@@ -765,7 +781,7 @@ pub fn apply_service(root: &Path, service: &ServiceDefinition) -> Result<()> {
     }
     if service.start_type == ServiceStartType::Automatic {
         run_process(
-            "sc.exe",
+            &system_exe("sc.exe"),
             &["start".into(), service.name.clone()],
             Path::new("."),
             Duration::from_secs(30),
@@ -776,7 +792,7 @@ pub fn apply_service(root: &Path, service: &ServiceDefinition) -> Result<()> {
 
 pub fn service_exists(service: &ServiceDefinition) -> bool {
     run_process(
-        "sc.exe",
+        &system_exe("sc.exe"),
         &["query".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(15),
@@ -787,13 +803,13 @@ pub fn service_exists(service: &ServiceDefinition) -> bool {
 
 pub fn remove_service(service: &ServiceDefinition) -> Result<()> {
     let _ = run_process(
-        "sc.exe",
+        &system_exe("sc.exe"),
         &["stop".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(30),
     );
     let result = run_process(
-        "sc.exe",
+        &system_exe("sc.exe"),
         &["delete".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(30),
@@ -804,8 +820,13 @@ pub fn remove_service(service: &ServiceDefinition) -> Result<()> {
     Ok(())
 }
 
-pub fn apply_firewall(root: &Path, rule: &FirewallRule) -> Result<()> {
-    let program = resolve_target(root, &rule.program)?;
+pub fn apply_firewall(
+    root: &Path,
+    rule: &FirewallRule,
+    version: &Version,
+    arch: Architecture,
+) -> Result<()> {
+    let program = resolve_target(root, &rule.program, version, arch)?;
     let action = match rule.action {
         FirewallAction::Allow => "allow",
         FirewallAction::Block => "block",
@@ -837,7 +858,7 @@ pub fn apply_firewall(root: &Path, rule: &FirewallRule) -> Result<()> {
     if !rule.remote_addresses.is_empty() {
         args.push(format!("remoteip={}", rule.remote_addresses.join(",")));
     }
-    let result = run_process("netsh.exe", &args, Path::new("."), Duration::from_secs(30))?;
+    let result = run_process(&system_exe("netsh.exe"), &args, Path::new("."), Duration::from_secs(30))?;
     if !result.status.success() {
         return Err(Error::message(result.stderr.trim()));
     }
@@ -846,7 +867,7 @@ pub fn apply_firewall(root: &Path, rule: &FirewallRule) -> Result<()> {
 
 pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
     run_process(
-        "netsh.exe",
+        &system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
             "firewall".into(),
@@ -863,7 +884,7 @@ pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
 
 pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
     let _ = run_process(
-        "netsh.exe",
+        &system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
             "firewall".into(),
@@ -966,8 +987,14 @@ pub fn remove_arp(app_id: &str, scope: InstallScope) -> Result<()> {
     Ok(())
 }
 
-pub fn launch_application(root: &Path, executable: &str, arguments: &[String]) -> Result<()> {
-    let executable = resolve_target(root, executable)?;
+pub fn launch_application(
+    root: &Path,
+    executable: &str,
+    arguments: &[String],
+    version: &Version,
+    arch: Architecture,
+) -> Result<()> {
+    let executable = resolve_target(root, executable, version, arch)?;
     let mut command = Command::new(&executable);
     command
         .args(arguments)
@@ -982,16 +1009,65 @@ pub fn launch_application(root: &Path, executable: &str, arguments: &[String]) -
     Ok(())
 }
 
+/// Opens a URL in the user's default browser. The URL must already have been
+/// validated (http(s), no embedded credentials); rundll32 is launched from the
+/// system directory with an argument vector and never through a shell.
+pub fn open_url(url: &str) -> Result<()> {
+    let rundll32 = system_exe("rundll32.exe");
+    let status = Command::new(&rundll32)
+        .args(["url.dll,FileProtocolHandler", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|source| Error::Io {
+            path: rundll32,
+            source,
+        })?;
+    if !status.success() {
+        return Err(Error::message("Windows could not open the URL"));
+    }
+    Ok(())
+}
+
+/// Opens a folder in Explorer. The path must already have been validated
+/// (no control characters, an existing directory, no tokens left unresolved).
+pub fn open_folder(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        return Err(Error::Validation(format!(
+            "finish folder does not exist or is not a directory: {}",
+            path.display()
+        )));
+    }
+    let explorer = system_exe("explorer.exe");
+    let status = Command::new(&explorer)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|source| Error::Io {
+            path: explorer,
+            source,
+        })?;
+    // Explorer returns 1 in some configurations even on success.
+    if status.code().is_none() {
+        return Err(Error::message("Windows could not open the folder"));
+    }
+    Ok(())
+}
+
 pub fn stop_application_processes(executable: &str) -> Result<()> {
     let name = Path::new(executable)
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| Error::Validation("invalid executable name".into()))?;
-    let output = Command::new("tasklist.exe")
+    let tasklist = system_exe("tasklist.exe");
+    let output = Command::new(&tasklist)
         .args(["/FO", "CSV", "/NH"])
         .output()
         .map_err(|source| Error::Io {
-            path: PathBuf::from("tasklist.exe"),
+            path: tasklist,
             source,
         })?;
     let text = String::from_utf8_lossy(&output.stdout);
@@ -1006,7 +1082,7 @@ pub fn stop_application_processes(executable: &str) -> Result<()> {
                 .and_then(|value| value.trim_matches('"').parse::<u32>().ok())
             {
                 let _ = run_process(
-                    "taskkill.exe",
+                    &system_exe("taskkill.exe"),
                     &[
                         "/PID".to_owned(),
                         pid.to_string(),
@@ -1038,7 +1114,7 @@ pub fn run_powershell(
     ];
     args.extend(arguments.iter().cloned());
     run_process(
-        "powershell.exe",
+        &system_exe("powershell.exe"),
         &args,
         script.parent().unwrap_or(Path::new(".")),
         timeout,
@@ -1071,6 +1147,33 @@ pub struct ProcessResult {
     pub stderr: String,
 }
 
+/// Maximum bytes of combined child output retained in memory. Output beyond
+/// the cap is discarded rather than buffered without bound.
+const MAX_CAPTURED_LOG_BYTES: usize = 1024 * 1024;
+/// How long to wait for reader threads to drain after the child exits.
+const READER_JOIN_GRACE: Duration = Duration::from_secs(2);
+
+fn read_pipe_capped(pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = [0u8; 8192];
+        let mut pipe = pipe;
+        loop {
+            match std::io::Read::read(&mut pipe, &mut buffer) {
+                Ok(0) => break,
+                Ok(count) => {
+                    let remaining = MAX_CAPTURED_LOG_BYTES.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buffer[..count.min(remaining)]);
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = sender.send(kept);
+    });
+    receiver
+}
+
 pub fn run_process(
     executable: impl AsRef<OsStr>,
     arguments: &[String],
@@ -1078,80 +1181,149 @@ pub fn run_process(
     timeout: Duration,
 ) -> Result<ProcessResult> {
     let executable = executable.as_ref();
-    let stdout_path = std::env::temp_dir().join(format!(
-        "appwrap-stdout-{}-{}.log",
-        std::process::id(),
-        MUTEX_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let stderr_path = std::env::temp_dir().join(format!(
-        "appwrap-stderr-{}-{}.log",
-        std::process::id(),
-        MUTEX_COUNTER.load(Ordering::Relaxed)
-    ));
-    let stdout_file = fs::File::create(&stdout_path).context(&stdout_path)?;
-    let stderr_file = fs::File::create(&stderr_path).context(&stderr_path)?;
     let mut child = Command::new(executable)
         .args(arguments)
         .current_dir(working_dir)
         .stdin(Stdio::null())
-        .stdout(stdout_file)
-        .stderr(stderr_file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|source| Error::Io {
             path: PathBuf::from(executable),
             source,
         })?;
+    let stdout = child.stdout.take().map(read_pipe_capped);
+    let stderr = child.stderr.take().map(read_pipe_capped);
     let started = Instant::now();
     loop {
-        if let Some(status) = child.try_wait().context("wait for process")? {
-            let stdout = read_log_bounded(&stdout_path)?;
-            let stderr = read_log_bounded(&stderr_path)?;
-            let _ = fs::remove_file(&stdout_path);
-            let _ = fs::remove_file(&stderr_path);
-            return Ok(ProcessResult {
-                status,
-                stdout,
-                stderr,
-            });
+        match child.try_wait().context("wait for process")? {
+            Some(status) => {
+                let take = |receiver: Option<std::sync::mpsc::Receiver<Vec<u8>>>| {
+                    receiver
+                        .and_then(|receiver| receiver.recv_timeout(READER_JOIN_GRACE).ok())
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_else(|| "[output unavailable: reader did not drain]".to_owned())
+                };
+                return Ok(ProcessResult {
+                    status,
+                    stdout: take(stdout),
+                    stderr: take(stderr),
+                });
+            }
+            None => {
+                if started.elapsed() >= timeout {
+                    kill_process_tree(&mut child);
+                    let _ = child.wait();
+                    return Err(Error::message(format!(
+                        "Process timed out after {} seconds",
+                        timeout.as_secs()
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
-        if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&stdout_path);
-            let _ = fs::remove_file(&stderr_path);
-            return Err(Error::message(format!(
-                "Process timed out after {} seconds",
-                timeout.as_secs()
-            )));
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-fn read_log_bounded(path: &Path) -> Result<String> {
-    let metadata = fs::metadata(path).context(path)?;
-    let length = metadata.len().min(1024 * 1024) as usize;
-    let mut file = fs::File::open(path).context(path)?;
-    let mut bytes = vec![0u8; length];
-    use std::io::Read;
-    file.read_exact(&mut bytes).context(path)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+/// Terminates the child and its descendants. `taskkill /T` walks the process
+/// tree; `Child::kill` is the fallback when taskkill is unavailable.
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    let taskkill = system_exe("taskkill.exe");
+    if taskkill.is_file() {
+        let _ = Command::new(taskkill)
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    } else {
+        let _ = child.kill();
+    }
 }
 
-pub fn resolve_target(root: &Path, target: &str) -> Result<PathBuf> {
-    let path = Path::new(target);
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
+/// Resolves a built-in Windows helper from the system directory instead of
+/// relying on the caller's `PATH`. Falls back to the bare name only when no
+/// `SystemRoot` is configured (non-Windows hosts and tests).
+pub fn system_exe(name: &str) -> PathBuf {
+    let system_root = match std::env::var_os("SystemRoot") {
+        Some(root) => PathBuf::from(root),
+        None => return PathBuf::from(name),
+    };
+    if name.eq_ignore_ascii_case("explorer.exe") {
+        return system_root.join(name);
     }
-    let root = root.canonicalize().context(root)?;
-    let joined = root.join(path);
-    let canonical = joined.canonicalize().context(&joined)?;
-    if !canonical.starts_with(root) {
+    if name.eq_ignore_ascii_case("powershell.exe") {
+        return system_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join(name);
+    }
+    system_root.join("System32").join(name)
+}
+
+/// Expands the AppWrap target tokens (`{app}`, `{version}`, `{arch}`,
+/// `{localappdata}`, `{programdata}`, `{programfiles}`) and confines the
+/// result to the roots allowed for the tokens present in the original
+/// string. Absolute paths, drive-relative paths, UNC paths, alternate data
+/// streams, and `..` traversal are rejected unless they stay inside one of
+/// the allowed roots.
+pub fn resolve_target(
+    root: &Path,
+    target: &str,
+    version: &Version,
+    arch: Architecture,
+) -> Result<PathBuf> {
+    if target.trim().is_empty() {
+        return Err(Error::Validation("target must not be empty".into()));
+    }
+    if target.contains(':') {
+        return Err(Error::Validation(
+            "target must not contain drive letters, URLs, or alternate data streams".into(),
+        ));
+    }
+    if target.starts_with("\\") || target.starts_with("//") {
+        return Err(Error::Validation("target must not be a UNC path".into()));
+    }
+    let expanded = appwrap_core::paths::expand_tokens(target, root, version, arch);
+    let mut allowed: Vec<PathBuf> = Vec::new();
+    allowed.push(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()));
+    let canonicalize_root = |path: PathBuf| {
+        path.canonicalize().unwrap_or(path)
+    };
+    if target.contains("{localappdata}") {
+        if let Ok(path) = appwrap_core::paths::local_app_data() {
+            allowed.push(canonicalize_root(path));
+        }
+    }
+    if target.contains("{programdata}") {
+        if let Ok(path) = appwrap_core::paths::program_data() {
+            allowed.push(canonicalize_root(path));
+        }
+    }
+    if target.contains("{programfiles}") {
+        if let Ok(path) = appwrap_core::paths::program_files() {
+            allowed.push(canonicalize_root(path));
+        }
+    }
+    let path = PathBuf::from(&expanded);
+    let candidate = if path.is_absolute() {
+        path.canonicalize().context(path.as_path())?
+    } else {
+        let root = allowed[0].clone();
+        let joined = root.join(&path);
+        joined.canonicalize().context(joined.as_path())?
+    };
+    if !allowed
+        .iter()
+        .any(|prefix| candidate.starts_with(prefix))
+    {
         return Err(Error::Validation(
             "target escapes the installation root".into(),
         ));
     }
-    Ok(canonical)
+    Ok(candidate)
 }
 
 pub fn quote_windows_arguments(arguments: &[String]) -> String {
@@ -1220,6 +1392,26 @@ mod tests {
         assert_eq!(
             quote_windows_arguments(&["a b".into(), "c\"d".into()]),
             "\"a b\" \"c\\\"d\""
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_process_times_out_and_reaps_child() {
+        // A direct child that would run for roughly a minute if the timeout
+        // path failed to kill it. The timeout contract is: return an error
+        // promptly instead of waiting for natural exit.
+        let started = std::time::Instant::now();
+        let result = run_process(
+            system_exe("cmd.exe"),
+            &["/C".into(), "ping -n 60 127.0.0.1 >nul".into()],
+            std::env::temp_dir().as_path(),
+            Duration::from_secs(2),
+        );
+        assert!(result.is_err(), "long-running process must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(12),
+            "timeout must return promptly, not after the child exits naturally"
         );
     }
 }

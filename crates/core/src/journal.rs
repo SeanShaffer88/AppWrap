@@ -112,6 +112,9 @@ pub struct InstallReceipt {
     pub component_ids: Vec<String>,
     pub previous_version: Option<Version>,
     pub rollback_available: bool,
+    /// Whether the user accepted the package license during installation.
+    #[serde(default)]
+    pub license_accepted: bool,
 }
 
 pub fn atomic_write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<()> {

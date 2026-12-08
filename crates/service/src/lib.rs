@@ -661,7 +661,14 @@ pub fn studio_environment() -> serde_json::Value {
         .join("AppWrap")
         .join("keys")
         .join("appwrap.key");
-    let rust_version = Command::new("rustc")
+    // Prefer an explicitly configured Rust toolchain over whatever "rustc"
+    // happens to resolve first on the caller's PATH.
+    let rustc = std::env::var_os("RUSTC").map(PathBuf::from);
+    let rustc_label = rustc
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from("rustc"));
+    let rust_version = Command::new(&rustc_label)
         .arg("--version")
         .output()
         .ok()

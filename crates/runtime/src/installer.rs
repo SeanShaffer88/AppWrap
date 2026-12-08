@@ -33,6 +33,7 @@ use crate::model::{
 };
 use crate::platform;
 use crate::plugin_host;
+use crate::policy;
 use crate::transaction::{self, IntegrationSnapshot};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -106,6 +107,14 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     {
         return Err(Error::Validation(
             "silent installation refuses an untrusted payload signer".into(),
+        ));
+    }
+    if loaded.manifest.package.license.require_acceptance
+        && !request.license_accepted
+        && !request.simulate
+    {
+        return Err(Error::Validation(
+            "this package requires license acceptance; pass --accept-license or confirm in the installer UI".into(),
         ));
     }
     let overlay = read_overlay(&request.installer)?;
@@ -196,7 +205,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             InstallJournal::new(
                 &loaded.manifest.package.id,
                 loaded.manifest.package.version.clone(),
-                load_receipt(&paths.receipt())?.map(|receipt| receipt.version),
+                policy::load_validated_receipt(
+                &paths.receipt(),
+                &loaded.manifest.package.id,
+                None,
+            )?
+            .map(|receipt| receipt.version),
                 paths.root.clone(),
                 paths.staging.clone(),
                 paths.state.join("integration-before.json"),
@@ -220,7 +234,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         );
     }
 
-    let previous_receipt = load_receipt(&paths.receipt())?;
+    let previous_receipt = policy::load_validated_receipt(
+        &paths.receipt(),
+        &loaded.manifest.package.id,
+        None,
+    )?;
     let root_existed = paths.root.exists();
     let mut root_backup = None;
     if root_existed {
@@ -330,6 +348,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .as_ref()
                 .map(|receipt| receipt.version.clone()),
             rollback_available: root_backup.is_some(),
+            license_accepted: request.license_accepted
+                || !loaded.manifest.package.license.require_acceptance,
         };
         platform::register_arp(&receipt)?;
         appwrap_core::journal::atomic_write_json(&paths.receipt(), &receipt)?;
@@ -342,6 +362,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                     &paths.root,
                     executable,
                     &request.passthrough_arguments,
+                    &loaded.manifest.package.version,
+                    runtime_context.evaluation.architecture,
                 )?;
             }
         }
@@ -618,7 +640,7 @@ fn apply_integrations(
                 .map(|id| plan.components.contains(id))
                 .unwrap_or(true)
     }) {
-        platform::apply_association(root, association)?;
+        platform::apply_association(root, association, &manifest.package.version, context.architecture)?;
     }
     for service in manifest.services.iter().filter(|entry| {
         entry.condition.evaluate(context)
@@ -631,7 +653,7 @@ fn apply_integrations(
         if !platform::is_elevated() {
             return Err(Error::ElevationRequired);
         }
-        platform::apply_service(root, service)?;
+        platform::apply_service(root, service, &manifest.package.version, context.architecture)?;
     }
     for rule in manifest.firewall.iter().filter(|entry| {
         entry.condition.evaluate(context)
@@ -644,10 +666,16 @@ fn apply_integrations(
         if !platform::is_elevated() {
             return Err(Error::ElevationRequired);
         }
-        platform::apply_firewall(root, rule)?;
+        platform::apply_firewall(root, rule, &manifest.package.version, context.architecture)?;
     }
     for shortcut in shortcuts {
-        platform::create_shortcut(root, shortcut, scope)?;
+        platform::create_shortcut(
+            root,
+            shortcut,
+            scope,
+            &manifest.package.version,
+            context.architecture,
+        )?;
     }
     sink.emit(InstallEvent::Log {
         level: "info".into(),
@@ -923,8 +951,9 @@ pub fn uninstall(
     }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
     let mut paths = paths;
-    let receipt: InstallReceipt = load_receipt(&paths.receipt())?
-        .ok_or_else(|| Error::message("installation receipt not found"))?;
+    let receipt: InstallReceipt =
+        policy::load_validated_receipt(&paths.receipt(), app_id, Some(&loaded.manifest.package.version))?
+            .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
@@ -956,7 +985,13 @@ pub fn uninstall(
         sink,
     )?;
     for shortcut in &loaded.manifest.install.shortcuts {
-        let path = transaction::shortcut_path(&paths.root, shortcut, scope)?;
+        let path = transaction::shortcut_path(
+            &paths.root,
+            shortcut,
+            scope,
+            &loaded.manifest.package.version,
+            platform::architecture(),
+        )?;
         platform::remove_shortcut(&path)?;
     }
     for entry in loaded
@@ -1055,8 +1090,9 @@ pub fn rollback_to(
         ));
     }
     let mut paths = paths;
-    let mut receipt: InstallReceipt = load_receipt(&paths.receipt())?
-        .ok_or_else(|| Error::message("installation receipt not found"))?;
+    let mut receipt: InstallReceipt =
+        policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
+            .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     let installer = std::env::current_exe().map_err(|source| Error::Io {
@@ -1098,20 +1134,27 @@ pub fn rollback_to(
     Ok(())
 }
 
-pub fn check_update(loaded: &LoadedInstaller, sink: &dyn EventSink) -> Result<UpdateCheckResult> {
+pub fn check_update(
+    loaded: &LoadedInstaller,
+    external_keys: &[[u8; 32]],
+    sink: &dyn EventSink,
+) -> Result<UpdateCheckResult> {
     let feed = loaded
         .manifest
         .update
         .local_feed
         .as_ref()
         .ok_or_else(|| Error::Validation("no local update feed is configured".into()))?;
-    let keys = loaded
-        .manifest
-        .security
-        .trusted_public_keys
-        .iter()
-        .map(|key| parse_public_key(key).map(|key| key.to_bytes()))
-        .collect::<Result<Vec<_>>>()?;
+    let mut keys = external_keys.to_vec();
+    keys.extend(
+        loaded
+            .manifest
+            .security
+            .trusted_public_keys
+            .iter()
+            .map(|key| parse_public_key(key).map(|key| key.to_bytes()))
+            .collect::<Result<Vec<_>>>()?,
+    );
     let result = check_local_feed(
         feed,
         &loaded.manifest.package.version,
@@ -1129,20 +1172,27 @@ pub fn check_update(loaded: &LoadedInstaller, sink: &dyn EventSink) -> Result<Up
     Ok(result)
 }
 
-pub fn apply_update(loaded: &LoadedInstaller, sink: &dyn EventSink) -> Result<InstallSummary> {
+pub fn apply_update(
+    loaded: &LoadedInstaller,
+    external_keys: &[[u8; 32]],
+    sink: &dyn EventSink,
+) -> Result<InstallSummary> {
     let feed = loaded
         .manifest
         .update
         .local_feed
         .as_ref()
         .ok_or_else(|| Error::Validation("no local update feed is configured".into()))?;
-    let keys = loaded
-        .manifest
-        .security
-        .trusted_public_keys
-        .iter()
-        .map(|key| parse_public_key(key).map(|key| key.to_bytes()))
-        .collect::<Result<Vec<_>>>()?;
+    let mut keys = external_keys.to_vec();
+    keys.extend(
+        loaded
+            .manifest
+            .security
+            .trusted_public_keys
+            .iter()
+            .map(|key| parse_public_key(key).map(|key| key.to_bytes()))
+            .collect::<Result<Vec<_>>>()?,
+    );
     let update = scan_local_feed(
         feed,
         &loaded.manifest.package.version,
@@ -1150,13 +1200,32 @@ pub fn apply_update(loaded: &LoadedInstaller, sink: &dyn EventSink) -> Result<In
         &keys,
     )?
     .ok_or_else(|| Error::message("no newer signed local update is available"))?;
+    // Updates must land in the same scope and root the user already installed,
+    // resolved from the receipt — never silently at the package default.
+    let installed = policy::locate_installation(
+        &loaded.manifest.package.id,
+        &loaded.manifest.package.version,
+    )?;
+    // The license the user accepted at install time carries into updates of
+    // the same package. A missing receipt (untracked install) must pass the
+    // acceptance gate like any other install.
+    let license_accepted = installed
+        .as_ref()
+        .map(|found| found.receipt.license_accepted)
+        .unwrap_or(false);
+    let (scope, install_root) = match installed {
+        Some(found) => (found.scope, Some(found.root())),
+        None => (loaded.manifest.install.default_scope, None),
+    };
     install(
         InstallRequest {
             installer: update.path,
             update: true,
-            scope: Some(loaded.manifest.install.default_scope),
+            scope: Some(scope),
+            install_root,
             trusted_keys: keys,
             allow_untrusted: false,
+            license_accepted,
             ..InstallRequest::default()
         },
         sink,
@@ -1169,7 +1238,11 @@ pub fn run_finish_action(
     index: usize,
     arguments: &[String],
     sink: &dyn EventSink,
+    allow_untrusted: bool,
 ) -> Result<()> {
+    // Finish actions can execute package-supplied content; they demand the
+    // same signer pinning as installation itself.
+    policy::require_pinned_signer_loaded(loaded, allow_untrusted, "run the finish action")?;
     let action = loaded
         .manifest
         .install
@@ -1177,70 +1250,68 @@ pub fn run_finish_action(
         .get(index)
         .or_else(|| loaded.manifest.finish.get(index))
         .ok_or_else(|| Error::Validation("finish action index is invalid".into()))?;
-    let default_root = appwrap_core::paths::default_install_root(
-        loaded.manifest.install.default_scope,
+    // Resolve the installation through its receipt in both scopes instead of
+    // assuming the manifest's default scope.
+    let installed = policy::locate_installation(
         &loaded.manifest.package.id,
         &loaded.manifest.package.version,
     )?;
-    let state_base = match loaded.manifest.install.default_scope {
-        InstallScope::PerUser => appwrap_core::paths::local_app_data()?
-            .join("AppWrap")
-            .join("State"),
-        InstallScope::PerMachine => appwrap_core::paths::program_data()?
-            .join("AppWrap")
-            .join("State"),
+    let (scope, root, staging) = match installed {
+        Some(found) => (found.scope, found.root(), found.staging()),
+        None => {
+            let scope = loaded.manifest.install.default_scope;
+            let root = if !root.as_os_str().is_empty() {
+                root.to_path_buf()
+            } else {
+                appwrap_core::paths::default_install_root(
+                    scope,
+                    &loaded.manifest.package.id,
+                    &loaded.manifest.package.version,
+                )?
+            };
+            let paths = InstallPaths::resolve(
+                scope,
+                &loaded.manifest.package.id,
+                None,
+                &loaded.manifest.package.version,
+            )?;
+            (scope, root, paths.staging)
+        }
     };
-    let root = load_receipt(
-        &state_base
-            .join(&loaded.manifest.package.id)
-            .join("install-receipt.json"),
-    )?
-    .map(|receipt| receipt.install_root)
-    .or_else(|| (!root.as_os_str().is_empty()).then(|| root.to_path_buf()))
-    .unwrap_or(default_root);
     let root = root.as_path();
+    let version = &loaded.manifest.package.version;
+    let arch = platform::architecture();
     match action {
         FinishAction::Run {
             target,
             arguments: configured,
             ..
-        } => platform::launch_application(root, target, &merge_arguments(configured, arguments))?,
+        } => {
+            // Defense in depth: the manifest is validated at load time, but
+            // re-validate before executing anything.
+            appwrap_core::manifest::validate_finish_run_target(target, "finish run.target")?;
+            platform::launch_application(
+                root,
+                target,
+                &merge_arguments(configured, arguments),
+                version,
+                arch,
+            )?
+        }
         FinishAction::OpenUrl { url, .. } => {
-            let status = std::process::Command::new("rundll32.exe")
-                .args(["url.dll,FileProtocolHandler", url])
-                .status()
-                .map_err(|source| Error::Io {
-                    path: PathBuf::from("rundll32.exe"),
-                    source,
-                })?;
-            if !status.success() {
-                return Err(Error::message("Windows could not open the URL"));
-            }
+            appwrap_core::manifest::validate_finish_url(url, "finish open_url.url")?;
+            platform::open_url(url)?
         }
         FinishAction::OpenFolder { path, .. } => {
-            let path = appwrap_core::paths::expand_tokens(
-                path,
-                root,
-                &loaded.manifest.package.version,
-                platform::architecture(),
-            );
-            let status = std::process::Command::new("explorer.exe")
-                .arg(&path)
-                .status()
-                .map_err(|source| Error::Io {
-                    path: PathBuf::from("explorer.exe"),
-                    source,
-                })?;
-            if !status.success() {
-                return Err(Error::message("Windows could not open the folder"));
-            }
+            appwrap_core::manifest::validate_finish_folder(path, "finish open_folder.path")?;
+            let expanded = appwrap_core::paths::expand_tokens(path, root, version, arch);
+            platform::open_folder(Path::new(&expanded))?
         }
         FinishAction::Rollback { .. } => {
-            let scope = loaded.manifest.install.default_scope;
             let versions = list_rollback_versions(
                 &loaded.manifest.package.id,
                 scope,
-                &loaded.manifest.package.version,
+                version,
             )?;
             let previous = versions
                 .last()
@@ -1248,7 +1319,7 @@ pub fn run_finish_action(
             rollback_to(
                 &loaded.manifest.package.id,
                 scope,
-                &loaded.manifest.package.version,
+                version,
                 previous,
                 sink,
             )?;
@@ -1262,13 +1333,36 @@ pub fn run_finish_action(
                 .ok_or_else(|| {
                     Error::Validation("finish action does not reference a custom action".into())
                 })?;
-            execute_action(
-                &loaded.manifest,
-                custom,
-                &root,
-                &InstallRequest::default(),
-                false,
-            )?;
+            // Mirror the execution policy of the install path: uninstall-phase
+            // and SYSTEM actions are refused, and elevation rules are enforced.
+            // The user's explicit invocation of the finish action stands in
+            // for approval of this one action.
+            if custom.phase == ActionPhase::Uninstall {
+                return Err(Error::Validation(
+                    "finish actions cannot run uninstall-phase actions".into(),
+                ));
+            }
+            if custom.run_as == ActionRunAs::System {
+                return Err(Error::Validation(
+                    "SYSTEM actions must run from a managed deployment service; the interactive installer refuses impersonation".into(),
+                ));
+            }
+            if custom.run_as != ActionRunAs::Invoker && !platform::is_elevated() {
+                return Err(Error::ElevationRequired);
+            }
+            if !staging.is_dir() {
+                return Err(Error::message(
+                    "the package staging directory is unavailable; restore the installer state directory before running this finish action",
+                ));
+            }
+            let request = InstallRequest {
+                install_root: Some(root.to_path_buf()),
+                scope: Some(scope),
+                approved_actions: [custom.id.clone()].into_iter().collect(),
+                allow_untrusted,
+                ..InstallRequest::default()
+            };
+            execute_action(&loaded.manifest, custom, &staging, &request, false)?;
         }
     }
     Ok(())
@@ -1315,6 +1409,11 @@ fn validate_request(request: &InstallRequest) -> Result<()> {
 fn validate_install_root(root: &Path, manifest: &PackageManifest) -> Result<()> {
     if root.as_os_str().is_empty() || root.file_name().is_none() {
         return Err(Error::Validation("install root must name a folder".into()));
+    }
+    if root.to_string_lossy().contains(['{', '}']) {
+        return Err(Error::Validation(
+            "install root contains an unresolved token".into(),
+        ));
     }
     let normalized = root.to_string_lossy().to_ascii_lowercase();
     for forbidden in [
@@ -1394,14 +1493,6 @@ fn ensure_uninstaller(state: &Path) -> Result<PathBuf> {
         transaction::copy_file(&current, &destination)?;
     }
     Ok(destination)
-}
-
-fn load_receipt(path: &Path) -> Result<Option<InstallReceipt>> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(path).context(path)?;
-    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
 fn count_files(root: &Path) -> Result<usize> {

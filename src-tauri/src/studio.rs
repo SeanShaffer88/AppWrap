@@ -6,13 +6,23 @@ use std::path::{Path, PathBuf};
 use appwrap_service::{self, StudioAnalysisRequest};
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value, String> {
-    appwrap_service::analyze_package(request).map_err(|error| error.to_string())
+pub async fn analyze_package(
+    request: StudioAnalysisRequest,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::analyze_package(request).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn scan_source_folder(source_root: String) -> Result<serde_json::Value, String> {
-    appwrap_service::scan_source_folder(source_root).map_err(|error| error.to_string())
+pub async fn scan_source_folder(source_root: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::scan_source_folder(source_root).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command(rename_all = "camelCase")]

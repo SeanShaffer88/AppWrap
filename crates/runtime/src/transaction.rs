@@ -115,7 +115,13 @@ impl IntegrationSnapshot {
         }
         let mut shortcut_snapshots = Vec::new();
         for (index, definition) in shortcuts.iter().enumerate() {
-            let path = shortcut_path(root, definition, scope)?;
+            let path = shortcut_path(
+                root,
+                definition,
+                scope,
+                &manifest.package.version,
+                appwrap_core::Architecture::current(),
+            )?;
             let backup = if path.exists() {
                 let backup = backup_directory.join(format!("shortcut-{index}.lnk"));
                 copy_file(&path, &backup)?;
@@ -263,8 +269,10 @@ pub fn shortcut_path(
     root: &Path,
     definition: &ShortcutDefinition,
     scope: InstallScope,
+    version: &appwrap_core::Version,
+    arch: appwrap_core::Architecture,
 ) -> Result<PathBuf> {
-    let target = platform::resolve_target(root, &definition.target)?;
+    let target = platform::resolve_target(root, &definition.target, version, arch)?;
     let _ = target;
     // The platform helper owns the shell-specific location resolution. Creating
     // and immediately removing a shortcut would mutate the host, so resolve the

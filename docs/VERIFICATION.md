@@ -2,6 +2,55 @@
 
 Last updated: 2026-12-07.
 
+## Round 4 post-release hardening (unreleased)
+
+Implemented on `arena/325b62c6-appwrap` after the v1.3.1 audit. **Nothing on this
+list has been built, run, or packaged by the sandbox; all Rust changes are
+unverified until the Windows CI workflow completes.**
+
+- Centralized authorization policy (`crates/runtime/src/policy.rs`): one
+  `load_validated_receipt`/`locate_installation`/`require_pinned_signer`
+  layer shared by install, finish actions, updates, and rollback. Receipts are
+  bound to the package id and expected version; ambiguous per-user/per-machine
+  installations and corrupt receipts fail closed. Unit tests cover valid,
+  missing, foreign, version-mismatched, ambiguous, and corrupt receipts.
+- License acceptance is enforced in the runtime (`require_acceptance` gate with
+  `--accept-license` / UI confirmation), persisted in receipts as
+  `license_accepted`, and surfaced across CLI, UI, and GUI paths. Updates carry
+  the installed receipt's license acceptance forward; finish actions require
+  the pinned-signer check or explicit `--allow-untrusted`.
+- Finish actions are validated at manifest-compile time: token-rooted paths
+  (`{app}`, `{localappdata}`, `{programdata}`, `{programfiles}`), relative
+  paths only, no absolute/UNC/traversal/drive-letter targets; URLs restricted
+  to credential-free http(s); unit tests cover the matrix.
+- Launch/open helpers use argument vectors against explicitly resolved system
+  executables (System32 `rundll32`/`explorer`, no shell interpolation).
+- Child-process handling: piped output is drained by capped reader threads
+  (1 MiB ceiling, no temp files), timeouts terminate the whole process tree
+  via System32 `taskkill /T /F` with `Child::kill` fallback. A Windows-only
+  timeout test is included (marked for CI; not run locally).
+- ZIP extraction limits: entry count, per-entry/total size, compression ratio,
+  and post-write byte accounting.
+- Generated .NET build output (`bin/`, `obj/`, `.format-diagnostics/`) is no
+  longer tracked; `.gitignore` updated.
+- Actions are pinned to immutable commits in every workflow; release signing
+  is gated behind secrets via a reusable workflow (`sign-release.yml`) with
+  subject enforcement, timestamped SHA-256 signatures, and post-sign
+  verification. v1.3.1 assets were NOT re-signed and remain as published.
+- `scripts/test-ui-contrast.mjs` asserts WCAG AA contrast for all shipped
+  themes (passes locally, wired into CI). `scripts/verify-release-assets.ps1`
+  re-verifies published assets by name set and SHA-256.
+- Install roots now expand `{localappdata}`/`{programfiles}`/`{programdata}`/
+  `{app.id}`/`{version}` in `install.default_dir` and user-supplied `--dir`
+  values (`expand_install_root` in `crates/core/src/paths.rs`); unknown tokens
+  are rejected instead of creating a literal `{...}` folder. This fixes a
+  latent v1.3.1 defect where generated installers defaulted the directory
+  field to an unexpanded token.
+- Still open (Windows CI/hardware required): the full Rust workspace build and
+  tests, clippy, the process-tree test, portable-launcher lifecycle, and any
+  Studio/GUI behavior. No Authenticode certificate is available, so no signing
+  claim is made for v1.3.1 assets.
+
 ## Completed in this workspace
 
 ### Tests and static checks
