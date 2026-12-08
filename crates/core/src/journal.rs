@@ -149,9 +149,7 @@ pub fn atomic_write_bytes(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
             Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(source) => return Err(source).context(&temporary),
         };
-        let written = file
-            .write_all(bytes)
-            .and_then(|_| file.sync_all());
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
         drop(file);
         if let Err(source) = written {
             let _ = fs::remove_file(&temporary);
