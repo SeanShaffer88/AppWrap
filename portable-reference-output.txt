@@ -1,7 +1,0 @@
-Exception: D:\a\_temp\e2231268-57b5-4144-86fc-8aab6698317a.ps1:4
-Line |
-   4 |  … not $generated) { throw 'Generated Windows resource was not found.' }
-     |                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-     | Generated Windows resource was not found.
-
-

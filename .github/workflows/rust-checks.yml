@@ -5,7 +5,7 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   linux-core:
@@ -79,13 +79,6 @@ jobs:
               $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
               "::error::$message"
             }
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f windows-test-output.txt
-            git commit -m "Record Windows library test diagnostics"
-            git fetch origin $env:GITHUB_REF_NAME
-            git rebase "origin/$env:GITHUB_REF_NAME"
-            git push origin "HEAD:$env:GITHUB_REF_NAME"
             exit $testExit
           }
       - name: Clippy
@@ -103,26 +96,8 @@ jobs:
               $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
               "::error::$message"
             }
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f windows-clippy-output.txt
-            git commit -m "Record Windows clippy diagnostics"
-            git fetch origin $env:GITHUB_REF_NAME
-            git rebase "origin/$env:GITHUB_REF_NAME"
-            git push origin "HEAD:$env:GITHUB_REF_NAME"
             exit $clippyExit
           }
-      - name: Upload Windows diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-diagnostics
-          path: |
-            windows-test-output.txt
-            windows-clippy-output.txt
-            windows-build-output.txt
-            windows-smoke-output.txt
-          if-no-files-found: ignore
       - name: Build
         shell: pwsh
         run: |
@@ -152,13 +127,6 @@ jobs:
             $smokeExit = 1
           }
           if ($smokeExit -ne 0) {
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f windows-smoke-output.txt
-            git commit -m "Record CLI and MCP smoke test diagnostics"
-            git fetch origin $env:GITHUB_REF_NAME
-            git rebase "origin/$env:GITHUB_REF_NAME"
-            git push origin "HEAD:$env:GITHUB_REF_NAME"
             exit $smokeExit
           }
       - name: Portable launcher lifecycle smoke test
@@ -173,15 +141,20 @@ jobs:
             $lifecycleExit = 1
           }
           if ($lifecycleExit -ne 0) {
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f windows-lifecycle-output.txt
-            git commit -m "Record portable launcher lifecycle diagnostics"
-            git fetch origin $env:GITHUB_REF_NAME
-            git rebase "origin/$env:GITHUB_REF_NAME"
-            git push origin "HEAD:$env:GITHUB_REF_NAME"
             exit $lifecycleExit
           }
+      - name: Upload Windows diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostics
+          path: |
+            windows-test-output.txt
+            windows-clippy-output.txt
+            windows-build-output.txt
+            windows-smoke-output.txt
+            windows-lifecycle-output.txt
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: appwrap-windows-x64
