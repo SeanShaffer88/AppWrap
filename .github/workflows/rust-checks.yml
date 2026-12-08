@@ -133,13 +133,16 @@ jobs:
         shell: pwsh
         run: |
           $lifecycleExit = 0
+          $lifecycleOutput = @()
           try {
-            & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe 2>&1 | Tee-Object -FilePath windows-lifecycle-output.txt
-            $lifecycleExit = $LASTEXITCODE
+            $lifecycleOutput = & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe 2>&1
+            if (-not $?) { throw 'Portable launcher lifecycle script reported a failure.' }
           } catch {
-            $_ | Out-File -FilePath windows-lifecycle-output.txt -Append
+            $lifecycleOutput += $_ | Out-String
             $lifecycleExit = 1
           }
+          $lifecycleOutput | Set-Content windows-lifecycle-output.txt
+          $lifecycleOutput | Write-Host
           if ($lifecycleExit -ne 0) {
             Get-Content windows-lifecycle-output.txt -Tail 30 | ForEach-Object {
               $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
@@ -149,8 +152,6 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -f windows-lifecycle-output.txt
             git commit -m "Record portable launcher lifecycle diagnostics"
-            git fetch origin $env:GITHUB_REF_NAME
-            git rebase "origin/$env:GITHUB_REF_NAME"
             git push origin "HEAD:$env:GITHUB_REF_NAME"
             exit $lifecycleExit
           }
