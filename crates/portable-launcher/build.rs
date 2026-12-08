@@ -19,6 +19,7 @@ fn main() {
     let resource = template
         .replace("@FILEVERSION@", &numeric)
         .replace("@PRODUCTVERSION@", &numeric)
+        .replace("@FILEVERSION_STRING@", base)
         .replace("@ICON@", &icon.to_string_lossy().replace('\\', "/"));
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("windows.rc");
     fs::write(&output, resource).expect("cannot write Windows resource");

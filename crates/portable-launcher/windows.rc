@@ -15,10 +15,14 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
+            VALUE "CompanyName", "Sean Shaffer"
             VALUE "FileDescription", "AppWrap Portable Launcher"
+            VALUE "FileVersion", "@FILEVERSION_STRING@"
             VALUE "InternalName", "AppWrapPortable"
+            VALUE "LegalCopyright", "Copyright (c) Sean Shaffer"
             VALUE "OriginalFilename", "AppWrapPortable.exe"
             VALUE "ProductName", "AppWrap Portable"
+            VALUE "ProductVersion", "@FILEVERSION_STRING@"
         END
     END
     BLOCK "VarFileInfo"
