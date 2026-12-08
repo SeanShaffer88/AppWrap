@@ -89,10 +89,9 @@ impl<R: Runtime> EventSink for TauriSink<R> {
                 status,
                 message,
             } => {
-                let _ = self.log.write(
-                    "info",
-                    &format!("prerequisite {id}: {status}: {message}"),
-                );
+                let _ = self
+                    .log
+                    .write("info", &format!("prerequisite {id}: {status}: {message}"));
             }
             InstallEvent::Trust {
                 trusted,
