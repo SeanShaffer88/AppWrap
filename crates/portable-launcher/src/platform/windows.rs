@@ -265,7 +265,7 @@ fn push_argument(output: &mut Vec<u16>, argument: &OsStr) -> io::Result<()> {
     }
     let quoted = characters
         .iter()
-        .any(|value| matches!(*value, b' ' as u16 | b'\t' as u16 | b'"' as u16))
+        .any(|value| matches!(*value, 0x20 | 0x09 | 0x22))
         || characters.is_empty();
     if quoted {
         output.push(b'"' as u16);
