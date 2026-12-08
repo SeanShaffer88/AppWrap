@@ -1,6 +1,7 @@
 name: Format workspace
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - arena/325b62c6-appwrap
