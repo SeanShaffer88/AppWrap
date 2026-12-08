@@ -66,6 +66,7 @@ struct BuildRecord {
     app_id: String,
     name: String,
     version: String,
+    output: PathBuf,
     output_sha256: String,
     archive_sha256: String,
     manifest_sha256: String,
