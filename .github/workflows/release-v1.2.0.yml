@@ -80,13 +80,12 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path release-build.log) {
-            $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs" | ConvertFrom-Json
-            $checkRunId = ($jobs.jobs[0].check_run_url -split '/')[-1]
+            $notes = gh release view v1.2.0 --json body --jq .body
             $details = Get-Content release-build.log -Raw
-            if ($details.Length -gt 60000) { $details = $details.Substring($details.Length - 60000) }
-            @{ message = $details; path = ".github/workflows/release-v1.2.0.yml"; start_line = 1; annotation_level = "failure" } |
-              ConvertTo-Json |
-              gh api --method POST "repos/$env:GITHUB_REPOSITORY/check-runs/$checkRunId/annotations" --input -
+            if ($details.Length -gt 50000) { $details = $details.Substring($details.Length - 50000) }
+            $notes += "`n`n## Compiler diagnostic`n```text`n$details`n```"
+            Set-Content -LiteralPath diagnostic-notes.md -Value $notes -Encoding utf8
+            gh release edit v1.2.0 --notes-file diagnostic-notes.md
           }
 
       - name: Build release tools
