@@ -129,13 +129,16 @@ jobs:
           if ($smokeExit -ne 0) {
             exit $smokeExit
           }
+      - name: Build portable job fixture
+        shell: pwsh
+        run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
       - name: Portable launcher lifecycle smoke test
         shell: pwsh
         run: |
           $lifecycleExit = 0
           $lifecycleOutput = @()
           try {
-            $lifecycleOutput = & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe 2>&1
+            $lifecycleOutput = & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe -JobFixture "$env:RUNNER_TEMP/portable-job-fixture.exe" 2>&1
             if (-not $?) { throw 'Portable launcher lifecycle script reported a failure.' }
           } catch {
             $lifecycleOutput += $_ | Out-String

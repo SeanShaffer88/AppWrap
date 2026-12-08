@@ -77,9 +77,13 @@ jobs:
         shell: pwsh
         run: ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe
 
+      - name: Build portable job fixture
+        shell: pwsh
+        run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
+
       - name: Verify portable launcher lifecycle
         shell: pwsh
-        run: ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe
+        run: ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe -JobFixture "$env:RUNNER_TEMP/portable-job-fixture.exe"
 
       - name: Prepare official PortableApps.com Installer
         shell: pwsh

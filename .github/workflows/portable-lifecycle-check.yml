@@ -26,13 +26,16 @@ jobs:
       - name: Build portable launcher and application
         shell: pwsh
         run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
+      - name: Build portable job fixture
+        shell: pwsh
+        run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
       - name: Run portable lifecycle test
         shell: pwsh
         run: |
           $lifecycleExit = 0
           $lifecycleOutput = @()
           try {
-            $lifecycleOutput = & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe 2>&1
+            $lifecycleOutput = & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe -JobFixture "$env:RUNNER_TEMP/portable-job-fixture.exe" 2>&1
             if (-not $?) { throw 'Portable launcher lifecycle script reported a failure.' }
           } catch {
             $lifecycleOutput += $_ | Out-String

@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Launcher,
     [Parameter(Mandatory = $true)]
-    [string]$Application
+    [string]$Application,
+    [string]$JobFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,10 +95,16 @@ try {
     $jobApp = Join-Path $jobRoot 'App'
     New-Item -ItemType Directory -Path $jobApp -Force | Out-Null
     Copy-Item $launcherPath (Join-Path $jobRoot 'AppWrapPortable.exe')
-    $fixturePowerShell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    Copy-Item $fixturePowerShell (Join-Path $jobApp 'AppWrap.exe')
     $childPidFile = Join-Path $root 'job-child.pid'
-    $childScript = @"
+    if ($JobFixture) {
+        Copy-Item (Resolve-Path $JobFixture).Path (Join-Path $jobApp 'AppWrap.exe')
+        $jobArguments = "--parent `"$childPidFile`""
+    }
+    else {
+        $fixturePowerShell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        Copy-Item $fixturePowerShell (Join-Path $jobApp 'AppWrap.exe')
+        Copy-Item "$fixturePowerShell.config" (Join-Path $jobApp 'AppWrap.exe.config')
+        $childScript = @"
 `$start = [System.Diagnostics.ProcessStartInfo]::new()
 `$start.FileName = (Get-Process -Id `$PID).Path
 `$start.Arguments = '-NoProfile -Command "Start-Sleep -Seconds 60"'
@@ -106,10 +113,12 @@ try {
 Set-Content -LiteralPath '$($childPidFile.Replace("'", "''"))' -Value `$child.Id
 Set-Content -LiteralPath (Join-Path `$env:TEMP 'child.tmp') -Value 'temporary'
 "@
-    $encodedChild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
+        $encodedChild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
+        $jobArguments = "-NoProfile -EncodedCommand $encodedChild"
+    }
     $jobInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $jobInfo.FileName = Join-Path $jobRoot 'AppWrapPortable.exe'
-    $jobInfo.Arguments = "-NoProfile -EncodedCommand $encodedChild"
+    $jobInfo.Arguments = $jobArguments
     $jobInfo.UseShellExecute = $false
     $jobInfo.CreateNoWindow = $true
     $jobInfo.RedirectStandardOutput = $true
