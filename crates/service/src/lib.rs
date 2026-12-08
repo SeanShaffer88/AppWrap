@@ -758,8 +758,7 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
 /// not depend on a source checkout or network access.
 pub fn list_templates() -> Result<serde_json::Value> {
     let value: serde_json::Value =
-        serde_json::from_str(include_str!("../../../ui/examples/templates.json"))
-            ?;
+        serde_json::from_str(include_str!("../../../ui/examples/templates.json"))?;
     Ok(value)
 }
 

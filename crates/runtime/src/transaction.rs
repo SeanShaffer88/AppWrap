@@ -278,15 +278,11 @@ pub fn shortcut_path(
     // and immediately removing a shortcut would mutate the host, so resolve the
     // same well-known directories here for snapshotting.
     let directory = match definition.location {
-        appwrap_core::manifest::ShortcutLocation::Desktop => {
-            platform::desktop_directory(scope)
-        }
+        appwrap_core::manifest::ShortcutLocation::Desktop => platform::desktop_directory(scope),
         appwrap_core::manifest::ShortcutLocation::StartMenu => {
             platform::start_menu_directory(scope)
         }
-        appwrap_core::manifest::ShortcutLocation::Startup => {
-            platform::startup_directory(scope)
-        }
+        appwrap_core::manifest::ShortcutLocation::Startup => platform::startup_directory(scope),
     }?;
     Ok(directory.join(format!("{}.lnk", definition.name)))
 }
