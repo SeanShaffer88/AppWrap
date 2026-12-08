@@ -203,7 +203,7 @@
       const metadata = studio.templates.find((item) => item.id === id);
       $('author-explanation').textContent = metadata ? `Template ${metadata.name} v${metadata.version}. Required: ${metadata.requiredFields.join(', ')}. ${metadata.validationRules.join(' ')}` : 'Template loaded. Choose your app files in Configure; AppWrap will add them to this editable definition.';
       toast('Starter template loaded.');
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { toast(errorMessage(error), true); }
   }
   function generateFromLanguage() {
     const description = $('plain-language').value.trim();
@@ -224,7 +224,7 @@
     syncInstallFields();
     validateManifest(true).then(() => {
       $('author-explanation').textContent = `Created “${name}” with ${allUsers ? 'an all-users install' : 'a current-user install'}, x64 target, ${noLaunch ? 'no automatic launch' : 'automatic launch after installation'}, and a required core component. Next: choose the app files.`;
-    }).catch((error) => { $('author-explanation').textContent = error.message; });
+    }).catch((error) => { $('author-explanation').textContent = errorMessage(error); });
   }
   async function scanSource(quiet = false) {
     const root = $('source-root').value.trim();
@@ -239,7 +239,7 @@
       if (!quiet && count) toast(`Found ${count} files. Nothing has been added to the package yet.`);
     } catch (error) {
       studio.sourceScan = null;
-      $('source-summary').textContent = error.message;
+      $('source-summary').textContent = errorMessage(error);
       $('include-files').disabled = true;
     }
     updateConfigureSummary();
@@ -275,7 +275,7 @@
       await validateManifest(true);
       $('author-explanation').textContent = `Imported ${template.name || file.name} v${template.version || '1'}. Required: ${template.requiredFields.join(', ')}. ${template.validationRules.join(' ')}`;
       toast('Template imported and validated locally.');
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { toast(errorMessage(error), true); }
   }
   async function browseSource() {
     const path = await invoke('choose_directory');
@@ -302,7 +302,7 @@
       $('signing-key').value = result.path;
       updatePreview();
       toast(result.created ? 'Signing key created locally. Keep a secure backup.' : 'This signing key is valid and ready to use.');
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { toast(errorMessage(error), true); }
   }
   function updateConfigureSummary() {
     const source = $('source-root').value.trim();
@@ -348,12 +348,14 @@
     $('compatibility-badge').textContent = 'Checking';
     try {
       await validateManifest(true);
-      studio.analysis = await invoke('analyze_package', compileRequest());
+      studio.analysis = await invoke('analyze_package', { request: compileRequest() });
       renderReview();
       updateConfigureSummary();
     } catch (error) {
       studio.analysis = null;
-      const item = { severity: 'error', code: 'invalid-package', message: error.message, setting: 'package.manifest', fix: 'Open the package definition, correct the reported field, and validate again.' };
+      const detail = errorMessage(error);
+      const group = diagnostics(detail)[0];
+      const item = { severity: 'error', code: 'invalid-package', message: detail, setting: group.setting, fix: group.fix };
       $('review-issues').innerHTML = issueHtml(item);
       $('review-status').textContent = 'The package needs attention before it can be built.';
       $('compatibility-badge').textContent = 'Blocked';
@@ -559,7 +561,7 @@
     setBusy(true, 'Checking build…');
     try {
       await validateManifest(true);
-      studio.analysis = await invoke('analyze_package', compileRequest());
+      studio.analysis = await invoke('analyze_package', { request: compileRequest() });
       const blocking = studio.analysis.issues.filter((item) => item.severity === 'error' || item.code === 'output-exists');
       if (blocking.length) {
         renderReview();
@@ -577,13 +579,13 @@
       $('build-stage').textContent = 'Starting the Rust compiler…';
       const listen = globalThis.__TAURI__?.event?.listen;
       if (listen) studio.unlistenBuild = await listen('build://progress', (event) => buildPhase(event.payload));
-      const result = await invoke('compile_package', compileRequest());
+      const result = await invoke('compile_package', { request: compileRequest() });
       if (!studio.log.some((line) => line.includes('Build complete'))) buildPhase('complete');
       const receipt = await makeReceipt(result);
       studio.currentReceipt = receipt;
       rememberReceipt(receipt);
       try { studio.receiptPath = await invoke('save_build_receipt', { output: result.output, receipt: JSON.stringify(receipt, null, 2) }); }
-      catch (error) { studio.receiptPath = ''; appendLog(`Receipt could not be saved beside the installer: ${error.message}`); }
+      catch (error) { studio.receiptPath = ''; appendLog(`Receipt could not be saved beside the installer: ${errorMessage(error)}`); }
       renderReceipt();
       $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" aria-hidden="true">✓</span><div><h2>Installer built successfully</h2><p>${escapeHtml(result.output)} · ${bytes(Number(result.bytes))} · ${Number(result.elapsed_ms)} ms</p></div></div><div class="result-actions"><button id="result-open-folder" class="button primary" type="button">Open output folder</button><button id="result-copy-path" class="button secondary" type="button">Copy installer path</button><button id="result-verify" class="button ghost" type="button">Verify receipt</button></div><span class="help">SHA-256</span><code class="hash">${escapeHtml(result.sha256)}</code><p class="help">Next: test on a clean Windows PC. The generated installer never needs this studio or a network service.</p>`;
       $('result-open-folder').addEventListener('click', () => openOutput(result.output));
@@ -591,16 +593,16 @@
       $('result-verify').addEventListener('click', verifyReceipt);
       toast('Signed installer built successfully.');
     } catch (error) {
-      appendLog(`BUILD FAILED: ${error.message || error}`);
+      appendLog(`BUILD FAILED: ${errorMessage(error)}`);
       const items = diagnostics(error);
       $('build-state').textContent = 'Failed';
       $('build-state').className = 'status-pill error';
       $('build-stage').textContent = 'The build stopped. The detailed log is preserved below.';
       $('build-diagnostics').innerHTML = items.map(issueHtml).join('');
-      $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" style="color:var(--danger)" aria-hidden="true">!</span><div><h2>Build needs attention</h2><p>${escapeHtml(error.message || error)}</p></div></div><div class="result-actions"><button id="failure-fix" class="button primary" type="button">Go to setting</button><button id="failure-log" class="button secondary" type="button">Show detailed log</button></div>`;
+      $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" style="color:var(--danger)" aria-hidden="true">!</span><div><h2>Build needs attention</h2><p>${escapeHtml(errorMessage(error))}</p></div></div><div class="result-actions"><button id="failure-fix" class="button primary" type="button">Go to setting</button><button id="failure-log" class="button secondary" type="button">Show detailed log</button></div>`;
       $('failure-fix').addEventListener('click', () => fixSetting(items[0].setting));
       $('failure-log').addEventListener('click', () => { document.querySelector('.log-details').open = true; $('build-log').focus(); });
-      toast(error.message || 'Build failed. Review the diagnostic and log.', true);
+      toast(errorMessage(error) || 'Build failed. Review the diagnostic and log.', true);
     } finally {
       if (studio.unlistenBuild) { await studio.unlistenBuild(); studio.unlistenBuild = null; }
       setBusy(false);
@@ -612,7 +614,7 @@
   }
   async function openOutput(path) {
     try { await invoke('open_output_folder', { path }); }
-    catch (error) { toast(error.message, true); }
+    catch (error) { toast(errorMessage(error), true); }
   }
   async function verifyReceipt() {
     if (!studio.receiptPath) { toast('Save the build receipt before verifying it.', true); return; }
@@ -621,7 +623,7 @@
       $('receipt-verification').textContent = result.valid ? 'Hash verified' : 'Hash mismatch';
       $('receipt-verification').className = `status-pill ${result.valid ? 'good' : 'error'}`;
       toast(result.valid ? 'The installer matches the receipt hash.' : 'The installer does not match the receipt.', !result.valid);
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { toast(errorMessage(error), true); }
   }
   function download(filename, text, type = 'text/plain') {
     const url = URL.createObjectURL(new Blob([text], { type }));
