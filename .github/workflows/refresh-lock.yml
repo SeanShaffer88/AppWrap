@@ -18,8 +18,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Resolve workspace lockfile
         run: |
-          cargo metadata --format-version 1 > /dev/null
+          set -o pipefail
+          cargo metadata --format-version 1 2>&1 | tee metadata-output.txt
           git diff -- Cargo.lock
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: lockfile-diagnostics
+          path: metadata-output.txt
+          if-no-files-found: ignore
       - name: Commit lockfile
         shell: bash
         run: |
