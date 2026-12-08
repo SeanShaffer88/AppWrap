@@ -1,0 +1,58 @@
+name: Inspect PortableApps installer tooling
+
+on:
+  push:
+    branches:
+      - arena/325b62c6-appwrap
+
+permissions:
+  contents: write
+
+concurrency:
+  group: inspect-paf
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify official installer
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'PortableApps.comInstaller_3.9.26.paf.exe'
+          Invoke-WebRequest -Uri 'https://downloads.sourceforge.net/project/portableapps/PortableApps.com%20Installer/PortableApps.comInstaller_3.9.26.paf.exe' -OutFile $package
+          $actual = (Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne '819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa') { throw "Unexpected installer hash: $actual" }
+          $destination = Join-Path $env:RUNNER_TEMP 'paf-tools'
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          $process = Start-Process -FilePath $package -ArgumentList @('/S', "/DESTINATION=$destination") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "PAF tool install failed: $($process.ExitCode)" }
+      - name: Record installer files and help
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'paf-tools/PortableApps.comInstaller'
+          New-Item -ItemType Directory -Path .paf-inspection -Force | Out-Null
+          Get-ChildItem $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) } | Out-File .paf-inspection/files.txt -Encoding utf8
+          $generator = Join-Path $root 'App/PortableApps.comInstaller/PortableApps.comInstaller.exe'
+          if (-not (Test-Path $generator)) { $generator = Join-Path $root 'App/PortableApps.comInstaller.exe' }
+          if (Test-Path $generator) {
+            & $generator /? 2>&1 | Out-File .paf-inspection/help.txt -Encoding utf8
+          }
+          Get-ChildItem $root -Recurse -File -Include *.ini,*.nsi,*.nsh,*.txt,*.md | ForEach-Object {
+            $relative = $_.FullName.Substring($root.Length + 1)
+            if ($relative -match '(?i)installer|readme|settings') {
+              $target = Join-Path '.paf-inspection/content' $relative
+              New-Item -ItemType Directory -Path (Split-Path $target) -Force | Out-Null
+              Copy-Item $_.FullName $target
+            }
+          }
+          Get-ChildItem $env:RUNNER_TEMP -Filter 'PortableApps.comInstaller*.log' | Copy-Item -Destination .paf-inspection/ -ErrorAction SilentlyContinue
+      - name: Preserve inspection
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f .paf-inspection
+          git commit -m "Record official PortableApps installer inspection"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
