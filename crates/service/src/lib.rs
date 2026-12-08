@@ -724,7 +724,7 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
                 .ok_or_else(|| Error::Validation("Receipt has no installer hash".into()))?,
         )
     } else if let Some(expected) = receipt.get("output_sha256").and_then(Value::as_str) {
-        (&derived_output, expected)
+        (derived_output.as_ref(), expected)
     } else {
         (
             receipt
