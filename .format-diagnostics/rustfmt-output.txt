@@ -1,0 +1,14 @@
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: component clippy is up to date
+info: component rustfmt is up to date
+info: downloading component rust-std
+error: unknown character escape: `{`
+  --> /home/runner/work/AppWrap/AppWrap/crates/core/src/crypto.rs:83:70
+   |
+83 |         Ok(domain) if !domain.trim().is_empty() => format!("{domain}\{username}:(F)"),
+   |                                                                      ^ unknown character escape
+   |
+   = help: if used in a formatting string, curly braces are escaped with `{{` and `}}`
+
+Error writing files: failed to resolve mod `crypto`: cannot parse /home/runner/work/AppWrap/AppWrap/crates/core/src/crypto.rs
