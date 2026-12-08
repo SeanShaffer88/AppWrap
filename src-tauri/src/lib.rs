@@ -459,6 +459,9 @@ fn mime_for(path: &std::path::Path) -> String {
 
 pub fn run() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.iter().any(|argument| argument == "--mcp") {
+        std::process::exit(appwrap_cli::run_mcp());
+    }
     if arguments.iter().any(|argument| argument == "--cli") {
         std::process::exit(appwrap_cli::run(&arguments));
     }
