@@ -14,7 +14,7 @@ use appwrap_core::recommend::{load_feedback, recommend, RecommendationFeedback};
 use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::EvaluationContext;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use appwrap_runtime::installer::{
     apply_update, check_update, install, list_rollback_versions, load_installer,
