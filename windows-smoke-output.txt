@@ -1,0 +1,6 @@
+Exception: D:\a\AppWrap\AppWrap\scripts\test-cli-mcp.ps1:89
+Line |
+  89 |  … nt.valid) { throw 'MCP could not verify the build receipt output hash …
+     |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | MCP could not verify the build receipt output hash.
+
