@@ -3,10 +3,8 @@
 //! Headless studio services shared by Tauri, the CLI, and MCP adapters.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use appwrap_core::condition::EvaluationContext;
 use appwrap_core::integrity::sha256_file;
@@ -100,46 +98,7 @@ fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Error {
 /// Replace a local output only after its complete contents are written. The
 /// temporary lives beside the destination so rename remains on one volume.
 pub fn atomic_write_text(path: impl AsRef<Path>, text: &str) -> Result<()> {
-    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
-    let path = path.as_ref();
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent).map_err(|source| io(parent, source))?;
-    }
-    for _ in 0..100 {
-        let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
-        let temporary = path.with_extension(format!(
-            "{}.{}.{}.tmp",
-            std::process::id(),
-            sequence,
-            path.extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or("tmp")
-        ));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        let mut file = match options.open(&temporary) {
-            Ok(file) => file,
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => return Err(io(&temporary, source)),
-        };
-        let written = file
-            .write_all(text.as_bytes())
-            .and_then(|_| file.sync_all());
-        drop(file);
-        if let Err(source) = written {
-            let _ = fs::remove_file(&temporary);
-            return Err(io(&temporary, source));
-        }
-        if let Err(source) = fs::rename(&temporary, path) {
-            let _ = fs::remove_file(&temporary);
-            return Err(io(path, source));
-        }
-        return Ok(());
-    }
-    Err(Error::message("could not allocate a temporary output file"))
+    appwrap_core::journal::atomic_write_bytes(path, text.as_bytes())
 }
 
 fn parse_format(format: &str) -> Result<ManifestFormat> {

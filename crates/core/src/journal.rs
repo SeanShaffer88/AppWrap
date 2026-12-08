@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,11 +90,7 @@ impl InstallJournal {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).context(parent)?;
         }
-        let temporary = path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(self)?;
-        fs::write(&temporary, bytes).context(&temporary)?;
-        fs::rename(&temporary, path).context(path)?;
-        Ok(())
+        atomic_write_bytes(path, &serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -118,12 +115,53 @@ pub struct InstallReceipt {
 }
 
 pub fn atomic_write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<()> {
+    atomic_write_bytes(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Atomically replace `path` with `bytes` by writing a uniquely named
+/// temporary file in the same directory and renaming it into place. The
+/// temporary is removed if writing or renaming fails, so interrupted runs
+/// never strand `.tmp` files next to the destination.
+pub fn atomic_write_bytes(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
+    static NEXT_TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = path.as_ref();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).context(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).context(parent)?;
+        }
     }
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(value)?).context(&temporary)?;
-    fs::rename(&temporary, path).context(path)?;
-    Ok(())
+    let file_name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_string());
+    for _ in 0..100 {
+        let sequence = NEXT_TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = path.with_file_name(format!(
+            ".{}.appwrap-{}-{}.tmp",
+            file_name,
+            std::process::id(),
+            sequence
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        let mut file = match options.open(&temporary) {
+            Ok(file) => file,
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(source).context(&temporary),
+        };
+        let written = file
+            .write_all(bytes)
+            .and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(source) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(source).context(&temporary);
+        }
+        if let Err(source) = fs::rename(&temporary, path) {
+            let _ = fs::remove_file(&temporary);
+            return Err(source).context(path);
+        }
+        return Ok(());
+    }
+    Err(Error::message("could not allocate a temporary output file"))
 }

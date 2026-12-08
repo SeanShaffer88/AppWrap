@@ -928,6 +928,10 @@ fn rollback_after_failure(
     } else if paths.root.exists() {
         let _ = fs::remove_dir_all(&paths.root);
     }
+    // Staging is transient working data; rollback actions have already run.
+    // The success path keeps staging so custom finish actions can reach
+    // package scripts, but nothing may depend on it after a rollback.
+    let _ = fs::remove_dir_all(&paths.staging);
     journal.stage = JournalStage::RolledBack;
     let _ = journal.save(paths.journal());
     sink.emit(InstallEvent::Health {

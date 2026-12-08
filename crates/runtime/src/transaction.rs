@@ -291,20 +291,30 @@ pub fn copy_file(source: &Path, destination: &Path) -> Result<()> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).context(parent)?;
     }
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = destination.with_file_name(format!(
-        ".{}.appwrap-{}.tmp",
+        ".{}.appwrap-{}-{}.tmp",
         destination
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("file"),
-        std::process::id()
+        std::process::id(),
+        sequence
     ));
-    fs::copy(source, &temporary).context(&temporary)?;
-    if destination.exists() {
-        fs::remove_file(destination).context(destination)?;
+    let result = (|| -> Result<()> {
+        fs::copy(source, &temporary).context(&temporary)?;
+        if destination.exists() {
+            fs::remove_file(destination).context(destination)?;
+        }
+        fs::rename(&temporary, destination).context(destination)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // Never strand the in-flight temporary file next to the target.
+        let _ = fs::remove_file(&temporary);
     }
-    fs::rename(&temporary, destination).context(destination)?;
-    Ok(())
+    result
 }
 
 pub fn copy_tree(source: &Path, destination: &Path) -> Result<()> {

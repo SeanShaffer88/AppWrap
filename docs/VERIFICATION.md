@@ -48,13 +48,24 @@ unverified until the Windows CI workflow completes.**
   `scripts/verify-release-assets.ps1` re-verifies published assets by name set
   and SHA-256; the read-only `verify-release.yml` dispatch workflow runs the
   same checks on a hosted Windows runner.
+- Temporary-file hygiene: all JSON/text outputs go through shared atomic
+  writers with uniquely named `create_new` temporaries that are removed on
+  failure (no stranded `.tmp` files, no same-path collisions). Payload copies
+  use a per-process unique temporary and clean up on failure; a failed
+  install's staging directory is removed during rollback (staging persists
+  after success by design so custom finish actions can reach package scripts;
+  uninstall removes it).
+- `keygen` protects generated Ed25519 signing keys with Windows DPAPI
+  (current-user scope, no UI prompts) plus an owner-only `icacls` ACL; older
+  plain-hex keys remain readable. A Windows-gated roundtrip test covers the
+  protect-and-read path.
 - Install roots now expand `{localappdata}`/`{programfiles}`/`{programdata}`/
   `{app.id}`/`{version}` in `install.default_dir` and user-supplied `--dir`
   values (`expand_install_root` in `crates/core/src/paths.rs`); unknown tokens
   are rejected instead of creating a literal `{...}` folder. This fixes a
   latent v1.3.1 defect where generated installers defaulted the directory
   field to an unexpanded token.
-- Windows CI status (run 48176779509, branch `arena/325b62c6-appwrap`): Linux
+- Windows CI status (run 48179003733, branch `arena/325b62c6-appwrap`): Linux
   core/compiler/launcher tests, UI contrast, a11y structure, and UI syntax
   pass; the Windows job passes formatting, portable-packaging inputs, Tauri
   custom-protocol/capability checks, all library tests, clippy, the MSVC
