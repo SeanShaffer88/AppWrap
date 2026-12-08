@@ -21,7 +21,8 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          cargo metadata --format-version 1 2>&1 | tee metadata-output.txt
+          cargo update -p stable_deref_trait --precise 1.2.1 2>&1 | tee metadata-output.txt
+          cargo metadata --format-version 1 >> metadata-output.txt 2>&1
           git diff -- Cargo.lock
       - name: Commit lockfile or diagnostics
         shell: bash
