@@ -153,7 +153,8 @@ pub fn parse_signing_key(path: impl AsRef<Path>) -> Result<SigningKey> {
     #[cfg(not(windows))]
     if bytes.starts_with(b"APPWRAP-DPAPI1\n") {
         return Err(Error::Crypto(
-            "signing key is protected with Windows DPAPI and cannot be opened on this platform".into(),
+            "signing key is protected with Windows DPAPI and cannot be opened on this platform"
+                .into(),
         ));
     }
     let bytes = if bytes.len() == 32 {
@@ -347,7 +348,9 @@ mod tests {
         assert!(raw.starts_with(b"APPWRAP-DPAPI1\n"));
         // The hex payload is no longer present in plain text.
         let plaintext_hex = b"0707070707070707070707070707070707070707070707070707070707070707";
-        assert!(!raw.windows(64).any(|window| window == plaintext_hex.as_slice()));
+        assert!(!raw
+            .windows(64)
+            .any(|window| window == plaintext_hex.as_slice()));
         let loaded = parse_signing_key(&path).unwrap();
         assert_eq!(loaded.to_bytes(), key.to_bytes());
         let _ = fs::remove_dir_all(&dir);
