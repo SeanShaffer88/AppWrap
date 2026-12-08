@@ -1,32 +1,29 @@
-# AppWrap v1.1.0
+# AppWrap v1.2.0
 
-Rust/Tauri rewrite release.
+Guided installer studio release.
 
 ## Included
 
-- `AppWrap-v1.1.0-x64-Setup.exe` — per-user Windows installer.
-- `AppWrap-v1.1.0-x64-Portable.zip` — PortableApps.com-format package; extract it and run `AppWrapPortable.exe`.
+- `AppWrap-v1.2.0-x64-Setup.exe` — per-user Windows installer.
+- `AppWrap-v1.2.0-x64-Portable.zip` — PortableApps.com-format package; extract it and run `AppWrapPortable.exe`.
 
 ## Highlights
 
-- Rust/Tauri rewrite with an offline manifest compiler and transactional generated-installer runtime.
-- Signed `AWRAPKG1` overlays binding the runtime, archive, and manifest hashes.
-- Windows integration, WebView2 preflight, plugin ABI, updates, delta, journaling, and rollback.
-- Framework-free compiler studio and generated-installer UI embedded in the executable; no development server is required.
-- PortableApps.com-format distribution with package-local preferences, telemetry, logs, temporary files, and WebView2 state.
+- Standard and Expert modes with a guided Package → Configure → Review → Build workflow.
+- Plain-language package generation, four starter templates, local recursive file scanning, and editable TOML/JSON definitions.
+- Pre-build compatibility forecast, signing and hardware-binding checks, install/uninstall/rollback plans, and clear blocking errors versus warnings.
+- Interactive setup preview, local accessibility and credential checks, and an explicitly labeled dry-run install rehearsal.
+- Compiler progress events, grouped actionable diagnostics, detailed logs, output-folder opening, reproducible receipts, receipt verification, and build comparison.
+- Versioned local template import/export, responsive dark studio, supplied AppWrap icon, and expanded translations.
+- Tauri window resized to a 760 × 560 minimum with responsive navigation and panels.
 
 ## Verification
 
-- Linux core and compiler tests pass (22 tests).
-- Windows library tests, Clippy, and release build pass.
-- Full Windows-GNU all-target check and optimized cross-build passed.
-- Release installer overlay signature, archive, manifest, payload, and extraction verified.
-- Portable package metadata, layout, and embedded checksums validated.
+- Browser integration checks passed for first-run success, Expert setting changes, failed-build recovery, preview, quality checks, dry-run sandbox, receipts, and compact layouts.
+- Generated-installer navigation and controls remain available at compact widths.
+- JavaScript syntax, HTML ID uniqueness, JSON parsing, and patch whitespace checks passed.
+- The Windows release workflow builds with MSVC, verifies embedded frontend and Tauri capabilities, packages both assets, and verifies the installer overlay before publishing.
 
 ## Limits
 
-This release was structurally verified and cross-built in a Linux sandbox. The
-published binaries are built by the Windows release workflow, but they have not
-been executed on Windows, signed with Authenticode, or qualified for elevation,
-WebView2, shortcuts, services, firewall, rollback, or updates on real Windows
-hosts. The embedded Ed25519 overlay signature is separate from Authenticode.
+The new Rust command/progress code was not compiled or executed in the local Linux sandbox; the tagged Windows workflow is the first MSVC build of this release. Native Windows installation, elevation, WebView2, services, firewall, plugins, rollback, updates, and Authenticode still require qualification on real Windows hosts. The Test sandbox is a dry-run rehearsal, not a disposable VM. The embedded Ed25519 overlay signature is separate from Authenticode. See `ROADMAP.md` and `docs/VERIFICATION.md` for the remaining qualification matrix.

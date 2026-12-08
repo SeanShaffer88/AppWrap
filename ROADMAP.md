@@ -1,0 +1,104 @@
+# AppWrap roadmap
+
+This roadmap describes the direction of the **current AppWrap v1.2.x studio**. It is not a promise that every item ships in v1.2.0. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
+
+## Guiding principles
+
+1. **First successful build first.** Standard mode uses plain language, working templates, local file discovery, safe defaults, and explicit next steps.
+2. **Local by default.** Package files, manifests, diagnostics, and build receipts stay on the build machine unless the author explicitly shares them.
+3. **No mystery changes.** Review shows build-machine input/output paths separately from installed-app paths, planned changes, signing state, and recovery behavior.
+4. **Actionable errors.** Every diagnostic identifies a setting or file, explains the problem, and offers a relevant fix. Blocking errors and non-blocking warnings are visually distinct.
+5. **Expert access remains.** Standard guidance never removes TOML/JSON control, detailed logs, or advanced configuration from Expert mode.
+6. **Qualify on Windows.** Browser tests can verify layout and orchestration; they do not replace native Windows installer, elevation, WebView2, Authenticode, service, firewall, plugin, rollback, and update testing.
+
+## Implemented in the guided studio
+
+| Area | Current behavior |
+| --- | --- |
+| Guided workflow | Package → Configure → Review → Build with a persistent progress indicator |
+| Modes | First-run Standard/Expert selection, saved locally and changeable in the header |
+| Package authoring | Visual form, complete TOML/JSON toggle, plain-language generation, and four working starter templates |
+| Defaults | Per-user install, x64 desktop template, offline update defaults, examples, and inline explanations |
+| Local file discovery | Native folder picker, recursive scan, and an explicit “Include all files” action that generates editable file entries |
+| Signing | Local key creation/browse, key ID, hardware-binding checks, and secret-shaped content warnings that never print matched values |
+| Pre-build review | Input, output, signing, missing requirements, architecture/OS forecast, and blocking/warning counts |
+| Install planning | Planned filesystem changes, excluded components, uninstall steps, and previous-version rollback expectations |
+| Setup preview | Interactive Welcome, Components, Location, Review, Progress, and Finish screen preview, including conditional-step explanations |
+| Build transparency | Real coarse progress phases emitted by the Rust compiler, detailed log, grouped diagnostics, success result, and Open output folder |
+| Receipts | Schema-versioned JSON receipt with manifest/input/output hashes, package/configuration, tool versions, and no private key; backend output-hash verification |
+| Build diff | Compare two receipt JSON files and highlight package, setting, signing, requirement, toolchain, file, and output changes |
+| Safety checks | Local accessibility label/name checks, keyboard-order checks, clipped-text and translation-expansion heuristics, and credential scanning |
+| Offline indicator | Build operations are local; network-sensitive update/prerequisite settings are called out in review |
+| Layout | Measured 760 × 560 CSS-pixel minimum with scrolling/reflow; verification recorded in [docs/ui-layout.md](docs/ui-layout.md) |
+| Icon | Supplied AppWrap mark used for the window, preview, and generated-installer branding |
+
+## Current limitations
+
+- The visual form covers routine package, install, component, and file fields. TOML comments, multiline strings, and some advanced JSON/TOML constructs are preserved in Code view but may round-trip imperfectly when the visual form saves. Expert authors should keep the complete definition in Code view for complex manifests.
+- Compatibility checks inspect the build machine and manifest; they are a forecast, not a guarantee on every target PC. Custom prerequisites and target-specific integrations still require native testing.
+- The signing key flow uses AppWrap's Ed25519 installer signature. It does not perform Windows Authenticode signing or establish Microsoft SmartScreen reputation.
+- Saved templates are local JSON files. There is no organization-wide import policy, approval service, or cloud template library yet.
+
+## In progress / next
+
+### Disposable test sandbox
+
+The current **Test sandbox** is an honest dry-run rehearsal: it checks screen reachability, file-plan coverage, component choices, and the cleanup plan without executing installers or changing Windows. It does not claim that uninstall restored a machine.
+
+Next iteration:
+
+- Add a Windows Sandbox / Hyper-V isolated VM runner (with an explicit fallback when virtualization is unavailable).
+- Build and copy only the installer and test fixtures into the VM.
+- Snapshot the VM, run install, capture files/registry/shortcuts/services, run uninstall, and compare against the snapshot.
+- Produce a signed sandbox report with before/after inventories and restoration status.
+- Never run untrusted payload scripts in the studio process.
+- Keep privileged actions, services, firewall, plugins, and elevation as separate opt-in test suites.
+
+### Reproducible-build hardening
+
+- Pin and record compiler, Rust, MSVC, and runtime-template versions in every receipt.
+- Add deterministic archive metadata controls for byte-for-byte rebuild comparisons.
+- Verify all receipt input hashes before publishing and offer a standalone receipt-verification CLI command.
+- Support remote receipt attestation without uploading package contents.
+
+### Team-ready templates
+
+Local versioned templates, required-field metadata, defaults, validation rules, JSON import, and JSON export are checked in under `ui/examples/templates.json`. Next:
+
+- Organizational template collections with trusted policy files and approval workflows beyond the local schema-validated import/export.
+- Required-field and allowed-value policies supplied by an organization.
+- Local shared-template libraries with content hashes and review/approval history.
+- Optional authenticated team synchronization; no cloud account is required for local use.
+
+### Diagnostics and localization
+
+- Expand the grouped diagnostic catalog with stable error codes from every Rust crate.
+- Add suggested fixes that can update the relevant setting with one click.
+- Complete community-reviewed translations for the studio, diagnostics, and generated installer.
+- Add pseudo-localization and automated long-string tests for every supported locale.
+- Add screen-reader qualification on Windows with Narrator and keyboard-only end-to-end tests.
+
+### Native qualification matrix
+
+- Windows 10 and Windows 11 on x64, x86 where supported, and Windows on ARM.
+- WebView2 present, absent, bootstrapped offline, and fixed-runtime modes.
+- Per-user and elevated per-machine installs.
+- Clean install, repair/update, interrupted install, resume, uninstall, and rollback.
+- Authenticode signing and publisher display.
+- Services, firewall, registry, environment variables, associations, plugins, and custom actions.
+- PortableApps launcher state isolation and upgrade behavior.
+- Offline update feeds and signed delta updates.
+
+## Explicit non-goals for the current local studio
+
+- Uploading payloads or manifests to a hosted build service.
+- Executing payload code inside the studio process.
+- Claiming a dry-run plan is a real uninstall test.
+- Requiring an account, cloud service, MSBuild, NSIS, Inno Setup, or .NET SDK to build a package.
+- Hiding the TOML/JSON definition or raw logs from experienced users.
+
+## Release policy
+
+- The existing `v1.1.0` tag and its two release assets are historical release artifacts. Do not move or recreate that tag for incremental studio work.
+- Native installer claims must be updated only after the corresponding Windows qualification passes.
+- Keep `README.md`, `docs/MANIFEST.md`, `docs/CLI.md`, and this roadmap aligned with the supported version.

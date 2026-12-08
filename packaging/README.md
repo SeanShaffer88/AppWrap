@@ -41,7 +41,7 @@ Build the Windows x64 application and launcher, then run:
 cargo build --locked --release -p appwrap -p appwrap-portable-launcher
 cargo build --locked -p appwrap-compiler `
   --example build_release_installer --example verify_release_installer
-python scripts/package_release.py --version 1.1.0 `
+python scripts/package_release.py --version 1.2.0 `
   --runtime target/release/appwrap.exe `
   --launcher target/release/AppWrapPortable.exe `
   --webview2-loader target/release/WebView2Loader.dll `
@@ -53,9 +53,9 @@ On Windows, omit `--signing-key` to use the default ignored local key path, or
 supply a reviewed key path. The script refuses to replace an existing output
 directory unless `--overwrite` is passed.
 
-The `Publish v1.1.0 assets` GitHub Actions workflow performs the Windows MSVC
+The `Publish v1.2.0 assets` GitHub Actions workflow performs the Windows MSVC
 build, stages a signed Microsoft WebView2 loader, runs this packaging script, and
-publishes exactly the two release assets. It only runs from the `v1.1.0` tag.
+publishes exactly the two release assets. It only runs from the `v1.2.0` tag.
 
 The output directory also contains a combined `AppWrap-v<version>-x64-Release.zip`,
 build record, inspection JSON, public key, release notes, and checksum evidence.

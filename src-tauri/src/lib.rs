@@ -22,6 +22,8 @@ use appwrap_runtime::installer::{
 use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSummary};
 use base64::Engine;
 
+mod studio;
+
 #[derive(Default)]
 struct UiState {
     last_summary: Mutex<Option<InstallSummary>>,
@@ -87,6 +89,7 @@ fn validate_manifest(
 
 #[tauri::command(rename_all = "camelCase")]
 async fn compile_package(
+    app: AppHandle,
     request: CompileRequest,
 ) -> std::result::Result<appwrap_compiler::CompileResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -99,7 +102,7 @@ async fn compile_package(
         let format = parse_format(&request.format)?;
         let manifest_path =
             PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
-        appwrap_compiler::compile_text(
+        appwrap_compiler::compile_text_with_progress(
             appwrap_compiler::CompileOptions {
                 manifest_path,
                 source_root: request.source_root.into(),
@@ -113,6 +116,9 @@ async fn compile_package(
             },
             &request.manifest_text,
             format,
+            |stage| {
+                let _ = app.emit("build://progress", stage);
+            },
         )
         .map_err(|error| error.to_string())
     })
@@ -376,6 +382,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_mode,
             system_appearance,
+            studio::analyze_package,
+            studio::scan_source_folder,
+            studio::studio_environment,
+            studio::create_signing_key,
+            studio::choose_directory,
+            studio::choose_file,
+            studio::open_output_folder,
+            studio::save_build_receipt,
+            studio::verify_build_receipt,
             validate_manifest,
             compile_package,
             load_package,

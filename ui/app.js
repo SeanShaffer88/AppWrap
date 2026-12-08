@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   mode: 'compiler', package: null, request: null, manifest: null,
   step: 'welcome', busy: false, verbose: false, lastHealth: null,
-  currentLanguage: 'en-US', currentTheme: 'nord', translations: {},
+  currentLanguage: 'en-US', currentTheme: 'nord', translations: {}, studioStep: 'package',
   fileBodies: {}, virtualPreview: null, installStart: 0,
 };
 
@@ -82,8 +82,9 @@ async function applySystemAppearance() {
 function setBusy(busy, label) {
   state.busy = busy;
   document.querySelectorAll('button, input, select, textarea, .theme-file-button').forEach((node) => { node.disabled = busy; });
-  $('compiler-status').textContent = busy ? (label || 'Working…') : 'Ready';
+  $('compiler-status').textContent = busy ? (label || 'Working…') : 'All changes saved';
   $('compiler-status').classList.toggle('good', !busy);
+  if (!busy) window.AppWrapStudio?.onIdle?.();
 }
 
 function editorManifest() {
@@ -91,6 +92,127 @@ function editorManifest() {
   const text = $('manifest-editor').value;
   const result = invoke('validate_manifest', { manifestText: text, format });
   return { format, text, result };
+}
+
+function tomlSectionRange(text, section) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === `[${section}]`);
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && !/^\s*\[/.test(lines[end])) end += 1;
+  return { lines, start, end };
+}
+
+function parseTomlString(raw) {
+  const value = raw.trim();
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value); } catch { return value.slice(1, -1); }
+  }
+  if (value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1);
+  return value;
+}
+
+function readPackageField(text, key) {
+  if ($('manifest-format').value === 'json') {
+    try { return JSON.parse(text).package?.[key] ?? ''; } catch { return ''; }
+  }
+  const range = tomlSectionRange(text, 'package');
+  if (!range) return '';
+  for (let index = range.start + 1; index < range.end; index += 1) {
+    const match = range.lines[index].match(new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`));
+    if (match) return parseTomlString(match[1]);
+  }
+  return '';
+}
+
+function writePackageField(text, key, value) {
+  if ($('manifest-format').value === 'json') {
+    const document = JSON.parse(text || '{}');
+    document.package ||= {};
+    document.package[key] = value;
+    return `${JSON.stringify(document, null, 2)}\n`;
+  }
+  const range = tomlSectionRange(text, 'package');
+  const line = `${key} = ${JSON.stringify(value)}`;
+  if (!range) {
+    const separator = text.trim() ? '\n\n' : '';
+    return `${text.trimEnd()}${separator}[package]\n${line}\n`;
+  }
+  const pattern = new RegExp(`^\\s*${key}\\s*=.*$`);
+  for (let index = range.start + 1; index < range.end; index += 1) {
+    if (pattern.test(range.lines[index])) {
+      range.lines[index] = line;
+      return range.lines.join('\n');
+    }
+  }
+  range.lines.splice(range.end, 0, line);
+  return range.lines.join('\n');
+}
+
+function syncVisualFromEditor() {
+  const text = $('manifest-editor').value;
+  $('package-name').value = readPackageField(text, 'name');
+  $('package-version').value = readPackageField(text, 'version');
+  $('package-description').value = readPackageField(text, 'description');
+  $('package-publisher').value = readPackageField(text, 'publisher');
+  $('package-id').value = readPackageField(text, 'id');
+  updatePreview();
+}
+
+function syncEditorFromVisual() {
+  if ($('visual-panel').hidden) return;
+  let text = $('manifest-editor').value;
+  for (const [key, id] of [['id', 'package-id'], ['name', 'package-name'], ['version', 'package-version'], ['description', 'package-description'], ['publisher', 'package-publisher']]) {
+    text = writePackageField(text, key, $(id).value);
+  }
+  $('manifest-editor').value = text;
+  updatePreview();
+}
+
+function setEditorMode(mode) {
+  const visual = mode === 'visual';
+  $('visual-tab').classList.toggle('active', visual);
+  $('toml-tab').classList.toggle('active', !visual);
+  $('visual-tab').setAttribute('aria-selected', String(visual));
+  $('toml-tab').setAttribute('aria-selected', String(!visual));
+  $('visual-panel').hidden = !visual;
+  $('toml-panel').hidden = visual;
+  $('editor-state').textContent = visual ? 'Visual setup' : 'TOML manifest';
+  if (visual) syncVisualFromEditor();
+}
+
+function updatePreview() {
+  const name = $('package-name').value.trim() || 'MyApp';
+  const version = $('package-version').value.trim() || '1.0.0';
+  const description = $('package-description').value.trim() || 'A modern desktop application';
+  const publisher = $('package-publisher').value.trim() || 'Acme Software';
+  const id = $('package-id').value.trim() || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'myapp';
+  const output = $('output-path').value.trim() || `C:\\Dist\\${name}-Setup.exe`;
+  $('preview-name').textContent = name;
+  $('preview-version').textContent = `v${version}`;
+  $('preview-description').textContent = description;
+  $('preview-publisher').textContent = `by ${publisher}`;
+  $('preview-output').textContent = output.split(/[\\/]/).pop() || output;
+  $('preview-output').title = output;
+  $('preview-location').textContent = `${$('install-scope').value === 'per_machine' ? 'All users' : 'Current user'}/Programs/${id}`;
+  $('preview-hardware').textContent = $('hardware-id').value.trim() || 'Not enabled';
+  $('preview-signing').textContent = $('signing-key').value.trim() ? 'Local signing key selected' : 'Key required';
+  $('description-count').textContent = `${$('package-description').value.length}/200`;
+  const option = $('project-select').querySelector('option[value="current"]');
+  if (option) option.textContent = name;
+  window.AppWrapStudio?.onPreviewUpdate?.();
+}
+
+function markUnsaved() {
+  $('compiler-status').textContent = 'Unsaved changes';
+  updatePreview();
+}
+
+let visualValidationTimer;
+function scheduleVisualValidation() {
+  markUnsaved();
+  clearTimeout(visualValidationTimer);
+  visualValidationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 500);
 }
 
 async function validateManifest(quiet = false) {
@@ -105,12 +227,18 @@ async function validateManifest(quiet = false) {
     const node = $('validation-result');
     node.className = 'validation-result';
     node.textContent = `${manifest.package.name} ${manifest.package.version} · ${manifest.files.length} files · ${manifest.components.length} components · ${manifest.actions.length} actions`;
+    $('preview-validation').className = 'validation-banner';
+    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Configuration is valid</strong><small>Ready to build your installer.</small></span>';
+    $('compiler-status').textContent = 'All changes saved';
     if (!quiet) toast('Manifest validated.');
     return manifest;
   } catch (error) {
     state.manifest = null;
     $('validation-result').className = 'validation-result error';
     $('validation-result').textContent = errorMessage(error);
+    $('preview-validation').className = 'validation-banner invalid';
+    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">!</span><span><strong>Configuration needs attention</strong><small>Review the package definition.</small></span>';
+    $('compiler-status').textContent = 'Changes need review';
     throw error;
   }
 }
@@ -130,8 +258,7 @@ function finishActions() {
 
 function buildVirtualPreview(manifest, text, format) {
   const selected = new Set(defaultComponentIds(manifest));
-  const root = manifest.install?.default_dir || `C:\\Program Files\\${manifest.package?.id || 'App'}`;
-  const directory = root.replaceAll('{app.id}', manifest.package?.id || 'App');
+  const directory = defaultInstallDirectory(manifest, scopeValue(manifest.install?.default_scope));
   const preview = { root: directory, directories: {}, files: [], components: [...selected], assumptions: [
     'System prerequisites, actions, registry keys, services, and elevation are simulated without invoking them.',
     `${manifest.files?.length || 0} declared payload files; actual availability is checked during the build.`,
@@ -203,21 +330,8 @@ function compileRequest() {
 }
 
 async function buildInstaller() {
-  setBusy(true, 'Validating…');
-  try {
-    await validateManifest(true);
-    const request = compileRequest();
-    if (!request.sourceRoot) throw new Error('Choose the payload source folder.');
-    if (!request.output.toLowerCase().endsWith('.exe')) throw new Error('The installer output must be an .exe file.');
-    if (!request.signingKey) throw new Error('Choose a signing key file.');
-    setBusy(true, 'Compiling…');
-    const result = await invoke('compile_package', { request });
-    $('build-result').innerHTML = `<div class="result good"><strong>Installer compiled</strong><br><code>${escapeHtml(result.output)}</code><br>${bytes(Number(result.bytes))} · ${Number(result.elapsed_ms)} ms<br><span class="help">SHA-256 ${escapeHtml(result.sha256)}</span><br><span class="help">Build record: ${escapeHtml(result.build_record)}</span></div>`;
-    toast('Signed installer compiled locally.');
-  } catch (error) {
-    $('build-result').innerHTML = `<div class="result error"><strong>Build failed</strong><br>${escapeHtml(errorMessage(error))}</div>`;
-    toast(errorMessage(error), true);
-  } finally { setBusy(false); }
+  if (window.AppWrapStudio?.build) return window.AppWrapStudio.build();
+  toast('Open Review to check the package before building.', true);
 }
 
 async function loadFile(id) {
@@ -229,6 +343,9 @@ async function loadFile(id) {
 }
 
 async function showCompiler() {
+  document.body.dataset.mode = 'compiler';
+  document.body.classList.remove('nav-open');
+  $('sidebar-toggle').setAttribute('aria-expanded', 'true');
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
   $('mode-label').textContent = 'Offline installer studio';
@@ -240,6 +357,8 @@ async function showCompiler() {
       $('manifest-editor').value = response.ok ? await response.text() : '';
     } catch { /* remain empty */ }
   }
+  syncVisualFromEditor();
+  window.AppWrapStudio?.init();
   await validateManifest(true).catch(() => {});
 }
 
@@ -248,6 +367,7 @@ async function showInstaller(pkg) {
   state.package = pkg;
   state.manifest = pkg.manifest;
   state.mode = 'installer';
+  document.body.dataset.mode = 'installer';
   $('compiler-view').hidden = true;
   $('installer-view').hidden = false;
   $('mode-label').textContent = 'Offline generated installer';
@@ -567,16 +687,42 @@ async function boot() {
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('language').addEventListener('change', () => setLanguage($('language').value).catch((error) => toast(errorMessage(error), true)));
+  $('visual-tab').addEventListener('click', () => setEditorMode('visual'));
+  $('toml-tab').addEventListener('click', () => setEditorMode('toml'));
+  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
+    $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
+  }
+  $('sidebar-toggle').addEventListener('click', () => {
+    const open = document.body.classList.toggle('nav-open');
+    $('sidebar-toggle').setAttribute('aria-expanded', String(open));
+  });
+  document.querySelectorAll('.nav-item').forEach((node) => node.addEventListener('click', () => {
+    if (node.dataset.guide && window.AppWrapStudio?.go) { window.AppWrapStudio.go(node.dataset.guide); return; }
+    document.querySelectorAll('.nav-item').forEach((item) => { item.classList.remove('active'); item.removeAttribute('aria-current'); });
+    node.classList.add('active');
+    node.setAttribute('aria-current', 'page');
+    $(node.dataset.target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.body.classList.remove('nav-open');
+    $('sidebar-toggle').setAttribute('aria-expanded', 'false');
+  }));
+  $('header-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
+  $('copy-output-button').addEventListener('click', async () => {
+    const output = $('output-path').value.trim() || `C:\\Dist\\${$('package-name').value.trim() || 'MyApp'}-Setup.exe`;
+    try { await navigator.clipboard.writeText(output); toast('Output path copied.'); }
+    catch { toast('Could not copy the output path.', true); }
+  });
   $('manifest-file').addEventListener('change', async () => {
     try {
       const file = await loadFile('manifest-file');
       $('manifest-editor').value = file.text;
       $('manifest-format').value = file.name.toLowerCase().endsWith('.json') ? 'json' : 'toml';
+      setEditorMode('toml');
+      syncVisualFromEditor();
       await validateManifest(true); toast(`Loaded ${file.name}.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('new-manifest').addEventListener('click', async () => {
-    try { const response = await fetch('examples/minimal.toml'); if (!response.ok) throw new Error('Example is unavailable.'); $('manifest-editor').value = await response.text(); $('manifest-format').value = 'toml'; await validateManifest(true); toast('Example manifest loaded.'); }
+    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); $('manifest-editor').value = await response.text(); $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); toast('Example manifest loaded.'); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {
@@ -584,10 +730,10 @@ async function boot() {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); buildInstaller(); }
   });
   let validationTimer;
-  $('manifest-editor').addEventListener('input', () => { clearTimeout(validationTimer); validationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 700); });
+  $('manifest-editor').addEventListener('input', () => { syncVisualFromEditor(); markUnsaved(); clearTimeout(validationTimer); validationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 700); });
+  $('manifest-format').addEventListener('change', () => { syncVisualFromEditor(); markUnsaved(); });
   $('validate-button').addEventListener('click', () => validateManifest().catch((error) => toast(errorMessage(error), true)));
   $('preview-button').addEventListener('click', () => { renderPreview(); toast('Virtual preview updated. It does not write to the destination.'); });
-  $('build-button').addEventListener('click', buildInstaller);
   $('verbose-log').addEventListener('change', () => { state.verbose = $('verbose-log').checked; if (state.verbose && !$('log-output').textContent) $('log-output').textContent = 'Verbose logging enabled.\n'; });
   $('telemetry-toggle').addEventListener('click', async () => {
     const enabled = $('telemetry-toggle').getAttribute('aria-pressed') !== 'true';

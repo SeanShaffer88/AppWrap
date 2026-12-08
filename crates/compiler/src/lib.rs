@@ -48,6 +48,15 @@ pub struct CompileResult {
     pub key_id: String,
     pub build_record: PathBuf,
     pub elapsed_ms: u64,
+    pub inputs: Vec<BuildInputRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildInputRecord {
+    source: String,
+    destination: String,
+    size: u64,
+    sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +75,7 @@ struct BuildRecord {
     encrypted: bool,
     file_count: usize,
     payload_bytes: u64,
+    inputs: Vec<BuildInputRecord>,
 }
 
 pub fn compile(options: CompileOptions) -> Result<CompileResult> {
@@ -81,7 +91,19 @@ pub fn compile_text(
     manifest_text: &str,
     format: ManifestFormat,
 ) -> Result<CompileResult> {
+    compile_text_with_progress(options, manifest_text, format, |_| {})
+}
+
+/// Compiles an installer while reporting coarse, truthful progress phases.
+/// The callback never receives paths, credentials, or payload contents.
+pub fn compile_text_with_progress(
+    options: CompileOptions,
+    manifest_text: &str,
+    format: ManifestFormat,
+    progress: impl Fn(&'static str),
+) -> Result<CompileResult> {
     let started = std::time::Instant::now();
+    progress("validating");
     validate_options(&options)?;
     if manifest_text.len() > 4 * 1024 * 1024 {
         return Err(Error::Validation("package manifest exceeds 4 MiB".into()));
@@ -137,6 +159,8 @@ pub fn compile_text(
     )?;
 
     let mut used_paths = BTreeSet::new();
+    let mut input_records = Vec::with_capacity(manifest.files.len());
+    progress("reading-inputs");
     for (index, file) in manifest.files.iter_mut().enumerate() {
         let source = safe_source(&source_root, &file.source)?;
         let archive_path = payload_archive_path(&file.destination)?;
@@ -176,9 +200,16 @@ pub fn compile_text(
             .ok_or_else(|| Error::message("compiler did not record the payload file"))?;
         file.size = Some(metadata.len());
         file.sha256 = Some(hex::encode(file_hash));
+        input_records.push(BuildInputRecord {
+            source: source.to_string_lossy().into_owned(),
+            destination: file.destination.clone(),
+            size: metadata.len(),
+            sha256: hex::encode(file_hash),
+        });
         let _ = index;
     }
 
+    progress("compressing-archive");
     for asset in manifest.all_relative_assets() {
         let source = safe_source(&source_root, &asset)?;
         let archive_path = asset_archive_path(&asset)?;
@@ -189,6 +220,7 @@ pub fn compile_text(
     }
 
     let built = writer.finish(&manifest, &archive_path)?;
+    progress("signing");
     let (overlay, _) = append_overlay(
         &runtime_template,
         &archive_path,
@@ -201,6 +233,7 @@ pub fn compile_text(
         .context(&temporary_output)?
         .len();
     publish_atomic(&temporary_output, &options.output, options.overwrite)?;
+    progress("writing-receipt");
     let build_record_path = options.output.with_extension("build.json");
     let record = BuildRecord {
         schema_version: 1,
@@ -220,10 +253,12 @@ pub fn compile_text(
         encrypted: manifest.security.hardware_binding.is_some(),
         file_count: manifest.files.len(),
         payload_bytes: manifest.files.iter().filter_map(|file| file.size).sum(),
+        inputs: input_records.clone(),
     };
     let record_json = serde_json::to_vec_pretty(&record)?;
     fs::write(&build_record_path, record_json).context(&build_record_path)?;
     let _ = fs::remove_file(&archive_path);
+    progress("complete");
     Ok(CompileResult {
         output: options.output,
         sha256: hex::encode(output_hash),
@@ -234,6 +269,7 @@ pub fn compile_text(
         key_id: overlay.key_id,
         build_record: build_record_path,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        inputs: input_records,
     })
 }
 

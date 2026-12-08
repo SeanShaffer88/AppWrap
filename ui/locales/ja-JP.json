@@ -4,5 +4,14 @@
   "next": "次へ",
   "install": "インストール",
   "finish": "完了",
-  "style": "スタイル"
+  "style": "スタイル",
+  "studio": "インストーラースタジオ",
+  "createInstaller": "インストーラーを作成",
+  "package": "パッケージ",
+  "configure": "設定",
+  "review": "確認",
+  "build": "ビルド",
+  "startDescription": "説明から始める",
+  "packageDefinition": "パッケージ定義",
+  "filesOutputSigning": "ファイル、出力、署名"
 }

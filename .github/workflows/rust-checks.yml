@@ -19,7 +19,10 @@ jobs:
       - name: Core and compiler tests
         run: cargo test --locked -p appwrap-core -p appwrap-compiler
       - name: UI syntax
-        run: node --check ui/app.js
+        run: |
+          node --check ui/app.js
+          node --check ui/studio.js
+          node --check scripts/dev-server.mjs
 
   windows-workspace:
     runs-on: windows-latest
@@ -45,7 +48,11 @@ jobs:
           $required = @(
             "core:event:allow-listen",
             "core:event:allow-unlisten",
-            "core:window:allow-close"
+            "core:window:allow-close",
+            "core:window:allow-set-size",
+            "core:window:allow-set-min-size",
+            "core:window:allow-scale-factor",
+            "core:window:allow-inner-size"
           )
           foreach ($permission in $required) {
             if ($capability.permissions -notcontains $permission) {
