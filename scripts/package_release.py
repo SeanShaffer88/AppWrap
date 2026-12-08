@@ -462,17 +462,17 @@ def main() -> int:
         copy_file(source, portable / "App" / relative)
     appinfo = (ROOT / "packaging/AppWrap-Portable-AppInfo.ini").read_text()
     appinfo = appinfo.replace("@VERSION@", version).replace("@PACKAGE_VERSION@", package_version(version))
-    appinfo_path = portable / "AppInfo/appinfo.ini"
+    appinfo_path = portable / "App/AppInfo/appinfo.ini"
     appinfo_path.parent.mkdir(parents=True, exist_ok=True)
     appinfo_path.write_text(appinfo)
-    copy_file(ROOT / "packaging/AppWrap-Portable-Installer.ini", portable / "AppInfo/installer.ini")
-    copy_file(ROOT / "ui/icons/icon.ico", portable / "AppInfo/appicon.ico")
+    copy_file(ROOT / "packaging/AppWrap-Portable-Installer.ini", portable / "App/AppInfo/installer.ini")
+    copy_file(ROOT / "ui/icons/icon.ico", portable / "App/AppInfo/appicon.ico")
     for size in (16, 32, 75, 128, 256):
-        copy_file(ROOT / f"ui/icons/appicon_{size}.png", portable / f"AppInfo/appicon_{size}.png")
-    (portable / "AppInfo/Launcher").mkdir(parents=True, exist_ok=True)
+        copy_file(ROOT / f"ui/icons/appicon_{size}.png", portable / f"App/AppInfo/appicon_{size}.png")
+    (portable / "App/AppInfo/Launcher").mkdir(parents=True, exist_ok=True)
     copy_file(
         ROOT / "packaging/AppWrap-Portable-Launcher.ini",
-        portable / "AppInfo/Launcher/AppWrapPortable.ini",
+        portable / "App/AppInfo/Launcher/AppWrapPortable.ini",
     )
     copy_file(ROOT / "packaging/AppWrap-Portable-help.html", portable / "help.html")
 

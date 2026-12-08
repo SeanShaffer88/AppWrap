@@ -89,6 +89,14 @@ class PortablePackagingTests(unittest.TestCase):
         self.assertIn("--paf-tool", workflow)
         self.assertIn("test-portable-launcher.ps1", workflow)
 
+    def test_packager_places_metadata_under_app_appinfo(self) -> None:
+        packager = (ROOT / "scripts/package_release.py").read_text()
+        self.assertIn('appinfo_path = portable / "App/AppInfo/appinfo.ini"', packager)
+        self.assertIn('portable / "App/AppInfo/installer.ini"', packager)
+        self.assertIn('portable / f"App/AppInfo/appicon_{size}.png"', packager)
+        self.assertIn('portable / "App/AppInfo/Launcher/AppWrapPortable.ini"', packager)
+        self.assertNotIn('portable / "AppInfo/', packager)
+
     def test_packager_verifies_embedded_banner_and_official_tool(self) -> None:
         packager = (ROOT / "scripts/package_release.py").read_text()
         self.assertIn('PAF_INSTALLER_VERSION = "3.9.26"', packager)
