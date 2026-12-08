@@ -37,7 +37,8 @@ jobs:
         shell: pwsh
         run: |
           try {
-            $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
+            $generated = Get-ChildItem 'target/release/build' -Recurse -Filter windows.rc |
+              Where-Object { $_.FullName -match 'portable-launcher' } | Select-Object -First 1
             if (-not $generated) { throw 'Generated Windows resource was not found.' }
             Copy-Item $generated.FullName 'reference.rc'
             Set-Content 'reference.c' 'int main(void) { return 0; }'
@@ -73,9 +74,11 @@ jobs:
           $reference = if (Test-Path 'reference.exe') {
             [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path 'reference.exe').Path)
           } else { $null }
-          $resources = Get-ChildItem 'target/release/build/*portable*launcher*/out/*' -Recurse |
+          $resources = Get-ChildItem 'target/release/build' -Recurse -File |
+            Where-Object { $_.FullName -match 'portable-launcher' -and $_.Directory.Name -eq 'out' } |
             Select-Object FullName, Length
-          $generated = Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | Select-Object -First 1
+          $generated = Get-ChildItem 'target/release/build' -Recurse -Filter windows.rc |
+            Where-Object { $_.FullName -match 'portable-launcher' } | Select-Object -First 1
           $resources | Format-Table | Out-String | Write-Host
           Write-Host "Launcher ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
           Write-Host "Reference ProductName=$($reference.ProductName) FileVersion=$($reference.FileVersion)"
