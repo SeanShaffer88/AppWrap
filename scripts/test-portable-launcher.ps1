@@ -14,6 +14,18 @@ New-Item -ItemType Directory -Path $app -Force | Out-Null
 Copy-Item $launcherPath (Join-Path $root 'AppWrapPortable.exe')
 Copy-Item $applicationPath (Join-Path $app 'AppWrap.exe')
 $portable = Join-Path $root 'AppWrapPortable.exe'
+
+function Get-NormalizedPath([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return '\\' + $full.Substring(8)
+    }
+    if ($full.StartsWith('\\?\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $full.Substring(4)
+    }
+    return $full
+}
+
 Add-Type -AssemblyName System.Drawing
 $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($portable)
 if ($version.ProductName -ne 'AppWrap Portable') {
@@ -59,8 +71,11 @@ try {
 
     $output = Invoke-PortableCli '--cli log path --json'
     $logPath = ($output | ConvertFrom-Json).path
-    $expectedRoot = (Join-Path $root 'Data/AppData/Local/AppWrap/Logs').ToLowerInvariant()
-    if (-not $logPath.ToLowerInvariant().StartsWith($expectedRoot)) { throw "Portable log escaped Data: $logPath" }
+    $normalizedLogPath = Get-NormalizedPath $logPath
+    $expectedRoot = Get-NormalizedPath (Join-Path $root 'Data/AppData/Local/AppWrap/Logs')
+    if (-not $normalizedLogPath.StartsWith($expectedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Portable log escaped Data: $logPath"
+    }
     if (-not (Test-Path $logPath)) { throw "Portable run.log was not created: $logPath" }
 
     foreach ($relative in @('Data/Temp', 'Data/WebView2', 'Data/AppData/Local/Temp')) {
