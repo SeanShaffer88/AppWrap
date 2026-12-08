@@ -660,6 +660,10 @@
     $('setup-preview-review').addEventListener('click', setupPreview);
     $('start-build').addEventListener('click', build);
     $('build-again').addEventListener('click', build);
+    $('open-run-log').addEventListener('click', async () => {
+      try { await invoke('open_run_log'); }
+      catch (error) { toast(errorMessage(error) || 'AppWrap could not open run.log.', true); }
+    });
     $('copy-log').addEventListener('click', () => copyText(studio.log.join('\n'), 'Build log copied.'));
     $('download-log').addEventListener('click', () => download('appwrap-build.log', studio.log.join('\n')));
     $('copy-receipt').addEventListener('click', () => studio.currentReceipt && copyText(JSON.stringify(studio.currentReceipt, null, 2), 'Build receipt copied.'));

@@ -1,0 +1,15 @@
+[package]
+name = "appwrap-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless AppWrap studio analysis and receipt services"
+
+[dependencies]
+appwrap-core.workspace = true
+appwrap-compiler.workspace = true
+appwrap-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true

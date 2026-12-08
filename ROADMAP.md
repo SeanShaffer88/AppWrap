@@ -1,6 +1,6 @@
 # AppWrap roadmap
 
-This roadmap describes the direction of the **current AppWrap v1.2.x studio**. It is not a promise that every item ships in v1.2.0. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
+This roadmap describes the direction of the **current AppWrap v1.3.x studio**. It is not a promise that every item ships in v1.3.0. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
 
 ## Guiding principles
 
@@ -31,6 +31,9 @@ This roadmap describes the direction of the **current AppWrap v1.2.x studio**. I
 | Offline indicator | Build operations are local; network-sensitive update/prerequisite settings are called out in review |
 | Layout | Measured 760 × 560 CSS-pixel minimum with scrolling/reflow; verification recorded in [docs/ui-layout.md](docs/ui-layout.md) |
 | Icon | Supplied AppWrap mark used for the window, preview, and generated-installer branding |
+| Automation | Complete CLI plus embedded MCP stdio mode in `AppWrap.exe`, sharing the same compiler/runtime and Studio services |
+| Error boundaries | Stable core error categories, redacted CLI envelopes, structured MCP failures, and no hidden elevation in headless mode |
+| Diagnostics | Timestamped redacted `run.log`, bounded tail reads, Studio log opening, and crash-only desktop auto-open |
 
 ## Current limitations
 
@@ -58,7 +61,7 @@ Next iteration:
 
 - Pin and record compiler, Rust, MSVC, and runtime-template versions in every receipt.
 - Add deterministic archive metadata controls for byte-for-byte rebuild comparisons.
-- Verify all receipt input hashes before publishing and offer a standalone receipt-verification CLI command.
+- Verify every receipt input hash before publishing from external release automation.
 - Support remote receipt attestation without uploading package contents.
 
 ### Team-ready templates
@@ -72,7 +75,7 @@ Local versioned templates, required-field metadata, defaults, validation rules, 
 
 ### Diagnostics and localization
 
-- Expand the grouped diagnostic catalog with stable error codes from every Rust crate.
+- Expand stable error categories beyond the current core/compiler/runtime boundaries into every Studio and OS-adapter failure.
 - Add suggested fixes that can update the relevant setting with one click.
 - Complete community-reviewed translations for the studio, diagnostics, and generated installer.
 - Add pseudo-localization and automated long-string tests for every supported locale.
@@ -101,4 +104,4 @@ Local versioned templates, required-field metadata, defaults, validation rules, 
 
 - The existing `v1.1.0` tag and its two release assets are historical release artifacts. Do not move or recreate that tag for incremental studio work.
 - Native installer claims must be updated only after the corresponding Windows qualification passes.
-- Keep `README.md`, `docs/MANIFEST.md`, `docs/CLI.md`, and this roadmap aligned with the supported version.
+- Keep `README.md`, `docs/MANIFEST.md`, `docs/CLI.md`, `docs/MCP.md`, and this roadmap aligned with the supported version.

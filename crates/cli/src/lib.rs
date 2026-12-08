@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+mod mcp;
 
 use appwrap_compiler::{compile, keygen, sign_authenticode, SigningToolOptions};
 use appwrap_core::archive::read_overlay;
 use appwrap_core::crypto::parse_public_key;
 use appwrap_core::delta::{apply_delta, create_delta};
+use appwrap_core::logging::{redact_diagnostic, RunLog};
 use appwrap_core::manifest::{InstallScope, ManifestFormat, PackageManifest};
 use appwrap_core::recommend::{load_feedback, recommend};
 use appwrap_core::telemetry::TelemetryStore;
@@ -34,9 +35,14 @@ Usage:
 Commands:
   keygen <private-key> [--overwrite]
   validate <package.toml|package.json> [--json]
+  analyze <package.toml|package.json> --root <folder> --output <Setup.exe>
+          [--runtime <AppWrap.exe>] [--signing-key <private-key>] [--key-id <id>]
+          [--hardware-id <id>] [--overwrite] [--json]
+  scan <folder> [--json]
+  environment [--json]
   compile <package.toml|package.json> --root <folder> --output <Setup.exe>
-          --runtime <AppWrap.exe> --signing-key <private-key> --key-id <id>
-          [--hardware-id <id>] [--overwrite]
+          --signing-key <private-key> [--runtime <AppWrap.exe>] [--key-id <id>]
+          [--hardware-id <id>] [--hardware-secret-env <variable>] [--overwrite]
   inspect <installer.exe> [--json]
   verify <installer.exe> [--trusted-key <hex>] [--json]
   preview <installer.exe> [--dir <folder>] [--scope user|machine] [--component <id>] [--json]
@@ -57,12 +63,21 @@ Commands:
        [--password-env <variable>] [--timestamp-url <https-url>]
   recommend <package.toml|package.json> [--json]
   plugins <installer.exe> [--json]
+  receipt verify <receipt.json> [--json]
+  receipt save <output.exe> <receipt.json> [--json]
+  template list [--json]
+  template export <package.toml|package.json> <template.json> [--name <name>] [--template-version <version>]
+  template import <template.json> <output.toml|output.json> [--overwrite]
+  open-output <installer.exe>
+  log path [--json]
+  log tail [--lines <count>] [--json]
   telemetry <status|enable|disable|clear> [--directory <folder>]
   finish <installer.exe> <index> [-- <arguments>]
 
 Global:
-  --json          Structured output where supported
+  --json          Structured output and structured errors
   --verbose       Verbose local logging
+  --log <file>    Append redacted timestamped JSONL to this file
   --version       Print version
   --help          Print this help
 "#;
@@ -77,31 +92,63 @@ struct Parsed {
     passthrough: Vec<String>,
 }
 
+pub fn help() -> &'static str {
+    HELP
+}
+
 pub fn run(arguments: &[String]) -> i32 {
+    if arguments.iter().any(|argument| argument == "--mcp") {
+        return mcp::run();
+    }
     match run_inner(arguments) {
         Ok(()) => 0,
-        Err(Error::ElevationRequired) => {
+        Err(error) if error.is_elevation_required() => {
+            // Headless clients receive an actionable structured error. Never
+            // launch an elevation prompt or a hidden second process in a loop.
+            if std::env::var_os("APPWRAP_HEADLESS").is_some() {
+                report_error(arguments, &error, 5);
+                return 5;
+            }
             #[cfg(windows)]
             {
                 let args = arguments.to_vec();
                 match appwrap_runtime::platform::relaunch_elevated(&args) {
-                    Ok(()) => return 0,
-                    Err(error) => {
-                        eprintln!("error: {error}");
-                        return 5;
+                    Ok(()) => 0,
+                    Err(elevation_error) => {
+                        report_error(arguments, &elevation_error, 5);
+                        5
                     }
                 }
             }
             #[cfg(not(windows))]
             {
-                eprintln!("error: administrator elevation is required");
+                report_error(arguments, &error, 5);
                 5
             }
         }
         Err(error) => {
-            eprintln!("error: {error}");
+            report_error(arguments, &error, 1);
             1
         }
+    }
+}
+
+fn report_error(arguments: &[String], error: &Error, exit_code: i32) {
+    let message = redact_diagnostic(&error.to_string());
+    if arguments.iter().any(|argument| argument == "--json") {
+        let value = serde_json::json!({
+            "error": {
+                "code": error.code(),
+                "message": message,
+                "exitCode": exit_code,
+            }
+        });
+        eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_else(|_| message.clone())
+        );
+    } else {
+        eprintln!("error: {message}");
     }
 }
 
@@ -112,16 +159,30 @@ fn run_inner(arguments: &[String]) -> Result<()> {
         return Ok(());
     }
     if parsed.command.is_empty() || parsed.flags.contains("help") {
-        print!("{HELP}");
+        print!("{}", help());
         return Ok(());
     }
     let logger = Logger::new(
         parsed.options.get("log").map(PathBuf::from),
         parsed.flags.contains("verbose"),
     )?;
+    let _ = logger.write(
+        "info",
+        &format!(
+            "AppWrap {} CLI started: {} {}",
+            env!("CARGO_PKG_VERSION"),
+            parsed.command,
+            parsed.positionals.join(" ")
+        ),
+    );
     let result = dispatch(&parsed, &logger);
-    if let Err(error) = &result {
-        logger.write("error", &error.to_string())?;
+    match &result {
+        Ok(()) => {
+            let _ = logger.write("info", &format!("CLI completed: {}", parsed.command));
+        }
+        Err(error) => {
+            let _ = logger.write("error", &error.to_string());
+        }
     }
     result
 }
@@ -146,14 +207,67 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                 "Package manifest is valid.\n",
             );
         }
+        "analyze" => {
+            let path = positional(parsed, 0)?;
+            let manifest_text = fs::read_to_string(path).map_err(|source| Error::Io {
+                path: PathBuf::from(path),
+                source,
+            })?;
+            let request = appwrap_service::StudioAnalysisRequest {
+                manifest_text,
+                format: format_label(ManifestFormat::from_path(path)).into(),
+                source_root: required(parsed, "root")?.into(),
+                output: required(parsed, "output")?.into(),
+                runtime_template: parsed.options.get("runtime").cloned().unwrap_or_default(),
+                signing_key: parsed
+                    .options
+                    .get("signing-key")
+                    .cloned()
+                    .unwrap_or_default(),
+                hardware_id: parsed.options.get("hardware-id").cloned(),
+                overwrite: parsed.flags.contains("overwrite"),
+            };
+            let result = appwrap_service::analyze_package(request)?;
+            print_output(parsed, &result, &format_analysis(&result));
+        }
+        "scan" => {
+            let result = appwrap_service::scan_source_folder(positional(parsed, 0)?.into())?;
+            print_output(
+                parsed,
+                &result,
+                &format!(
+                    "Scanned {}: {} files, {} bytes.\n",
+                    result["root"].as_str().unwrap_or_default(),
+                    result["files"].as_array().map(Vec::len).unwrap_or(0),
+                    result["totalBytes"].as_u64().unwrap_or(0)
+                ),
+            );
+        }
+        "environment" => {
+            let result = appwrap_service::studio_environment();
+            print_output(parsed, &result, &format_environment(&result));
+        }
         "compile" => {
             let result = compile(appwrap_compiler::CompileOptions {
                 manifest_path: PathBuf::from(positional(parsed, 0)?),
                 source_root: PathBuf::from(required(parsed, "root")?),
                 output: PathBuf::from(required(parsed, "output")?),
-                runtime_template: PathBuf::from(required(parsed, "runtime")?),
+                runtime_template: parsed
+                    .options
+                    .get("runtime")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::current_exe().ok())
+                    .ok_or_else(|| {
+                        Error::message(
+                            "--runtime is required when the executable path is unavailable",
+                        )
+                    })?,
                 signing_key: PathBuf::from(required(parsed, "signing-key")?),
-                key_id: required(parsed, "key-id")?.into(),
+                key_id: parsed
+                    .options
+                    .get("key-id")
+                    .cloned()
+                    .unwrap_or_else(|| "release".into()),
                 hardware_id: parsed.options.get("hardware-id").cloned(),
                 hardware_secret: parsed
                     .options
@@ -393,6 +507,103 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                 &format_plugins(&loaded.manifest),
             );
         }
+        "receipt" => {
+            let action = positional(parsed, 0)?;
+            match action {
+                "verify" => {
+                    let result =
+                        appwrap_service::verify_build_receipt(positional(parsed, 1)?.into())?;
+                    print_output(
+                        parsed,
+                        &result,
+                        &format!(
+                            "Receipt {}: {}.\n",
+                            result["path"].as_str().unwrap_or_default(),
+                            if result["valid"].as_bool().unwrap_or(false) {
+                                "verified"
+                            } else {
+                                "mismatch"
+                            }
+                        ),
+                    );
+                }
+                "save" => {
+                    let output = positional(parsed, 1)?;
+                    let receipt_path = positional(parsed, 2)?;
+                    let receipt = fs::read_to_string(receipt_path).map_err(|source| Error::Io {
+                        path: PathBuf::from(receipt_path),
+                        source,
+                    })?;
+                    let saved = appwrap_service::save_build_receipt(output.into(), receipt)?;
+                    print_output(
+                        parsed,
+                        &serde_json::json!({ "path": saved }),
+                        &format!("Receipt saved to {saved}.\n"),
+                    );
+                }
+                _ => return Err(Error::message("receipt requires verify or save")),
+            }
+        }
+        "template" => {
+            let action = positional(parsed, 0)?;
+            match action {
+                "list" => {
+                    let templates = appwrap_service::list_templates()?;
+                    print_output(parsed, &templates, &format_templates(&templates));
+                }
+                "export" => export_template(parsed)?,
+                "import" => import_template(parsed)?,
+                _ => return Err(Error::message("template requires list, export, or import")),
+            }
+        }
+        "open-output" => {
+            let output = PathBuf::from(positional(parsed, 0)?);
+            let folder = output
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let canonical = fs::canonicalize(folder).map_err(|source| Error::Io {
+                path: folder.to_path_buf(),
+                source,
+            })?;
+            appwrap_runtime::platform::open_path(canonical)?;
+            print_output(
+                parsed,
+                &serde_json::json!({ "opened": folder }),
+                &format!("Opened {}.\n", folder.display()),
+            );
+        }
+        "log" => {
+            let action = positional(parsed, 0)?;
+            let log = RunLog::default();
+            match action {
+                "path" => print_output(
+                    parsed,
+                    &serde_json::json!({ "path": log.path() }),
+                    &format!("{}\n", log.path().display()),
+                ),
+                "tail" => {
+                    let lines = parsed
+                        .options
+                        .get("lines")
+                        .map(|value| value.parse::<usize>())
+                        .transpose()
+                        .map_err(|_| Error::message("--lines must be a number"))?
+                        .unwrap_or(100)
+                        .clamp(1, 1000);
+                    let entries = log.tail(1024 * 1024, lines).map_err(|source| Error::Io {
+                        path: log.path().to_path_buf(),
+                        source,
+                    })?;
+                    print_output(
+                        parsed,
+                        &serde_json::json!({ "path": log.path(), "lines": entries }),
+                        &format!("{}\n", entries.join("\n")),
+                    );
+                }
+                _ => return Err(Error::message("log requires path or tail")),
+            }
+        }
         "telemetry" => {
             let action = positional(parsed, 0)?;
             let directory = match parsed.options.get("directory").cloned() {
@@ -466,6 +677,116 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
             )))
         }
     }
+    Ok(())
+}
+
+fn format_label(format: ManifestFormat) -> &'static str {
+    match format {
+        ManifestFormat::Toml => "toml",
+        ManifestFormat::Json => "json",
+    }
+}
+
+fn format_analysis(value: &serde_json::Value) -> String {
+    format!(
+        "Review: {} blocking issue(s), {} warning(s), {} input file(s).\n",
+        value["errorCount"].as_u64().unwrap_or(0),
+        value["warningCount"].as_u64().unwrap_or(0),
+        value["files"].as_array().map(Vec::len).unwrap_or(0)
+    )
+}
+
+fn format_environment(value: &serde_json::Value) -> String {
+    format!(
+        "AppWrap {} · {} · {} · Windows {}\nWebView2: {} · network required: {}\n",
+        value["appVersion"].as_str().unwrap_or_default(),
+        value["architecture"].as_str().unwrap_or_default(),
+        value["rustVersion"].as_str().unwrap_or_default(),
+        value["osVersion"].as_str().unwrap_or_default(),
+        value["webview2Available"].as_bool().unwrap_or(false),
+        value["networkRequired"].as_bool().unwrap_or(false)
+    )
+}
+
+fn format_templates(value: &serde_json::Value) -> String {
+    let mut output = String::from("Built-in templates:\n");
+    if let Some(templates) = value["templates"].as_array() {
+        for template in templates {
+            output.push_str(&format!(
+                "  {} v{} — {}\n",
+                template["id"].as_str().unwrap_or_default(),
+                template["version"].as_str().unwrap_or_default(),
+                template["description"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    output
+}
+
+fn export_template(parsed: &Parsed) -> Result<()> {
+    let manifest_path = positional(parsed, 1)?;
+    let output_path = PathBuf::from(positional(parsed, 2)?);
+    if output_path.exists() && !parsed.flags.contains("overwrite") {
+        return Err(Error::message(format!(
+            "output already exists: {}",
+            output_path.display()
+        )));
+    }
+    let text = fs::read_to_string(manifest_path).map_err(|source| Error::Io {
+        path: PathBuf::from(manifest_path),
+        source,
+    })?;
+    let manifest = PackageManifest::parse(&text, ManifestFormat::from_path(manifest_path))?;
+    let name = parsed
+        .options
+        .get("name")
+        .cloned()
+        .unwrap_or_else(|| format!("{} template", manifest.package.name));
+    let version = parsed
+        .options
+        .get("template-version")
+        .cloned()
+        .unwrap_or_else(|| manifest.package.version.to_string());
+    let template = appwrap_service::export_template(
+        &text,
+        format_label(ManifestFormat::from_path(manifest_path)),
+        &name,
+        &version,
+    )?;
+    appwrap_service::atomic_write_text(&output_path, &template)?;
+    print_output(
+        parsed,
+        &serde_json::json!({ "path": output_path, "name": name, "version": version }),
+        &format!("Template exported to {}.\n", output_path.display()),
+    );
+    Ok(())
+}
+
+fn import_template(parsed: &Parsed) -> Result<()> {
+    let template_path = positional(parsed, 1)?;
+    let output_path = PathBuf::from(positional(parsed, 2)?);
+    if output_path.exists() && !parsed.flags.contains("overwrite") {
+        return Err(Error::message(format!(
+            "output already exists: {}",
+            output_path.display()
+        )));
+    }
+    let template = fs::read_to_string(template_path).map_err(|source| Error::Io {
+        path: PathBuf::from(template_path),
+        source,
+    })?;
+    let (format, manifest) = appwrap_service::import_template(&template)?;
+    if format_label(ManifestFormat::from_path(&output_path)) != format {
+        return Err(Error::message(
+            "output extension must match the template manifest format",
+        ));
+    }
+    appwrap_service::atomic_write_text(&output_path, &manifest)?;
+    print_output(
+        parsed,
+        &serde_json::json!({ "path": output_path, "format": format }),
+        &format!("Template imported to {}.\n", output_path.display()),
+    );
     Ok(())
 }
 
@@ -571,6 +892,38 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                 }
                 parsed.flags.insert(name.into());
             } else {
+                if ![
+                    "log",
+                    "root",
+                    "output",
+                    "runtime",
+                    "signing-key",
+                    "key-id",
+                    "hardware-id",
+                    "hardware-secret-env",
+                    "dir",
+                    "scope",
+                    "component",
+                    "shortcut",
+                    "trusted-key",
+                    "trusted-key-file",
+                    "approve-action",
+                    "approve-plugin",
+                    "password-env",
+                    "signtool",
+                    "certificate",
+                    "timestamp-url",
+                    "description",
+                    "directory",
+                    "app-id",
+                    "lines",
+                    "name",
+                    "template-version",
+                ]
+                .contains(&name)
+                {
+                    return Err(Error::message(format!("unknown option --{name}")));
+                }
                 let value = if let Some(value) = inline {
                     value
                 } else {
@@ -727,60 +1080,23 @@ fn format_plugins(manifest: &PackageManifest) -> String {
 }
 
 struct Logger {
-    writer: std::sync::Mutex<Option<fs::File>>,
+    log: RunLog,
     verbose: bool,
 }
 
 impl Logger {
     fn new(path: Option<PathBuf>, verbose: bool) -> Result<Self> {
-        let path = path.or_else(|| {
-            appwrap_core::paths::local_app_data()
-                .ok()
-                .map(|path| path.join("AppWrap").join("Logs").join("appwrap-cli.jsonl"))
-        });
-        let writer = match path {
+        let log = match path {
             Some(path) => {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|source| Error::Io {
-                        path: parent.to_path_buf(),
-                        source,
-                    })?;
-                }
-                Some(
-                    fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&path)
-                        .map_err(|source| Error::Io { path, source })?,
-                )
+                RunLog::open(path.clone()).map_err(|source| Error::Io { path, source })?
             }
-            None => None,
+            None => RunLog::default(),
         };
-        Ok(Self {
-            writer: std::sync::Mutex::new(writer),
-            verbose,
-        })
+        Ok(Self { log, verbose })
     }
 
     fn write(&self, level: &str, message: &str) -> Result<()> {
-        let mut guard = match self.writer.lock() {
-            Ok(guard) => guard,
-            Err(_) => return Ok(()),
-        };
-        if let Some(writer) = guard.as_mut() {
-            let event = serde_json::json!({
-                "timestamp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
-                "level": level,
-                "message": message,
-                "verbose": self.verbose,
-            });
-            serde_json::to_writer(&mut *writer, &event).map_err(Error::from)?;
-            writer.write_all(b"\n").map_err(|source| Error::Io {
-                path: PathBuf::from("log"),
-                source,
-            })?;
-        }
-        Ok(())
+        self.log.write(level, message).map_err(Error::from)
     }
 }
 
@@ -835,5 +1151,57 @@ impl EventSink for Logger {
                 let _ = self.write("error", &message);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_accepts_repeated_components_and_passthrough() {
+        let args = [
+            "install",
+            "sample.exe",
+            "--component",
+            "core",
+            "--component",
+            "extras",
+            "--",
+            "/quiet",
+            "--mode",
+        ];
+        let parsed = parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).unwrap();
+        assert_eq!(parsed.repeated["component"], ["core", "extras"]);
+        assert_eq!(parsed.passthrough, ["/quiet", "--mode"]);
+    }
+
+    #[test]
+    fn parser_rejects_unknown_flags_and_options() {
+        assert!(parse(&["validate".into(), "pkg.toml".into(), "--wat".into()]).is_err());
+        assert!(parse(&["validate".into(), "pkg.toml".into(), "--root".into()]).is_err());
+    }
+
+    #[test]
+    fn parser_accepts_authenticode_options() {
+        let args = [
+            "sign",
+            "sample.exe",
+            "--signtool",
+            "signtool.exe",
+            "--certificate",
+            "cert.pfx",
+            "--password-env",
+            "SIGNING_PASSWORD",
+        ];
+        let parsed = parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).unwrap();
+        assert_eq!(parsed.options["signtool"], "signtool.exe");
+        assert_eq!(parsed.options["certificate"], "cert.pfx");
+    }
+
+    #[test]
+    fn error_categories_are_stable() {
+        assert_eq!(Error::Cancelled.code(), "cancelled");
+        assert!(Error::ElevationRequired.is_elevation_required());
     }
 }

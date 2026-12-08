@@ -60,7 +60,7 @@ jobs:
             }
           }
       - name: Library tests
-        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime
+        run: cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-cli
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets
       - name: Build
@@ -80,6 +80,9 @@ jobs:
             }
             exit $buildExit
           }
+      - name: CLI and MCP stdio smoke test
+        shell: pwsh
+        run: ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe
       - uses: actions/upload-artifact@v4
         with:
           name: appwrap-windows-x64

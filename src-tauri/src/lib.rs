@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use appwrap_core::archive::{asset_archive_path, read_overlay, ArchiveReader};
+use appwrap_core::logging::RunLog;
 use appwrap_core::manifest::{ManifestFormat, PackageManifest};
 use appwrap_core::recommend::{load_feedback, recommend, RecommendationFeedback};
 use appwrap_core::telemetry::TelemetryStore;
@@ -51,12 +52,108 @@ pub struct AssetResponse {
 
 struct TauriSink<R: Runtime> {
     app: AppHandle<R>,
+    log: RunLog,
+}
+
+impl<R: Runtime> TauriSink<R> {
+    fn new(app: AppHandle<R>) -> Self {
+        Self {
+            app,
+            log: RunLog::default(),
+        }
+    }
 }
 
 impl<R: Runtime> EventSink for TauriSink<R> {
     fn emit(&self, event: InstallEvent) {
+        match &event {
+            InstallEvent::Log { level, message } => {
+                let _ = self.log.write(level, message);
+            }
+            InstallEvent::Progress {
+                stage,
+                completed,
+                total,
+            } => {
+                let _ = self
+                    .log
+                    .write("info", &format!("{stage}: {completed}/{total}"));
+            }
+            InstallEvent::Health { snapshot } => {
+                let _ = self
+                    .log
+                    .write("info", &format!("installer health {:?}", snapshot.level));
+            }
+            InstallEvent::Prerequisite {
+                id,
+                status,
+                message,
+            } => {
+                let _ = self.log.write(
+                    "info",
+                    &format!("prerequisite {id}: {status}: {message}"),
+                );
+            }
+            InstallEvent::Trust {
+                trusted,
+                key_id,
+                public_key,
+            } => {
+                let _ = self.log.write(
+                    "info",
+                    &format!("payload signer {key_id} ({public_key}): trusted={trusted}"),
+                );
+            }
+            InstallEvent::Complete { summary } => {
+                let _ = self.log.write(
+                    "info",
+                    &format!(
+                        "installed {} {} to {}",
+                        summary.name,
+                        summary.version,
+                        summary.install_root.display()
+                    ),
+                );
+            }
+            InstallEvent::Failed { message } => {
+                let _ = self.log.write("error", message);
+            }
+        }
         let _ = self.app.emit("install://event", event);
     }
+}
+
+fn install_crash_logging() {
+    // A panic hook records locally first. Opening an editor is restricted to an
+    // interactive desktop; CI, MCP, CLI, and detached loops must never pop UI.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let log = RunLog::default();
+        let location = info
+            .location()
+            .map(|location| location.to_string())
+            .unwrap_or_default();
+        let message = info
+            .payload()
+            .map(|payload| {
+                if let Some(message) = payload.downcast_ref::<String>() {
+                    message.clone()
+                } else if let Some(message) = payload.downcast_ref::<&str>() {
+                    (*message).to_string()
+                } else {
+                    "panic without a text payload".to_string()
+                }
+            })
+            .unwrap_or_else(|| "panic without a text payload".to_string());
+        let _ = log.write("panic", &format!("{location}: {message}"));
+        let headless = ["APPWRAP_HEADLESS", "CI", "CONTINUOUS_INTEGRATION"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        if !headless && appwrap_runtime::platform::is_interactive_desktop() {
+            let _ = appwrap_runtime::platform::open_path(log.path().to_path_buf());
+        }
+    }));
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -189,7 +286,7 @@ async fn start_install(
 ) -> std::result::Result<InstallSummary, String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
         let request = bind_installer(request)?;
-        install(request, &TauriSink { app }).map_err(|error| error.to_string())
+        install(request, &TauriSink::new(app)).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -224,7 +321,7 @@ async fn apply_installer_update(app: AppHandle) -> std::result::Result<InstallSu
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        apply_update(&loaded, &TauriSink { app }).map_err(|error| error.to_string())
+        apply_update(&loaded, &TauriSink::new(app)).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -253,7 +350,7 @@ async fn rollback_installer(app: AppHandle, version: String) -> std::result::Res
             loaded.manifest.install.default_scope,
             &loaded.manifest.package.version,
             &version,
-            &TauriSink { app },
+            &TauriSink::new(app),
         )
         .map_err(|error| error.to_string())
     })
@@ -275,7 +372,7 @@ async fn finish_action(
             Path::new(""),
             index,
             &arguments,
-            &TauriSink { app },
+            &TauriSink::new(app),
         )
         .map_err(|error| error.to_string())
     })
@@ -371,12 +468,14 @@ pub fn run() {
             if let Some(arguments) = silent_arguments(&arguments, &executable) {
                 std::process::exit(appwrap_cli::run(&arguments));
             }
+            install_crash_logging();
             if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
                 appwrap_runtime::webview::show_native_error(&error.to_string());
                 std::process::exit(1);
             }
         }
     }
+    install_crash_logging();
     tauri::Builder::default()
         .manage(UiState::default())
         .invoke_handler(tauri::generate_handler![
@@ -385,6 +484,8 @@ pub fn run() {
             studio::analyze_package,
             studio::scan_source_folder,
             studio::studio_environment,
+            studio::run_log_path,
+            studio::open_run_log,
             studio::create_signing_key,
             studio::choose_directory,
             studio::choose_file,

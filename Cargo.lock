@@ -80,11 +80,24 @@ dependencies = [
  "appwrap-compiler",
  "appwrap-core",
  "appwrap-runtime",
+ "appwrap-service",
  "hex",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "appwrap-service"
+version = "1.2.1"
+dependencies = [
+ "appwrap-compiler",
+ "appwrap-core",
+ "appwrap-runtime",
+ "hex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

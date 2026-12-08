@@ -5,6 +5,7 @@ members = [
     "crates/runtime",
     "crates/plugin-api",
     "crates/cli",
+    "crates/service",
     "crates/portable-launcher",
     "src-tauri",
 ]
@@ -45,6 +46,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Registry",
     "Win32_System_RestartManager",
+    "Win32_System_StationsAndDesktops",
 ] }
 libloading = "0.8"
 tauri = { version = "2.5", features = ["custom-protocol"] }
@@ -53,15 +55,19 @@ appwrap-compiler = { path = "crates/compiler" }
 appwrap-runtime = { path = "crates/runtime" }
 appwrap-plugin-api = { path = "crates/plugin-api" }
 appwrap-cli = { path = "crates/cli" }
+appwrap-service = { path = "crates/service" }
 
 [profile.release]
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# Unwind through the desktop crash logger so panics produce a local run.log.
+# Dependencies retain abort to keep release footprint and hot-path cost small.
+panic = "unwind"
 incremental = false
 
 [profile.release.package."*"]
 opt-level = "z"
 codegen-units = 1
+panic = "abort"

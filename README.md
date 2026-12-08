@@ -81,6 +81,36 @@ The studio also provides an installer-screen preview, receipt comparison, groupe
 
 See [the CLI reference](docs/CLI.md) and [manifest reference](docs/MANIFEST.md) for the complete command and schema surface.
 
+## AI automation and MCP
+
+`AppWrap.exe --mcp` starts the embedded [MCP stdio server](docs/MCP.md) without a
+second executable or a network service. It exposes focused package/review/build
+tools plus `appwrap_command` for the complete CLI, including install, uninstall,
+update, rollback, signing, templates, receipts, and diagnostics. Compiler and
+installer logic is shared with Studio rather than reimplemented.
+
+Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "appwrap": {
+      "command": "C:\\Program Files\\AppWrap\\AppWrap.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+MCP failures contain structured, redacted error codes. Elevation-required
+commands return an actionable error instead of opening UAC. AppWrap starts no
+listener, beacon, or background updater.
+
+Local timestamped diagnostics are available under
+`%LOCALAPPDATA%\AppWrap\Logs\run.log` (below portable `Data` when redirected).
+Studio Preferences includes **Open local run.log…**; the desktop opens it
+automatically only after an interactive crash, never in CI/headless loops.
+
 ## Release packages
 
 The v1.2.1 release contains exactly two assets:
@@ -108,6 +138,7 @@ The portable ZIP follows the PortableApps.com format with `AppInfo`, `App`, and
 - [Architecture and format](docs/ARCHITECTURE.md)
 - [Manifest reference](docs/MANIFEST.md)
 - [CLI reference](docs/CLI.md)
+- [MCP server reference](docs/MCP.md)
 - [Security policy](docs/SECURITY.md)
 - [Verification status](docs/VERIFICATION.md)
 - [Studio layout verification](docs/ui-layout.md)

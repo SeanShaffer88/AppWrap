@@ -6,7 +6,20 @@ The desktop executable exposes the CLI after `--cli`:
 appwrap.exe --cli <command> [options]
 ```
 
-Run `appwrap.exe --cli --help` for the built-in command list. Commands share the same compiler/runtime libraries as the Tauri UI. `--json` produces structured output where supported; `--verbose` enables local JSONL logging.
+Run `appwrap.exe --cli --help` for the built-in command list. Commands share the same compiler/runtime and Studio service libraries as the Tauri UI. `--json` produces deterministic JSON output for every command; errors are redacted JSON on stderr with `code`, `message`, and `exitCode`. Without `--json`, errors remain plain text. `--verbose` adds event detail to the local log.
+
+The complete public command set is:
+
+```text
+keygen validate analyze scan environment compile inspect verify preview sandbox
+install uninstall check-update update self-update rollback delta sign recommend
+plugins receipt template open-output log telemetry finish
+```
+
+All operations default to offline/local behavior. `analyze`, `scan`,
+`environment`, `receipt`, `template`, `log`, and `open-output` expose the same
+services used by Studio Review and automation. For AI-client access through MCP,
+see [MCP server reference](MCP.md).
 
 ## Keys and manifests
 
@@ -31,6 +44,47 @@ appwrap --cli plugins Sample-Setup.exe [--json]
 ```
 
 Compilation creates `Sample-Setup.exe` and `Sample-Setup.build.json`. Existing outputs are protected unless `--overwrite` is supplied. `verify` fails when a payload signature is required but the signer is not pinned. `inspect` reports trust metadata without requiring a pinned key.
+
+## Analysis, scanning, and receipts
+
+```powershell
+appwrap --cli analyze package.toml --root source --output Sample-Setup.exe `
+  --signing-key release.key [--runtime appwrap.exe] [--key-id release] `
+  [--hardware-id id] [--json]
+appwrap --cli scan source [--json]
+appwrap --cli environment [--json]
+appwrap --cli receipt verify Sample-Setup.receipt.json [--json]
+appwrap --cli receipt save Sample-Setup.exe Sample-Setup.build.json [--json]
+```
+
+`analyze` returns blocking issues, warnings, file inputs, compatibility forecast,
+and install/reversibility plans using the Studio Review service. It does not
+build or change Windows. `scan` skips symlinks and rejects folders above 10,000
+files rather than silently producing an incomplete selection. `environment`
+reports local tool/runtime availability; it does not download prerequisites.
+
+## Team templates and diagnostics
+
+```powershell
+appwrap --cli template list [--json]
+appwrap --cli template export package.toml team-template.json `
+  [--name "Team starter"] [--template-version 2.0.0]
+appwrap --cli template import team-template.json copy.toml [--overwrite]
+appwrap --cli open-output Sample-Setup.exe
+appwrap --cli log path [--json]
+appwrap --cli log tail [--lines 100] [--json]
+```
+
+Template export/import is local JSON and validates schema version 1, the embedded
+manifest, required fields, and validation rules. The output extension must match
+the template's TOML/JSON format. Existing files require `--overwrite`. Do not put
+private keys or credentials in templates.
+
+The default redacted JSONL diagnostic log is
+`%LOCALAPPDATA%\AppWrap\Logs\run.log`; portable mode redirects it below the
+package's `Data` directory. CLI runs append start/completion/error events and
+install events. `--log <file>` selects another log. Logs are never opened
+automatically in CLI, MCP, CI, or loops.
 
 ## Preview and install
 
@@ -88,6 +142,11 @@ Telemetry is local-only and off by default. Finish-action indices are zero-based
 
 ## Exit codes
 
-- `0`: success (including a successful elevation handoff)
+- `0`: success (including a successful interactive elevation handoff)
 - `1`: command or validation failure
-- `5`: elevation was required and the elevated process could not be launched
+- `5`: elevation was required but could not be launched; MCP/headless clients
+  always receive this code without an elevation prompt
+
+Structured error categories are `message`, `io`, `json`, `toml`,
+`toml_serialize`, `validation`, `format`, `integrity`, `crypto`, `cancelled`,
+and `elevation_required`.
