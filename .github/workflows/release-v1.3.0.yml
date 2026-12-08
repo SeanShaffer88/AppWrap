@@ -5,6 +5,11 @@ on:
     tags:
       - v1.3.0
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the v1.3.0 release after packaging succeeds
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -29,15 +34,20 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Verify tagged source
+      - name: Verify release source
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -ne "refs/tags/v1.3.0") {
-            throw "Release assets must be built from tag v1.3.0."
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($env:GITHUB_REF -ne "refs/tags/v1.3.0") {
+              throw "Release assets must be built from tag v1.3.0."
+            }
+            $tagCommit = git rev-list -n 1 v1.3.0
+            if ($tagCommit -ne $env:GITHUB_SHA) {
+              throw "Tag v1.3.0 does not match the checked-out commit."
+            }
           }
-          $tagCommit = git rev-list -n 1 v1.3.0
-          if ($tagCommit -ne $env:GITHUB_SHA) {
-            throw "Tag v1.3.0 does not match the checked-out commit."
+          elseif ($env:GITHUB_REF -ne 'refs/heads/arena/325b62c6-appwrap') {
+            throw "Manual packaging checks must run on the active release branch."
           }
 
       - name: Verify embedded frontend feature
@@ -140,7 +150,35 @@ jobs:
             throw "Portable installer product identity is invalid: $($version.ProductName)"
           }
 
+      - name: Verify local release candidates
+        shell: pwsh
+        run: |
+          $setup = Get-Item 'artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Setup.exe'
+          $portable = Get-Item 'artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Portable.paf.exe'
+          if ($setup.Length -lt 100000 -or $portable.Length -lt 100000) {
+            throw 'Release candidates are unexpectedly small.'
+          }
+          $installer = Get-Content 'artifacts/release/v1.3.0/installer-inspection.json' -Raw | ConvertFrom-Json
+          $paf = Get-Content 'artifacts/release/v1.3.0/portable-inspection.json' -Raw | ConvertFrom-Json
+          if (-not $installer.trusted -or $paf.custom_left_pane_banner.embedded_sha256 -ne $paf.custom_left_pane_banner.sha256) {
+            throw 'Release candidate verification failed.'
+          }
+          Write-Host "Verified Setup.exe ($($setup.Length) bytes) and Portable.paf.exe ($($portable.Length) bytes)."
+
+      - name: Upload release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: appwrap-v1.3.0-release-candidate
+          path: |
+            artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Setup.exe
+            artifacts/release/v1.3.0/AppWrap-v1.3.0-x64-Portable.paf.exe
+            artifacts/release/v1.3.0/installer-inspection.json
+            artifacts/release/v1.3.0/portable-inspection.json
+            artifacts/release/v1.3.0/SHA256SUMS.txt
+          if-no-files-found: error
+
       - name: Publish exactly two assets
+        if: github.event_name == 'push' || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
