@@ -52,6 +52,19 @@ jobs:
             $_ | Out-String | Set-Content 'portable-reference-output.txt'
             Write-Host ($_ | Out-String)
           }
+      - name: Preserve native resource comparison
+        shell: pwsh
+        run: |
+          $files = @('portable-reference.exe', 'portable-reference.res', 'portable-reference-output.txt') |
+            Where-Object { Test-Path $_ }
+          if (-not $files) { throw 'No native resource comparison output was produced.' }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f $files
+          git commit -m 'Preserve native resource comparison'
+          git fetch origin $env:GITHUB_REF_NAME
+          git rebase "origin/$env:GITHUB_REF_NAME"
+          git push origin "HEAD:$env:GITHUB_REF_NAME"
       - name: Inspect embedded icon and version resource
         shell: pwsh
         run: |
