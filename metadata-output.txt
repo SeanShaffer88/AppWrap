@@ -1,0 +1,15 @@
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: component clippy is up to date
+info: component rustfmt is up to date
+info: downloading component rust-std
+[1m[92m    Updating[0m crates.io index
+[1m[91merror[0m: failed to select a version for the requirement `stable_deref_trait = "^1.0.0"` (locked to 1.3.0)
+candidate versions found which didn't match: 1.2.1, 1.2.0, 1.1.1, ...
+location searched: crates.io index
+required by package `servo_arc v0.4.3`
+    ... which satisfies dependency `servo_arc = "^0.4.3"` (locked to 0.4.3) of package `selectors v0.36.1`
+    ... which satisfies dependency `selectors = "^0.36.0"` (locked to 0.36.1) of package `dom_query v0.27.0`
+    ... which satisfies dependency `dom_query = "^0.27"` (locked to 0.27.0) of package `tauri-utils v2.9.3`
+    ... which satisfies dependency `tauri-utils = "^2.9.3"` (locked to 2.9.3) of package `tauri v2.11.6`
+    ... which satisfies dependency `tauri = "^2.5"` (locked to 2.11.6) of package `appwrap v1.3.0 (/home/runner/work/AppWrap/AppWrap/src-tauri)`
