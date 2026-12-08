@@ -68,7 +68,18 @@ jobs:
           }
 
       - name: Build Windows x64 release
-        run: cargo build --locked --release -p appwrap -p appwrap-portable-launcher
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p appwrap -p appwrap-portable-launcher 2>&1 | Tee-Object -FilePath release-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload release build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-build-log
+          path: release-build.log
+          if-no-files-found: ignore
 
       - name: Build release tools
         run: cargo build --locked -p appwrap-compiler --example build_release_installer --example verify_release_installer
