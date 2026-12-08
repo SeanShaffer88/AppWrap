@@ -35,6 +35,8 @@ jobs:
         run: python3 scripts/test-portable-packaging.py
       - name: UI contrast and high-contrast tokens
         run: node scripts/test-ui-contrast.mjs
+      - name: UI accessibility structure
+        run: node scripts/test-ui-a11y.mjs
       - name: UI syntax
         run: |
           node --check ui/app.js

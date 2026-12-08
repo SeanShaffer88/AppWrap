@@ -55,9 +55,12 @@ jobs:
   or a hardware token) over an exportable PFX.
 - When a PFX must be used, keep it outside the repository, ACL it to the
   signing identity only, and prefer DPAPI-protected storage
-  (`ConvertFrom-SecureString`) on the signing host. The in-repo
-  `appwrap-core` key file permission helper (`restrict_key_acl`) is the same
-  idea applied to generated Ed25519 keys on Windows.
+  (`ConvertFrom-SecureString`) on the signing host.
+- `appwrap keygen` protects the generated Ed25519 private key with Windows
+  DPAPI (current-user scope, no UI prompts) and restricts the file ACL to the
+  owner via `icacls`; keys created by older versions (plain hex) remain
+  readable. Move keys off shared machines by re-running `keygen` per host —
+  a DPAPI blob does not roam with the account profile.
 - The timestamp countersignature keeps signatures valid after the certificate
   expires; always use `/tr ... /td SHA256`.
 
@@ -84,6 +87,13 @@ From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
   -ExpectedPortableSha256 f71ef543b75cf951e36f1e1160b6b308f483256a18c695bcea32d6fa6494dbd9
 ```
 
+Or without a local Windows machine, dispatch the read-only
+`verify-release.yml` workflow from the Actions tab (or with
+`gh workflow run verify-release.yml`), passing the same tag and hashes; it
+downloads the published assets on a GitHub-hosted Windows runner and fails on
+any mismatch. Pass `require_authenticode: true` and `expected_subject: ...`
+for future signed releases. The workflow never modifies the release.
+
 The script checks that the release contains exactly the two expected asset
 names, downloads them to a temporary directory, verifies both SHA-256 hashes,
 and reports — but does not require — Authenticode status (v1.3.1 is unsigned;
@@ -94,7 +104,8 @@ but a valid signature with the expected subject).
 
 - `rust-checks.yml` (every push/PR): formatting, core/compiler/runtime/service
   CLI tests, clippy, MSVC release build, CLI/MCP stdio smoke, portable-launcher
-  lifecycle including descendant-process cleanup.
+  lifecycle including descendant-process cleanup, WCAG AA contrast tokens, and a
+  static accessibility-structure check (`scripts/test-ui-a11y.mjs`).
 - `inspect-paf.yml` (on PAF tooling changes): re-downloads the official PAF
   3.9.26 installer, verifies the pinned SHA-256, extracts inertly, and records
   the receipt.

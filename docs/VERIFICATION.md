@@ -41,18 +41,33 @@ unverified until the Windows CI workflow completes.**
   subject enforcement, timestamped SHA-256 signatures, and post-sign
   verification. v1.3.1 assets were NOT re-signed and remain as published.
 - `scripts/test-ui-contrast.mjs` asserts WCAG AA contrast for all shipped
-  themes (passes locally, wired into CI). `scripts/verify-release-assets.ps1`
-  re-verifies published assets by name set and SHA-256.
+  themes (passes locally, wired into CI). `scripts/test-ui-a11y.mjs` performs
+  static accessibility-structure checks (lang/title, skip link, alt text,
+  accessible names for controls/buttons/progress, resolvable id references,
+  no positive tabindex) and runs in CI alongside the contrast gate.
+  `scripts/verify-release-assets.ps1` re-verifies published assets by name set
+  and SHA-256; the read-only `verify-release.yml` dispatch workflow runs the
+  same checks on a hosted Windows runner.
 - Install roots now expand `{localappdata}`/`{programfiles}`/`{programdata}`/
   `{app.id}`/`{version}` in `install.default_dir` and user-supplied `--dir`
   values (`expand_install_root` in `crates/core/src/paths.rs`); unknown tokens
   are rejected instead of creating a literal `{...}` folder. This fixes a
   latent v1.3.1 defect where generated installers defaulted the directory
   field to an unexpanded token.
-- Still open (Windows CI/hardware required): the full Rust workspace build and
-  tests, clippy, the process-tree test, portable-launcher lifecycle, and any
-  Studio/GUI behavior. No Authenticode certificate is available, so no signing
-  claim is made for v1.3.1 assets.
+- Windows CI status (run 48176779509, branch `arena/325b62c6-appwrap`): Linux
+  core/compiler/launcher tests, UI contrast, a11y structure, and UI syntax
+  pass; the Windows job passes formatting, portable-packaging inputs, Tauri
+  custom-protocol/capability checks, all library tests, clippy, the MSVC
+  release build, the CLI/MCP stdio smoke test, and the portable-launcher
+  lifecycle smoke test including descendant-process cleanup. The Windows-only
+  timeout test (`run_process_times_out_and_reaps_child`) runs in the
+  library-test stage; the lifecycle fixture additionally proves
+  descendant-process cleanup.
+- Still open (Windows hardware/qualification required): Studio/GUI behavior on
+  clean Windows 10/11, services/firewall integration under elevation, PAF
+  upgrade behavior, field update/rollback flows, and WebView2 rendering. No
+  Authenticode certificate is available, so no signing claim is made for
+  v1.3.1 assets.
 
 ## Completed in this workspace
 

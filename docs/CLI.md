@@ -29,7 +29,7 @@ appwrap --cli validate package.toml [--json]
 appwrap --cli recommend package.toml [--json]
 ```
 
-`keygen` prints the public key and writes the private key locally. Keep private keys out of source control. `validate` parses TOML or JSON, validates the schema, and reports package/file/component counts without reading payload files.
+`keygen` prints the public key and writes the private key locally, protected with Windows DPAPI (current user) and an owner-only ACL on Windows. Plain-hex keys written by older versions remain readable. Keep private keys out of source control. `validate` parses TOML or JSON, validates the schema, and reports package/file/component counts without reading payload files.
 
 ## Compile and inspect
 
