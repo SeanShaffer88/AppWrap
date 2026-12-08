@@ -21,19 +21,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build portable launcher
         run: cargo build --locked --release -p appwrap-portable-launcher
+      - name: Preserve launcher for resource inspection
+        shell: pwsh
+        run: |
+          Copy-Item 'target/release/AppWrapPortable.exe' 'portable-launcher-diagnostic.exe'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f portable-launcher-diagnostic.exe
+          git commit -m 'Preserve portable launcher for resource inspection'
+          git fetch origin $env:GITHUB_REF_NAME
+          git rebase "origin/$env:GITHUB_REF_NAME"
+          git push origin "HEAD:$env:GITHUB_REF_NAME"
       - name: Inspect embedded icon and version resource
         shell: pwsh
         run: |
           $launcher = (Resolve-Path 'target/release/AppWrapPortable.exe').Path
           $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($launcher)
-          $resources = Get-ChildItem 'target/release/build/appwrap-portable-launcher-*/out/*' -Recurse |
+          $resources = Get-ChildItem 'target/release/build/*portable*launcher*/out/*' -Recurse |
             Select-Object FullName, Length
           $resources | Format-Table | Out-String | Write-Host
           Write-Host "ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
           if ($version.ProductName -ne 'AppWrap Portable') {
             $diagnostics = @("ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)")
             $diagnostics += $resources | ForEach-Object { "Resource: $($_.FullName) ($($_.Length) bytes)" }
-            $diagnostics += Get-ChildItem 'target/release/build/appwrap-portable-launcher-*/out/windows.rc' | ForEach-Object { Get-Content $_.FullName }
+            $diagnostics += Get-ChildItem 'target/release/build/*portable*launcher*/out/windows.rc' | ForEach-Object { Get-Content $_.FullName }
             $diagnostics | Set-Content 'portable-resource-output.txt'
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
