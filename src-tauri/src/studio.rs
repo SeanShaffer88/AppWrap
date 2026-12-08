@@ -16,8 +16,10 @@ pub fn scan_source_folder(source_root: String) -> Result<serde_json::Value, Stri
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn studio_environment() -> serde_json::Value {
-    appwrap_service::studio_environment()
+pub async fn studio_environment() -> serde_json::Value {
+    tauri::async_runtime::spawn_blocking(appwrap_service::studio_environment)
+        .await
+        .unwrap_or_else(|error| serde_json::json!({ "error": error.to_string() }))
 }
 
 #[tauri::command(rename_all = "camelCase")]

@@ -359,7 +359,7 @@ async function showCompiler() {
   }
   syncVisualFromEditor();
   window.AppWrapStudio?.init();
-  await validateManifest(true).catch(() => {});
+  void validateManifest(true).catch(() => {});
 }
 
 async function showInstaller(pkg) {
@@ -390,14 +390,14 @@ async function showInstaller(pkg) {
     acceptLicense: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
   };
-  await loadBranding();
   setStep(manifest.license ? 'welcome' : manifest.components.length ? 'components' : 'path');
+  await loadBranding(pkg.branding);
 }
 
-async function loadBranding() {
+async function loadBranding(preloaded = {}) {
   for (const [key, id] of [['icon', 'installer-icon'], ['banner', 'installer-banner']]) {
     try {
-      const asset = await invoke('read_asset', { name: key });
+      const asset = preloaded[key] || await invoke('read_asset', { name: key });
       if (key === 'icon') $(id).src = `data:${asset.mime};base64,${asset.dataBase64}`;
       else $(id).style.backgroundImage = `linear-gradient(90deg, rgb(0 0 0 / 35%), transparent), url("data:${asset.mime};base64,${asset.dataBase64}")`;
     } catch { /* branding is optional */ }
@@ -742,7 +742,7 @@ async function boot() {
   });
   const listen = globalThis.__TAURI__?.event?.listen;
   if (listen) await listen('install://event', (event) => updateHealth(event.payload));
-  try { await applySystemAppearance(); } catch { /* optional */ }
+  void applySystemAppearance().catch(() => {});
   try {
     const mode = await invoke('app_mode');
     if (mode === 'installer') await showInstaller(await invoke('load_package'));

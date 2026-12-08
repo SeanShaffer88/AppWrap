@@ -47,6 +47,15 @@ pub fn load_installer(
     path: impl AsRef<Path>,
     trusted_keys: &[[u8; 32]],
 ) -> Result<LoadedInstaller> {
+    load_installer_with_reader(path, trusted_keys).map(|(loaded, _reader)| loaded)
+}
+
+/// Loads the verified installer and keeps its archive reader open so UI startup
+/// can read branding assets without hashing and reopening the same overlay.
+pub fn load_installer_with_reader(
+    path: impl AsRef<Path>,
+    trusted_keys: &[[u8; 32]],
+) -> Result<(LoadedInstaller, ArchiveReader)> {
     let path = path.as_ref();
     let overlay = read_overlay(path)?;
     let reader = ArchiveReader::open_overlay(path, &overlay)?;
@@ -56,13 +65,16 @@ pub fn load_installer(
         keys.push(parse_public_key(key)?.to_bytes());
     }
     let trusted = overlay.verify_signature(&keys)?;
-    Ok(LoadedInstaller {
-        path: path.to_path_buf(),
-        manifest,
-        trusted,
-        key_id: overlay.key_id,
-        public_key: hex::encode(overlay.public_key.to_bytes()),
-    })
+    Ok((
+        LoadedInstaller {
+            path: path.to_path_buf(),
+            manifest,
+            trusted,
+            key_id: overlay.key_id,
+            public_key: hex::encode(overlay.public_key.to_bytes()),
+        },
+        reader,
+    ))
 }
 
 pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallSummary> {
