@@ -133,18 +133,14 @@ fn install_crash_logging() {
             .location()
             .map(|location| location.to_string())
             .unwrap_or_default();
-        let message = info
-            .payload()
-            .map(|payload| {
-                if let Some(message) = payload.downcast_ref::<String>() {
-                    message.clone()
-                } else if let Some(message) = payload.downcast_ref::<&str>() {
-                    (*message).to_string()
-                } else {
-                    "panic without a text payload".to_string()
-                }
-            })
-            .unwrap_or_else(|| "panic without a text payload".to_string());
+        let payload = info.payload();
+        let message = if let Some(message) = payload.downcast_ref::<String>() {
+            message.clone()
+        } else if let Some(message) = payload.downcast_ref::<&str>() {
+            (*message).to_string()
+        } else {
+            "panic without a text payload".to_string()
+        };
         let _ = log.write("panic", &format!("{location}: {message}"));
         let headless = ["APPWRAP_HEADLESS", "CI", "CONTINUOUS_INTEGRATION"]
             .iter()
@@ -460,7 +456,7 @@ fn mime_for(path: &std::path::Path) -> String {
 pub fn run() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments.iter().any(|argument| argument == "--mcp") {
-        std::process::exit(appwrap_cli::run_mcp());
+        std::process::exit(appwrap_cli::run(&["--mcp".into()]));
     }
     if arguments.iter().any(|argument| argument == "--cli") {
         std::process::exit(appwrap_cli::run(&arguments));
