@@ -106,7 +106,7 @@ pub fn is_interactive_desktop() -> bool {
         CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS,
     };
     unsafe {
-        let desktop = OpenInputDesktop(0, false, DESKTOP_READOBJECTS);
+        let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
         if desktop.is_null() {
             return false;
         }
