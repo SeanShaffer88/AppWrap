@@ -163,7 +163,25 @@ jobs:
           }
       - name: Portable launcher lifecycle smoke test
         shell: pwsh
-        run: ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe
+        run: |
+          $lifecycleExit = 0
+          try {
+            & ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe 2>&1 | Tee-Object -FilePath windows-lifecycle-output.txt
+            $lifecycleExit = $LASTEXITCODE
+          } catch {
+            $_ | Out-File -FilePath windows-lifecycle-output.txt -Append
+            $lifecycleExit = 1
+          }
+          if ($lifecycleExit -ne 0) {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f windows-lifecycle-output.txt
+            git commit -m "Record portable launcher lifecycle diagnostics"
+            git fetch origin $env:GITHUB_REF_NAME
+            git rebase "origin/$env:GITHUB_REF_NAME"
+            git push origin "HEAD:$env:GITHUB_REF_NAME"
+            exit $lifecycleExit
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: appwrap-windows-x64
