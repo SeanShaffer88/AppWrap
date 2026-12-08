@@ -1,0 +1,16 @@
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\bin\Debug\net10.0-windows\AppWrap.Generators.deps.json
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\bin\Debug\net10.0-windows\AppWrap.Generators.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\bin\Debug\net10.0-windows\AppWrap.Generators.pdb
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\bin\Debug\net10.0-windows\AppWrap.Core.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\bin\Debug\net10.0-windows\AppWrap.Core.pdb
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.csproj.AssemblyReference.cache
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.AssemblyInfoInputs.cache
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.AssemblyInfo.cs
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.csproj.CoreCompileInputs.cache
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.sourcelink.json
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap..7813DFA6.Up2Date
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\refint\AppWrap.Generators.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\AppWrap.Generators.pdb
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Generators\obj\Debug\net10.0-windows\ref\AppWrap.Generators.dll

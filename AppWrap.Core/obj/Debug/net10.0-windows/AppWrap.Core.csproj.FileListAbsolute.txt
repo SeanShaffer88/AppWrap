@@ -1,0 +1,12 @@
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\bin\Debug\net10.0-windows\AppWrap.Core.deps.json
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\bin\Debug\net10.0-windows\AppWrap.Core.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\bin\Debug\net10.0-windows\AppWrap.Core.pdb
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.AssemblyInfoInputs.cache
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.AssemblyInfo.cs
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.csproj.CoreCompileInputs.cache
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.sourcelink.json
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\refint\AppWrap.Core.dll
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\AppWrap.Core.pdb
+C:\Users\Sean Shaffer\Repo\AppWrap\AppWrap.Core\obj\Debug\net10.0-windows\ref\AppWrap.Core.dll
