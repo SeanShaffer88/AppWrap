@@ -115,13 +115,15 @@ Set-Content -LiteralPath (Join-Path `$env:TEMP 'child.tmp') -Value 'temporary'
     $jobInfo.RedirectStandardOutput = $true
     $jobInfo.RedirectStandardError = $true
     $jobProcess = [System.Diagnostics.Process]::Start($jobInfo)
-    $null = $jobProcess.StandardOutput.ReadToEnd()
-    $null = $jobProcess.StandardError.ReadToEnd()
+    $jobOutput = $jobProcess.StandardOutput.ReadToEnd()
+    $jobError = $jobProcess.StandardError.ReadToEnd()
     if (-not $jobProcess.WaitForExit(20000)) {
         $jobProcess.Kill($true)
         throw 'Portable launcher did not stop after its parent application exited.'
     }
-    if ($jobProcess.ExitCode -ne 0) { throw "Portable job fixture failed: $($jobProcess.ExitCode)" }
+    if ($jobProcess.ExitCode -ne 0) {
+        throw "Portable job fixture failed: $($jobProcess.ExitCode). Output: $jobOutput Error: $jobError"
+    }
     if (-not (Test-Path $childPidFile)) { throw 'Portable job fixture did not create its descendant.' }
     $childId = [int](Get-Content -LiteralPath $childPidFile -Raw)
     $descendantRunning = $true
