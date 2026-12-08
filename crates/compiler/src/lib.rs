@@ -244,6 +244,7 @@ pub fn compile_text_with_progress(
         app_id: manifest.package.id.clone(),
         name: manifest.package.name.clone(),
         version: manifest.package.version.to_string(),
+        output: options.output.clone(),
         output_sha256: hex::encode(output_hash),
         archive_sha256: hex::encode(built.archive_hash),
         manifest_sha256: hex::encode(overlay.manifest_hash),

@@ -713,6 +713,8 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
     let path = PathBuf::from(path);
     let bytes = fs::read(&path).map_err(|source| io(&path, source))?;
     let receipt: serde_json::Value = serde_json::from_slice(&bytes).map_err(Error::from)?;
+    let derived_output = path.with_extension("");
+    let derived_output = derived_output.to_string_lossy();
     let (output, expected) = if let Some(output) = receipt.get("output").and_then(Value::as_str) {
         (
             output,
@@ -721,6 +723,8 @@ pub fn verify_build_receipt(path: String) -> Result<serde_json::Value> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::Validation("Receipt has no installer hash".into()))?,
         )
+    } else if let Some(expected) = receipt.get("output_sha256").and_then(Value::as_str) {
+        (&derived_output, expected)
     } else {
         (
             receipt
