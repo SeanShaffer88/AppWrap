@@ -1,7 +1,7 @@
-Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:85
+Exception: D:\a\AppWrap\AppWrap\scripts\test-portable-launcher.ps1:124
 Line |
-  85 |  … logPath)) { throw 'Portable cleanup removed persistent diagnostics.'  …
-     |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-     | Portable cleanup removed persistent diagnostics.
+ 124 |  … de -ne 0) { throw "Portable job fixture failed: $($jobProcess.ExitCod …
+     |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Portable job fixture failed: 1
 
 
