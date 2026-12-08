@@ -23,7 +23,7 @@ exactly-two-assets release packaging are unchanged.
 - Commands reuse the public CLI as the MCP boundary rather than duplicating package, compiler, installer, or trust logic.
 - MCP starts isolated child processes with argument vectors, bounded captured output, explicit timeouts, and Windows process-tree termination on timeout.
 - Logging is best-effort and cannot turn a successful transaction into a failure.
-- The desktop release unwinds through its crash logger; dependencies retain abort behavior to limit footprint.
+- The desktop release unwinds through its crash logger so Rust panics produce a local `run.log` before exit.
 - No telemetry beacon, auto-update, auto-start, host/registry pollution, or new network dependency was added.
 
 ## Verification

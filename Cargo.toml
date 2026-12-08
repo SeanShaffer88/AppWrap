@@ -63,11 +63,9 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 # Unwind through the desktop crash logger so panics produce a local run.log.
-# Dependencies retain abort to keep release footprint and hot-path cost small.
 panic = "unwind"
 incremental = false
 
 [profile.release.package."*"]
 opt-level = "z"
 codegen-units = 1
-panic = "abort"
