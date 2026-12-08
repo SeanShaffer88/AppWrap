@@ -94,7 +94,8 @@ try {
     $jobApp = Join-Path $jobRoot 'App'
     New-Item -ItemType Directory -Path $jobApp -Force | Out-Null
     Copy-Item $launcherPath (Join-Path $jobRoot 'AppWrapPortable.exe')
-    Copy-Item (Get-Process -Id $PID).Path (Join-Path $jobApp 'AppWrap.exe')
+    $fixturePowerShell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    Copy-Item $fixturePowerShell (Join-Path $jobApp 'AppWrap.exe')
     $childPidFile = Join-Path $root 'job-child.pid'
     $childScript = @"
 `$start = [System.Diagnostics.ProcessStartInfo]::new()
