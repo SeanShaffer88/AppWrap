@@ -80,7 +80,13 @@ jobs:
         shell: pwsh
         run: |
           if (Test-Path release-build.log) {
-            gh release upload v1.2.0 release-build.log --clobber
+            $jobs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs" | ConvertFrom-Json
+            $checkRunId = ($jobs.jobs[0].check_run_url -split '/')[-1]
+            $details = Get-Content release-build.log -Raw
+            if ($details.Length -gt 60000) { $details = $details.Substring($details.Length - 60000) }
+            @{ message = $details; path = ".github/workflows/release-v1.2.0.yml"; start_line = 1; annotation_level = "failure" } |
+              ConvertTo-Json |
+              gh api --method POST "repos/$env:GITHUB_REPOSITORY/check-runs/$checkRunId/annotations" --input -
           }
 
       - name: Build release tools
