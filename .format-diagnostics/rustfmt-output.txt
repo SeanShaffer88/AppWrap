@@ -1,0 +1,24 @@
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: component clippy is up to date
+info: component rustfmt is up to date
+info: downloading component rust-std
+error: unknown character escape: `s`
+    --> /home/runner/work/AppWrap/AppWrap/crates/core/src/manifest.rs:1485:54
+     |
+1485 |         assert!(validate_finish_run_target("\\server\share\x.exe", "finish.run.target").is_err());
+     |                                                      ^ unknown character escape
+     |
+     = help: for more information, visit <https://doc.rust-lang.org/reference/tokens.html#literals>
+help: if you meant to write a literal backslash (perhaps escaping in a regular expression), consider a raw string literal
+     |
+1485 |         assert!(validate_finish_run_target(r"\\server\share\x.exe", "finish.run.target").is_err());
+     |                                            +
+
+error: invalid character in numeric character escape: `.`
+    --> /home/runner/work/AppWrap/AppWrap/crates/core/src/manifest.rs:1485:61
+     |
+1485 |         assert!(validate_finish_run_target("\\server\share\x.exe", "finish.run.target").is_err());
+     |                                                             ^ invalid character in numeric character escape
+
+Error writing files: failed to resolve mod `manifest`: cannot parse /home/runner/work/AppWrap/AppWrap/crates/core/src/manifest.rs
