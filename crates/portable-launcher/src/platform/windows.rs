@@ -12,7 +12,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, SYNCHRONIZE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Console::GetStdHandle;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -30,6 +30,7 @@ const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 const STD_INPUT_HANDLE: u32 = u32::MAX - 9; // (DWORD)-10
 const STD_OUTPUT_HANDLE: u32 = u32::MAX - 10; // (DWORD)-11
 const STD_ERROR_HANDLE: u32 = u32::MAX - 11; // (DWORD)-12
+const SYNCHRONIZE: u32 = 0x0010_0000;
 const WAIT_TIMEOUT: u32 = 258;
 
 fn wide(value: &OsStr) -> Vec<u16> {

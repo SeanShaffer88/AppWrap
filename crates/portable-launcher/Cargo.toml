@@ -8,7 +8,7 @@ description = "PortableApps.com-format launcher for AppWrap"
 build = "build.rs"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [build-dependencies]
 embed-resource = "3.0"
