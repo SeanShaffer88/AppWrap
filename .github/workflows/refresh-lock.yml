@@ -17,25 +17,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Resolve workspace lockfile
+        id: metadata
+        continue-on-error: true
         run: |
           set -o pipefail
           cargo metadata --format-version 1 2>&1 | tee metadata-output.txt
           git diff -- Cargo.lock
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: lockfile-diagnostics
-          path: metadata-output.txt
-          if-no-files-found: ignore
-      - name: Commit lockfile
+      - name: Commit lockfile or diagnostics
         shell: bash
         run: |
-          if git diff --quiet -- Cargo.lock; then
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet -- Cargo.lock; then
+            git add Cargo.lock
+            git commit -m "Refresh Cargo lockfile for portable packaging"
+          elif [[ -s metadata-output.txt ]] && ! grep -q '"packages"' metadata-output.txt; then
+            git add -f metadata-output.txt
+            git commit -m "Record lockfile resolution diagnostics"
+          else
             echo "Cargo.lock is already current."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          git commit -m "Refresh Cargo lockfile for portable packaging"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+      - name: Fail if lockfile resolution failed
+        if: steps.metadata.outcome == 'failure'
+        run: exit 1
