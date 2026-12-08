@@ -31,11 +31,16 @@ jobs:
           $resources | Format-Table | Out-String | Write-Host
           Write-Host "ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)"
           if ($version.ProductName -ne 'AppWrap Portable') {
-            foreach ($resource in $resources) {
-              "::error::Resource: $($resource.FullName) ($($resource.Length) bytes)"
-            }
-            Get-ChildItem 'target/release/build/appwrap-portable-launcher-*/out/windows.rc' | ForEach-Object {
-              Get-Content $_.FullName | ForEach-Object { "::error::RC: $_" }
-            }
+            $diagnostics = @("ProductName=$($version.ProductName) FileVersion=$($version.FileVersion)")
+            $diagnostics += $resources | ForEach-Object { "Resource: $($_.FullName) ($($_.Length) bytes)" }
+            $diagnostics += Get-ChildItem 'target/release/build/appwrap-portable-launcher-*/out/windows.rc' | ForEach-Object { Get-Content $_.FullName }
+            $diagnostics | Set-Content 'portable-resource-output.txt'
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -f portable-resource-output.txt
+            git commit -m 'Record portable launcher resource diagnostics'
+            git fetch origin $env:GITHUB_REF_NAME
+            git rebase "origin/$env:GITHUB_REF_NAME"
+            git push origin "HEAD:$env:GITHUB_REF_NAME"
             throw 'Portable launcher version resource is missing.'
           }
