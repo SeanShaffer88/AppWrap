@@ -143,8 +143,14 @@ jobs:
       - name: CLI and MCP stdio smoke test
         shell: pwsh
         run: |
-          & ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe 2>&1 | Tee-Object -FilePath windows-smoke-output.txt
-          $smokeExit = $LASTEXITCODE
+          $smokeExit = 0
+          try {
+            & ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe 2>&1 | Tee-Object -FilePath windows-smoke-output.txt
+            $smokeExit = $LASTEXITCODE
+          } catch {
+            $_ | Out-File -FilePath windows-smoke-output.txt -Append
+            $smokeExit = 1
+          }
           if ($smokeExit -ne 0) {
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
