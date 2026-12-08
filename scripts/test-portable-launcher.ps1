@@ -76,7 +76,7 @@ try {
     if (-not $normalizedLogPath.StartsWith($expectedRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Portable log escaped Data: $logPath"
     }
-    if (-not (Test-Path $logPath)) { throw "Portable run.log was not created: $logPath" }
+    if (-not (Test-Path -LiteralPath $normalizedLogPath)) { throw "Portable run.log was not created: $logPath" }
 
     foreach ($relative in @('Data/Temp', 'Data/WebView2', 'Data/AppData/Local/Temp')) {
         if (Test-Path (Join-Path $root $relative)) { throw "Portable cleanup left $relative behind." }
