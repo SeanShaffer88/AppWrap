@@ -554,7 +554,7 @@ fn install_files(
             sink.emit(InstallEvent::ItemSimulated {
                 step: "files".into(),
                 operation: "copy_file".into(),
-                target: target.display().to_string_lossy().into_owned(),
+                target: target.to_string_lossy().into_owned(),
                 bytes: file.size,
             });
         }
