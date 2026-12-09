@@ -148,6 +148,10 @@ jobs:
             $smokeExit = 1
           }
           if ($smokeExit -ne 0) {
+            Get-Content windows-smoke-output.txt -Tail 30 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
             exit $smokeExit
           }
       - name: Build portable job fixture
