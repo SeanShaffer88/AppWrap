@@ -11,6 +11,7 @@ appwrap-core.workspace = true
 appwrap-compiler.workspace = true
 appwrap-runtime.workspace = true
 appwrap-service.workspace = true
+appwrap-importer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true

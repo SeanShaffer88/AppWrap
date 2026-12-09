@@ -26,6 +26,7 @@ use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::update::{check_local_feed, scan_local_feed, UpdateCheckResult};
 use appwrap_core::{error::IoContext, Error, Result, Version};
 
+use crate::migration;
 use crate::model::{
     EventSink, InstallEvent, InstallRequest, InstallSummary, LoadedInstaller, RuntimeContext,
     DRY_RUN_BANNER,
@@ -150,6 +151,84 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         .unwrap_or(loaded.manifest.install.default_scope);
     let mut request = request;
     request.scope = Some(scope);
+
+    // --- Same-app CrimsonInstall adoption (explicit and verified) ----------
+    // A package that declares [migration.crimson_install] may be the same
+    // application as an existing CrimsonInstall installation. In that case
+    // the existing folder is adopted in place (scope, custom location,
+    // data, associations and shortcuts are kept) instead of installing a
+    // duplicate copy elsewhere. Nothing about the unknown-folder receipt
+    // check is relaxed: rejected or absent candidates change nothing here.
+    let mut migration_adoption: Option<migration::CrimsonInstallCandidate> = None;
+    if let Some(declaration) = &loaded.manifest.migration.crimson_install {
+        if dry_run {
+            sink.emit(InstallEvent::Log {
+                level: "info".into(),
+                message: format!(
+                    "This package can adopt an existing CrimsonInstall installation of '{}'. Adoption is detected during a live install; a dry-run cannot read the live registry or files.",
+                    declaration.program_name
+                ),
+            });
+        } else {
+            match migration::probe_crimson_install(executor.as_ref(), declaration) {
+                migration::CrimsonInstallProbe::NotFound => {}
+                migration::CrimsonInstallProbe::Present(candidate) => {
+                    if let Some(requested) = &request.install_root {
+                        if platform::normalize_image_path(requested)
+                            != platform::normalize_image_path(&candidate.install_dir)
+                        {
+                            return Err(Error::Validation(format!(
+                                "this machine already has a CrimsonInstall installation of {} at {}. Re-run with --install-root {} to adopt it, or uninstall it first.",
+                                declaration.program_name,
+                                candidate.install_dir.display(),
+                                candidate.install_dir.display()
+                            )));
+                        }
+                    }
+                    let install_dir = candidate.install_dir.display().to_string();
+                    request.install_root = Some(candidate.install_dir.clone());
+                    // Adoption upgrades the existing copy in place.
+                    request.update = true;
+                    let preview = candidate.preview();
+                    sink.emit(InstallEvent::Log {
+                        level: "warning".into(),
+                        message: format!(
+                            "Adopting the existing CrimsonInstall installation of {} at {install_dir} — it will be upgraded in place; nothing is copied to a new location.",
+                            declaration.program_name
+                        ),
+                    });
+                    for item in &preview.keeps {
+                        sink.emit(InstallEvent::Log {
+                            level: "info".into(),
+                            message: format!("  keeps: {item}"),
+                        });
+                    }
+                    for item in &preview.removes {
+                        sink.emit(InstallEvent::Log {
+                            level: "info".into(),
+                            message: format!("  removes: {item}"),
+                        });
+                    }
+                    sink.emit(InstallEvent::Log {
+                        level: "info".into(),
+                        message: format!("  rollback: {}", preview.rollback),
+                    });
+                    migration_adoption = Some(*candidate);
+                }
+                migration::CrimsonInstallProbe::Rejected { reasons } => {
+                    sink.emit(InstallEvent::Log {
+                        level: "warning".into(),
+                        message: format!(
+                            "A CrimsonInstall installation of '{}' was found but could not be verified; it will NOT be adopted or overwritten:\n- {}",
+                            declaration.program_name,
+                            reasons.join("\n- ")
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
     request.install_root = Some(
         request
             .install_root
@@ -226,8 +305,15 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     };
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
 
-    let previous_receipt =
-        policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?;
+    let previous_receipt = match &migration_adoption {
+        // A verified CrimsonInstall installation is the "previous
+        // installation" to upgrade: the folder is backed up before any
+        // payload is written, exactly like an AppWrap-to-AppWrap upgrade.
+        Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
+        None => {
+            policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?
+        }
+    };
     let root_existed = paths.root.exists();
     let mut root_backup = None;
     if root_existed {
@@ -275,16 +361,26 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         });
     }
     if let Err(error) = extraction_result {
-        rollback_after_failure(
-            &paths,
-            root_existed,
-            root_backup.as_deref(),
-            &mut journal,
-            None,
-            sink,
-            executor.as_ref(),
+        // Extraction only stages payload files; the install root has not
+        // been modified, so leave the previous installation alone and drop
+        // this run's scratch backup instead of cycling the root.
+        return Err(
+            match rollback_after_failure(
+                &paths,
+                root_existed,
+                root_backup.as_deref(),
+                &mut journal,
+                None,
+                false,
+                sink,
+                executor.as_ref(),
+            ) {
+                Ok(()) => error,
+                Err(recovery) => {
+                    Error::message(format!("{error}; recovery incomplete: {recovery}"))
+                }
+            },
         );
-        return Err(error);
     }
     journal.stage = JournalStage::Integrating;
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
@@ -295,7 +391,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         &request.shortcuts,
     );
     executor.set_step("integration");
-    let snapshot = IntegrationSnapshot::capture(
+    // Snapshot the Windows integrations before any of them are touched.
+    // Capture/save failures happen before the install root is modified, so
+    // roll back with restore_files = false instead of propagating past the
+    // recovery path entirely.
+    let snapshot_result = IntegrationSnapshot::capture(
         executor.as_ref(),
         &loaded.manifest,
         &plan,
@@ -304,14 +404,38 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         &shortcuts,
         &paths.state.join("ShortcutBackup"),
         previous_receipt.clone(),
-    )?;
-    snapshot.save(
-        executor.as_ref(),
-        &paths.state.join("integration-before.json"),
-    )?;
-    if let Some(backup) = &root_backup {
-        snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
-    }
+    )
+    .and_then(|snapshot| {
+        snapshot.save(
+            executor.as_ref(),
+            &paths.state.join("integration-before.json"),
+        )?;
+        if let Some(backup) = &root_backup {
+            snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
+        }
+        Ok(snapshot)
+    });
+    let snapshot = match snapshot_result {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let recovery = rollback_after_failure(
+                &paths,
+                root_existed,
+                root_backup.as_deref(),
+                &mut journal,
+                None,
+                false,
+                sink,
+                executor.as_ref(),
+            );
+            return Err(match recovery {
+                Ok(()) => error,
+                Err(recovery) => {
+                    Error::message(format!("{error}; recovery incomplete: {recovery}"))
+                }
+            });
+        }
+    };
 
     let mut completed_actions = Vec::new();
     let result = (|| -> Result<InstallSummary> {
@@ -388,6 +512,14 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         };
         executor.register_arp(&receipt)?;
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
+        // The AppWrap entry is now registered and the receipt written. Only
+        // now may the superseded CrimsonInstall entry be retired and the
+        // stale Uninstall.exe be renamed aside. A failure
+        // here rolls the whole adoption back to the pre-migration backup;
+        // the old copy and its uninstaller stay usable.
+        if let Some(candidate) = &migration_adoption {
+            migration::finalize_adoption(executor.as_ref(), candidate, &paths.state, sink)?;
+        }
         journal.stage = JournalStage::Complete;
         journal.profile_path = Some(paths.state.join("profile.json"));
         write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
@@ -474,9 +606,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             root_backup.as_deref(),
             &mut journal,
             Some(&snapshot),
+            true,
             sink,
             executor.as_ref(),
-        );
+        )
+        .map_err(|recovery| Error::message(format!("{error}; recovery incomplete: {recovery}")))?;
         return Err(error);
     }
 
@@ -936,41 +1070,149 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
     )))
 }
 
+/// Restore the previous installation after a failure. Runs every restore
+/// step even if an earlier one fails, verifies the result before recording
+/// success, and never destroys the backup: a partially failed recovery is
+/// journaled as `Failed` with a `RecoveryRecord` instead of `RolledBack`.
+///
+/// `restore_files` is false when the failure happened before the install
+/// root was modified (payload extraction only touches staging), so a
+/// healthy previous installation is left alone rather than pointlessly
+/// deleted and re-renamed.
 fn rollback_after_failure(
     paths: &InstallPaths,
     root_existed: bool,
     root_backup: Option<&Path>,
     journal: &mut InstallJournal,
     snapshot: Option<&IntegrationSnapshot>,
+    restore_files: bool,
     sink: &dyn EventSink,
     executor: &dyn InstallerExecutor,
-) {
+) -> Result<()> {
     sink.emit(InstallEvent::Log {
         level: "warning".into(),
         message: "Installation failed; rolling back".into(),
     });
+    let mut failed_steps: Vec<String> = Vec::new();
     if let Some(snapshot) = snapshot {
-        let _ = snapshot.restore(executor);
+        if let Err(error) = snapshot.restore(executor) {
+            failed_steps.push(format!("restore Windows integrations: {error}"));
+        }
     }
-    if root_existed {
-        if let Some(backup) = root_backup {
-            if paths.root.exists() {
-                let _ = executor.remove_dir_all(&paths.root);
+    if restore_files {
+        if root_existed {
+            match root_backup {
+                Some(backup) => {
+                    if paths.root.exists() {
+                        if let Err(error) = executor.remove_dir_all(&paths.root) {
+                            failed_steps.push(format!(
+                                "remove the partial install at {}: {error}",
+                                paths.root.display()
+                            ));
+                        }
+                    }
+                    if !paths.root.exists() {
+                        if let Err(error) = executor.rename(backup, &paths.root) {
+                            failed_steps.push(format!(
+                                "restore the previous installation from {}: {error}",
+                                backup.display()
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    // A previous installation existed but no backup was made.
+                    // Never delete what cannot be restored.
+                    failed_steps.push(format!(
+                        "the previous installation at {} has no backup; it was left untouched",
+                        paths.root.display()
+                    ));
+                }
             }
-            let _ = executor.rename(backup, &paths.root);
+        } else if paths.root.exists() {
+            if let Err(error) = executor.remove_dir_all(&paths.root) {
+                failed_steps.push(format!(
+                    "remove the partial install at {}: {error}",
+                    paths.root.display()
+                ));
+            }
+        }
+    }
+    // Staging is transient working data. A cleanup failure here does not
+    // endanger the user's installation, so it is only a warning.
+    if let Err(error) = executor.remove_dir_all(&paths.staging) {
+        sink.emit(InstallEvent::Log {
+            level: "warning".into(),
+            message: format!(
+                "The staging folder at {} could not be removed: {error}",
+                paths.staging.display()
+            ),
+        });
+    } else if !restore_files {
+        // A backup made by this run for a failure that never touched the
+        // install root is this run's scratch data; drop it.
+        if let Some(backup) = root_backup {
+            let _ = executor.remove_dir_all(backup);
+        }
+    }
+    // Verify the restoration before recording success.
+    let verified = if restore_files {
+        if root_existed {
+            paths.root.is_dir()
+        } else {
+            !paths.root.exists()
         }
     } else {
-        let _ = executor.remove_dir_all(&paths.root);
+        // The install root was never modified, so it is consistent by construction.
+        true
+    };
+    if !verified {
+        failed_steps.push(format!(
+            "could not verify the installation folder at {}",
+            paths.root.display()
+        ));
     }
-    // Staging is transient working data; rollback actions have already run.
-    // The success path keeps staging so custom finish actions can reach
-    // package scripts, but nothing may depend on it after a rollback.
-    let _ = executor.remove_dir_all(&paths.staging);
-    journal.stage = JournalStage::RolledBack;
+    if failed_steps.is_empty() {
+        journal.stage = JournalStage::RolledBack;
+        journal.recovery = None;
+        let _ = write_json_atomic(executor, &paths.journal(), journal);
+        sink.emit(InstallEvent::Log {
+            level: "info".into(),
+            message: "Recovery complete: the previous installation was restored.".into(),
+        });
+        sink.emit(InstallEvent::Health {
+            snapshot: HealthMonitor::default().snapshot(0, 0, 0, 0),
+        });
+        return Ok(());
+    }
+    // Do not trust the install root; keep the backup and say so plainly.
+    journal.stage = JournalStage::Failed;
+    journal.recovery = Some(appwrap_core::journal::RecoveryRecord {
+        reason: "Automatic recovery after a failed installation could not restore the previous installation.".into(),
+        backup_path: root_backup.map(Path::to_path_buf),
+        failed_steps: failed_steps.clone(),
+    });
     let _ = write_json_atomic(executor, &paths.journal(), journal);
+    let backup_note = root_backup
+        .map(|backup| {
+            format!(
+                " The previous installation backup is kept at {}.",
+                backup.display()
+            )
+        })
+        .unwrap_or_default();
+    let message = format!(
+        "Recovery required: {}.{backup_note} Fix the problem, then re-run the installer to resume or restore from the backup, or restore it manually. Nothing was deleted automatically.",
+        failed_steps.join("; ")
+    );
+    sink.emit(InstallEvent::Log {
+        level: "error".into(),
+        message: message.clone(),
+    });
     sink.emit(InstallEvent::Health {
         snapshot: HealthMonitor::default().snapshot(0, 0, 0, 0),
     });
+    Err(Error::message(message))
 }
 
 pub fn uninstall(
@@ -1010,7 +1252,7 @@ pub fn uninstall(
     paths.root = receipt.install_root.clone();
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
-        executor.stop_application_processes(executable)?;
+        executor.stop_application_processes(executable, &paths.root)?;
     }
     let request = InstallRequest {
         silent,
@@ -1171,7 +1413,7 @@ pub fn rollback_to(
     })?;
     let loaded = load_installer(&installer, &[])?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
-        executor.stop_application_processes(executable)?;
+        executor.stop_application_processes(executable, &paths.root)?;
     }
     let failed = paths.state.join("rollback-failed");
     if failed.exists() {
@@ -1567,9 +1809,8 @@ fn stop_for_update(
     root: &Path,
 ) -> Result<()> {
     if let Some(executable) = &manifest.package.main_executable {
-        executor.stop_application_processes(executable)?;
+        executor.stop_application_processes(executable, root)?;
     }
-    let _ = root;
     Ok(())
 }
 

@@ -21,6 +21,20 @@ pub enum JournalStage {
     Failed,
 }
 
+/// Written when automatic recovery after an installer failure could not
+/// fully restore the previous state. The existence of this record on a
+/// `Failed` journal means "do not trust the install root; use the backup".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryRecord {
+    /// Plain-English explanation of what is wrong.
+    pub reason: String,
+    /// The backup of the previous installation, when one was made. It is
+    /// never deleted automatically while a recovery record exists.
+    pub backup_path: Option<PathBuf>,
+    /// The specific restore steps that failed.
+    pub failed_steps: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallJournal {
     pub schema_version: u32,
@@ -36,6 +50,10 @@ pub struct InstallJournal {
     pub created_paths: Vec<PathBuf>,
     pub registry_backup: PathBuf,
     pub profile_path: Option<PathBuf>,
+    /// Set only when automatic recovery failed; see [`RecoveryRecord`].
+    /// A journal without this field on a `RolledBack` stage is fully healthy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryRecord>,
 }
 
 impl InstallJournal {
@@ -65,6 +83,7 @@ impl InstallJournal {
             created_paths: Vec::new(),
             registry_backup,
             profile_path: None,
+            recovery: None,
         }
     }
 

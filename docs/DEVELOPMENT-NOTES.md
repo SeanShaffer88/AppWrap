@@ -1,0 +1,369 @@
+# Development Notes — Lessons Learned
+
+Everything the maintainers and agents working on AppWrap learned the hard way,
+collected across the v1.9.0 and v1.10.0 cycles (December 2026). Purpose: so
+nobody else has to rediscover these. Facts that are verifiable in-tree cite
+file paths; process lessons cite the runs/PRs where they happened.
+
+Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
+(release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
+`docs/DRY-RUN.md`, `packaging/README.md`.
+
+## 1. Repository & workflow basics
+
+- The session/development branch is fixed for the session
+  (`arena/<id>-appwrap`); it is recreated from `main` each cycle and merged
+  via PRs. Do not switch branches, do not rename it, do not push anywhere
+  else. PR #63 merged v1.9.0 work, PR #64 merged v1.10.0 work.
+- Merge strategy is `--merge` (merge commits), and the release tag is always
+  created on the merge commit, never on the branch head.
+- When committing, `git add` explicit paths. Never commit
+  `devtools-portableapps-appwrap-lessons.patch` (local scratch). Never
+  `git add -A`.
+- `.gitattributes` forces `*.ps1`/`.cmd`/`.bat` to CRLF and everything else to
+  LF. Git will print "CRLF will be replaced by LF" warnings — they are
+  expected and harmless.
+- Version bumps touch **all three**: `Cargo.toml` (workspace version),
+  `Cargo.lock`, `src-tauri/tauri.conf.json`. Release workflows hardcode the
+  version (tag filter, artifact paths, `--version` args, asset names), so
+  every new release needs its own `release-vX.Y.Z.yml` derived from the
+  previous one — bump *every* occurrence (`grep -n <old-version>` on the
+  workflow before pushing) and check `.github/workflows/sign-release.yml`
+  comments that enumerate unsigned versions.
+
+## 2. CI: GitHub Actions traps (Windows runner)
+
+### 2.1 Reading results
+
+- `gh pr checks` can report "no checks reported on the branch" even while
+  checks exist. Use `gh run list --branch <branch>` + `gh run view <id>` +
+  `gh api repos/<repo>/actions/runs/<id>/jobs` for the truth.
+- `gh run watch <id> --exit-status` exits 0 even when jobs fail — do not
+  trust its exit code; always read per-job `conclusion` from the jobs API.
+- `gh run view --log-failed` and `gh api .../actions/runs/<id>/jobs/<job>/logs`
+  die with EOF in this sandbox, and `gh run download <id>` for artifacts dies
+  the same way (the artifact blobs are unreachable too). The only reliable
+  failure signal is `check-runs/<job-id>/annotations`.
+- Each `::error::<line>` in a step becomes one annotation. Multi-line
+  messages get split into one annotation per line; annotations truncate long
+  lines. Percent-encode `%` (`%25`) and newlines (`%0D%0A`) manually like the
+  existing "Upload Windows diagnostics" steps do.
+- **Every failable workflow step should dump its output tail as `::error::`
+  lines.** The `Portable launcher lifecycle` step is the template. The smoke
+  step was fixed to do this in PR #64; without it, a failure was an invisible
+  exit 1.
+
+### 2.2 PowerShell in workflow steps
+
+- `$LASTEXITCODE` is set **only by native commands**. Invoking a `.ps1` with
+  `&` never sets it; at fresh session start it is empty, and
+  `$null -ne 0` is true — so `$smokeExit = $LASTEXITCODE` made the smoke step
+  fail *deterministically with an empty diagnostics file, even when the
+  script passed*. Check script success with `$?` after capturing output
+  (`$out = & ./script.ps1 ... 2>&1; if (-not $?) { throw ... }`), exactly like
+  the portable-launcher lifecycle step.
+- Unhandled exceptions inside the called `.ps1` propagate to the step's
+  `catch`; `try/finally` in the script still runs. Use `$_ | Out-String` in
+  the catch and `Set-Content` the combined output, then `Write-Host` it —
+  information-stream (`Write-Host`) lines are *not* captured by `2>&1`.
+
+### 2.3 Run approval and ordering
+
+- PR-triggered runs can arrive as `action_required` and refuse to start.
+  Approve explicitly:
+  `gh api -X POST repos/<repo>/actions/runs/<id>/approve`
+  (both v1.9.0 and v1.10.0 PRs needed this).
+- The `Format workspace` bot (`format-workspace.yml`, `contents: write`)
+  auto-commits and pushes `cargo fmt` fixes to the branch as soon as a
+  non-conforming commit lands. Always `git pull` (fast-forward) after CI
+  starts if a format job ran, otherwise the next push is rejected.
+- **A literal `[skip ci]` anywhere in a commit message — even in prose —
+  skips every workflow for that push** (and for PR runs of the same commit).
+  Do not write the token itself, even to describe it; GitHub does not care
+  about context. (Cost: the v1.10.0 notes/docs push triggered zero runs;
+  spotted because `gh api .../commits/<sha>/check-runs` showed `total: 0`.)
+- `linux-core` cannot compile the Windows platform adapter
+  (`crates/runtime/src/platform/windows.rs`); only the `windows-workspace`
+  job can. Windows-only breakage hides behind green Linux for hours.
+- Node 20 deprecation annotations on all actions are benign (runner forces
+  Node 24).
+
+### 2.4 What the Windows jobs actually run
+
+`rust-checks.yml` windows-workspace: fmt/clippy/tests, MSVC build of
+`appwrap` + `appwrap-portable-launcher`, CLI/MCP stdio smoke
+(`scripts/test-cli-mcp.ps1`, ids 1–12), portable launcher lifecycle smoke
+(`scripts/test-portable-launcher.ps1` + compiled job fixture), a11y/contrast
+gates, `scripts/test-portable-packaging.py`. `linux-core`: fmt, clippy,
+tests. The release workflow re-runs the CLI/MCP and launcher lifecycle
+checks against the *tagged* source before building anything.
+
+## 3. Bugs found in the v1.10.0 cycle (root causes and fixes)
+
+### 3.1 `safe_join` required the root to exist (the big one)
+
+Symptom: `install_app` dry-run over MCP failed on CI with
+`I/O error: The system cannot find the path specified. (os error 3)`
+(exit 1) on a *fresh* Windows runner.
+
+Root cause: `archive::safe_join` (crates/core/src/archive.rs) called
+`root.canonicalize()` unconditionally. `canonicalize` fails with
+ERROR_PATH_NOT_FOUND when the path does not exist. In a dry-run,
+`DryRunExecutor` never creates `%LOCALAPPDATA%\AppWrap\State\<app>\Staging`
+(or the destination root), so every dry-run install crashed before printing
+its summary. On developer machines it passed because a real install had
+created those directories long ago.
+
+Fix: when the root does not exist, fall back to **lexical normalization**
+(`.`/`..` folded textually, no filesystem) for the containment prefix check.
+When the root exists (live installs), behavior is byte-for-byte identical
+to before. `validate_archive_path` already rejects `..`, absolute paths,
+backslashes, and colons, so the lexical check is equally sound. Added
+`safe_join_accepts_missing_root` unit test. (commit 3d93023)
+
+**Rule: any `canonicalize`/`metadata`/open in a code path that may receive a
+not-yet-existing directory is a dry-run landmine. `.exists()` guards, lexical
+fallbacks, or dry-run-safe executors only.**
+
+### 3.2 Smoke step always reported failure (empty diagnostics)
+
+Symptom: after 3.1 was fixed, the same step failed with
+`Process completed with exit code 1.` and zero `::error::` annotations.
+
+Root cause: `$smokeExit = $LASTEXITCODE` after `& ...ps1` — `$LASTEXITCODE`
+is null for script invocations; `$null -ne 0` → forced failure with an empty
+file. Fixed the step to capture output and check `$?`, mirroring the
+lifecycle step; on failure it now logs and dumps tail-30 as `::error::`.
+(commit 843e82c)
+
+### 3.3 `Error::Io` did not carry its path
+
+Symptom: `I/O error: The system cannot find the path specified. (os error 3)`
+with no location — cost several hours of guessing.
+
+Fix: `#[error("I/O error: {source} (path: {})", path.display())]` on
+`Error::Io`. This is how the `Staging` path was finally named. Keep `.context(path)?`
+in place everywhere; an empty path now prints as `(path: )`. (commit 65b13bd)
+
+### 3.4 Install dispatch propagated a log-write failure
+
+`logger.write("info", ...)?` in the `install` dispatch meant a `run.log`
+write failure aborted installs. Logging is now best-effort there
+(`let _ =`). (commit 65b13bd)
+
+### 3.5 MCP `install_app` did not forward the signing key
+
+The compiled test installer has `require_payload_signature = true`
+(core/manifest.rs default). `scripts/test-cli-mcp.ps1` passed `trusted_key`
+for verify/inspect but not for install; fixed in ps1. Separately confirmed
+`crates/cli/src/mcp.rs` forwards `trusted_key` → `--trusted-key` for
+`install_app` (it does). Note: `load_installer` merges
+`manifest.security.trusted_public_keys` into the caller-provided key set, so
+manifest-pinned keys work without flags.
+
+### 3.6 Annotations fragment multi-line messages
+
+When surfacing PowerShell exception text with embedded JSON newlines, the
+annotation API returns one annotation per line, each capped. Read them in
+order and reassemble mentally; the message text ends at `(os error 3)` /
+`(os error 3) (path:` etc. Partial JSON fragments are expected.
+
+## 4. Codebase traps (Windows runtime)
+
+- Install path io-surf: everything must be dry-run tolerant because
+  `DryRunExecutor` performs **zero** disk writes (it only records
+  `PlannedAction`s; pacing via `PACING_PER_ACTION`; evidence is
+  `InstallSummary.planned_actions`). Today the remaining real fs touches are:
+  `installer.is_file()`, overlay/reader open of the installer file,
+  `.exists()` guards (journal, receipt, root), `fs::metadata(current_exe)`,
+  `safe_join` (now fallback-safe), and the run log (best-effort).
+- Operation order in `install()` (crates/runtime/src/installer.rs):
+  validate → `ExecutionMode::for_request` (dry-run if `--dry-run`/`simulate`)
+  → load/verify installer → trust check → resolve paths → acquire named
+  mutex (`Global\`/`Local\AppWrap.<id>.Install`) → journal load-or-new →
+  **write journal** → integration snapshot → extract → integrate → custom
+  actions → receipt → ARP → telemetry (**live only**). Dry-run short-circuits
+  all writes through the executor.
+- `InstallJournal::load` and `load_validated_receipt` are
+  `.exists()`-guarded — fresh machines are fine.
+- `TelemetryStore::new` is skipped only when `dry_run`; `Enabled` means
+  `opt_in && local_only` (core/telemetry.rs). The CLI `telemetry status` JSON
+  hardcodes `local_only: true` and derives `enabled` from
+  `matches!(action, "enable")`, so status always reports
+  `enabled: false` — a known wart; don't trust the field without checking
+  the source.
+- `default_install_root(PerUser)` = `%LOCALAPPDATA%\Programs\<app-id>`;
+  state = `...\AppWrap\State\<app-id>\` (journal, receipt, logs, Staging,
+  Versions, ShortcutBackup). Receipts bind `install_root`; mismatch or
+  existing unreceipted folder aborts (by design).
+- `CreateMutexW` per app id — running a second installer for the same app id
+  fails with "already running", not a crash.
+- PerMachine scope without elevation fails closed with `elevation_required`
+  (exit code 5 headless; `APPWRAP_HEADLESS=1` suppresses UAC relaunch).
+- Registry: dry-run probes return `Ok(None)` by design; live probes use
+  winreg. Snapshot restore is only wired for the live path.
+- Shortcut paths are resolved lexically (never created eagerly) —
+  `USERPROFILE\Desktop`, `%APPDATA%`/`ProgramData` StartMenu/Startup.
+- `ensure_uninstaller` copies `current_exe` → dry-run only does
+  `fs::metadata`, safe.
+- `preview(...)` errors are swallowed with `.ok()` — intentional.
+- CLI→MCP contract: `appwrap.exe --cli <cmd> --json ...`; errors print
+  pretty JSON `{"error":{"code","message","exitCode"}}` on **stderr**;
+  non-zero exit is re-wrapped by the MCP layer into
+  `{code,message,data:{command,exitCode,stderr}}`; `redact_diagnostic`
+  replaces exact secret **values** (never patterns) — never paste secrets
+  into arguments.
+- MCP stdio: newline-delimited JSON-RPC 2.0; `initialize` →
+  `notifications/initialized` → `tools/list` / `tools/call`;
+  `appwrap_command` is an allowlisted escape hatch over COMMANDS;
+  every tool schema has `additionalProperties: false`; tools call out
+  through `execute_cli` with 1800s timeouts for mutating ops (60s otherwise),
+  capped stdout/stderr readers, and `taskkill.exe /T /F` on timeout.
+- **The MCP tool list, the dispatch arms, and the required-tool list in
+  `scripts/test-cli-mcp.ps1` must stay in sync** (32 tools each today).
+  Audit with a regex over `fn tool_definitions()` + the ps1 required list.
+- `--help` output is user-facing documentation; keep `sandbox` listed as the
+  alias of `preview` (it is).
+
+## 5. Release pipeline end-to-end
+
+1. Bump `Cargo.toml`, `Cargo.lock`, `src-tauri/tauri.conf.json`.
+2. Add `release-vX.Y.Z.yml` (copy the previous one; update `on.push.tags`,
+   every `--version`, artifact paths, asset names, verification references).
+   Repoint the packaging tests at the new workflow; update
+   `packaging/RELEASE-NOTES.md`, `packaging/README.md`, README,
+   `docs/RELEASE-SIGNING.md` unsigned-version comment,
+   `.github/workflows/sign-release.yml` comment.
+3. Open PR; CI must be green (format, linux-core, windows-workspace).
+   Explicit user confirmation is required before tagging/publishing —
+   always, even after green CI.
+4. Merge with `--merge`; note the **merge commit SHA**.
+5. `git fetch origin main`; create annotated tag **on the merge commit**:
+   `git tag -a vX.Y.Z -m "..." <merge-sha>`; `git push origin vX.Y.Z`.
+   The workflow hard-fails a tag that doesn't match the checked-out commit.
+6. **Pre-create the draft release** (see 5.1) — the workflow's first `gh`
+   call is `gh release view vX.Y.Z` and dies with
+   "release not found" otherwise, surfacing only as
+   "Process completed with exit code 1." with no artifact and no detail.
+   `gh release create vX.Y.Z --draft --title "AppWrap vX.Y.Z" --notes "..."`.
+7. The tag push runs the tag-guarded workflow: verify tagged source → Tauri
+   capability/feature asserts (`custom-protocol`, capability permissions) →
+   MSVC build → CLI/MCP smoke → portable launcher lifecycle → pinned
+   PortableApps.com Installer (SHA-256 checked) → WebView2Loader.dll staged
+   (Authenticode-valid, pinned NuGet version) → `package_release.py
+   --version X.Y.Z` builds Setup + Portable + Sample, verifies all overlay
+   signatures in-pipeline (any failure aborts) → exactly-three-assets
+   publish (unexpected assets are deleted) → SHA-256 appended to the notes →
+   `--draft=false --latest`.
+8. Run the read-only verifier: `gh workflow run verify-release.yml -f
+   release_tag=vX.Y.Z -f expected_setup_sha256=... -f
+   expected_portable_sha256=... -f expected_sample_sha256=...`.
+9. Record the hashes in `docs/VERIFICATION.md` (append a section for the
+   version; the v1.9.0 section is the template).
+
+### 5.1 The draft-release trap
+
+The publish step assumes a draft release `vX.Y.Z` already exists. v1.10.0's
+first tag run failed at
+"Publish exactly three assets" with only the bare annotation — no draft had
+been created. Creating the draft and re-running the failed job
+(`gh run rerun <id> --failed`) completed the release with zero other changes.
+Fix for future releases: create the draft **before** pushing the tag (or have
+the workflow create it — see §7).
+
+### 5.2 Signing model
+
+- Overlay payloads are Ed25519-signed with the release key (DPAPI-protected
+  key file referenced via `--signing-key`); verification is embedded in
+  `package_release.py` and `verify_release_installer`.
+- Authenticode: **none** — deliberately not available; all release assets
+  ship unsigned and this is documented everywhere it matters. Do not
+  "fix" this by fabricating signatures.
+- `verify-release.yml` accepts `require_authenticode` only for future use;
+  leave it `false`.
+
+### 5.3 Asset contract (v1.10.0+)
+
+Exactly three assets: `AppWrap-vX.Y.Z-x64-Setup.exe`,
+`AppWrap-vX.Y.Z-x64-Portable.paf.exe`,
+`AppWrap-vX.Y.Z-x64-Sample-Setup.exe`. The publish step deletes any
+unexpected asset and fails if the set doesn't match; the release notes must
+list all three hashes; `verify-release-assets.ps1` and `verify-release.yml`
+verify all three. The sample is the inert `packaging/sample/`
+demonstration (MIT license, required `core` + optional `extras`, four small
+text files, finish actions = open folder + project URL, id `appwrap-sample`).
+
+### 5.4 Development notes are enforced by the workflow
+
+- Before packaging, the release workflow fails unless
+  `docs/DEVELOPMENT-NOTES.md` exists and mentions the release version
+  (`Verify development notes cover this release`). No notes, no publish.
+- After publishing, `Record release in development notes` appends a dated
+  release record (run URL, tag, commit, the three asset SHA-256 digests) to
+  the same file and pushes it to `main` with `[skip ci]`. If the push is
+  rejected (branch protection), it opens a `release-notes/vX.Y.Z` PR instead;
+  the release is never failed over notes bookkeeping.
+- Every release PR must therefore carry its notes section **before merge** —
+  the gate enforces it at tag time. When preparing a release, update this
+  file in the same PR as the version bump.
+
+## 6. Testing & verification inventory
+
+- `python scripts/test-portable-packaging.py` — 12 packaging tests
+  (two-asset pre-v1.10.0 mode retained for old workflows).
+- `scripts/test-cli-mcp.ps1` — MCP stdio end-to-end: initialize, tool
+  discovery (all 32 names), scan, structured error, keygen, compile
+  (ui/examples/minimal.toml + keygen'd trusted key), signer/receipt
+  verification, check_environment, inspect_installer, telemetry_status,
+  **dry-run install_app**, EOF shutdown.
+- `scripts/test-portable-launcher.ps1` — launcher lifecycle incl. job
+  objects (compiled fixture `scripts/fixtures/portable-job-fixture.rs`).
+- UI suites: linkedom harness + a11y/contrast gates; cannot run
+  Chromium/WebView2 here.
+- No local Rust toolchain in this sandbox — all compilation is via CI.
+  Batch related changes into single commits and re-read diffs before pushing.
+
+## 7. Sandbox-specific limitations (and workarounds)
+
+- Log/artifact downloads die with EOF; diagnostics must travel via
+  `::error::` annotations (see §2.1) or a re-run with more logging.
+- Artifact paths/hashes are not visible from here; trust the workflow's
+  own verification steps instead of re-checking downloads.
+- `gh` works for git/PRs/releases/dispatches; the git-over-https remote is
+  pushable but never reachable for raw downloads.
+- Outbound network is allowlisted: github.com, codeload.github.com,
+  api.github.com, registry.npmjs.org, pypi.org, files.pythonhosted.org.
+  NuGet/PortableApps downloads happen in CI, not here.
+- Bash tool timeout ≤ 1800s; `gh run watch` a ~10-minute release is fine,
+  but re-check conclusions via the API afterwards.
+
+## 8. Standing decisions & user rules
+
+- Release flow: explicit user confirmation **before** tag and before
+  publish — every release, no exceptions, even with green CI.
+- "The Drop here overlay is a different program — ignore it": never design
+  around the dashed drop-target overlay badge; toasts stay bottom-right.
+- GUI-only capabilities (file/folder dialogs, Explorer, Studio preferences)
+  are desktop-only and intentionally absent from MCP; keep it that way.
+- The sample demonstration installer is inert by design; it must never
+  contain fake actions or hidden payloads.
+- Never commit `devtools-portableapps-appwrap-lessons.patch`.
+- Keep `AGENTS.md` and `docs/MCP.md` truthful after any tool/CLI surface
+  change — agents integrate against them verbatim.
+
+## 9. Open items / follow-ups
+
+- Pre-create draft releases before tag pushes (or teach the publish step to
+  create the draft when missing) — removes the v1.10.0 failure mode.
+- `telemetry status` JSON hardcodes `local_only: true` and reports
+  `enabled` from `matches!(action, "enable")`; reconcile with
+  `TelemetryStore::new` semantics.
+- `Error::Io` now prints the path; callers that *don't* want paths in
+  output should wrap or map — reviewed sites are fine.
+- The publish workflow could create the missing draft itself (one `gh`
+  call) instead of failing opaquely.
+- No Windows 10/11 qualification beyond CI (real lifecycle: install,
+  uninstall, upgrade, rollback, per-machine elevation). Treat all releases
+  as automation-verified only.
+- `docs/VERIFICATION.md` v1.10.0 section records the final hashes; keep it
+  current per release.

@@ -1058,45 +1058,203 @@ pub fn open_folder(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn stop_application_processes(executable: &str) -> Result<()> {
-    let name = Path::new(executable)
-        .file_name()
-        .and_then(OsStr::to_str)
-        .ok_or_else(|| Error::Validation("invalid executable name".into()))?;
-    let tasklist = system_exe("tasklist.exe");
-    let output = Command::new(&tasklist)
-        .args(["/FO", "CSV", "/NH"])
-        .output()
-        .map_err(|source| Error::Io {
-            path: tasklist,
-            source,
-        })?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        if line
-            .to_ascii_lowercase()
-            .contains(&name.to_ascii_lowercase())
-        {
-            if let Some(pid) = line
-                .split(',')
-                .nth(1)
-                .and_then(|value| value.trim_matches('"').parse::<u32>().ok())
-            {
-                let _ = run_process(
-                    &system_exe("taskkill.exe"),
-                    &[
-                        "/PID".to_owned(),
-                        pid.to_string(),
-                        "/T".to_owned(),
-                        "/F".to_owned(),
-                    ],
-                    Path::new("."),
-                    Duration::from_secs(30),
-                );
+/// Lowercase, backslash-normalized form of a Windows path used for
+/// exact image-path comparison. Also unwraps the `\\?\` prefix that
+/// canonicalized paths carry so they still match what the Win32 API
+/// reports for a running process.
+pub fn normalize_image_path(path: &Path) -> String {
+    let mut text = path
+        .as_os_str()
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if let Some(stripped) = text.strip_prefix("\\\\?\\unc\\") {
+        text = format!("\\\\{stripped}");
+    } else if let Some(stripped) = text.strip_prefix("\\\\?\\") {
+        text = stripped.to_string();
+    }
+    while text.ends_with('\\') {
+        text.pop();
+    }
+    text
+}
+
+/// Image paths (via `QueryFullProcessImageNameW`) for every process whose
+/// executable file name equals `file_name` (case-insensitive), paired with
+/// their process ids. Processes that cannot be queried (access denied,
+/// already exited) are skipped rather than guessed at.
+fn find_processes_with_image(file_name: &str) -> Vec<(u32, PathBuf)> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() {
+        return Vec::new();
+    }
+    let invalid = snapshot as isize == -1;
+    if invalid {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(snapshot) };
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while ok != 0 {
+        let name_end = entry
+            .szExeFile
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let image_name = String::from_utf16_lossy(&entry.szExeFile[..name_end]);
+        if image_name.eq_ignore_ascii_case(file_name) {
+            if let Some(image_path) = process_image_path(entry.th32ProcessID) {
+                matches.push((entry.th32ProcessID, image_path));
             }
         }
+        ok = unsafe { Process32NextW(snapshot, &mut entry) };
     }
-    Ok(())
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(snapshot) };
+    matches
+}
+
+fn process_image_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    // WIN32_PATH_FORMAT (0) returns a Win32-style path, matching what
+    // normalize_image_path compares against.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 {
+        return None;
+    }
+    buffer.truncate(size as usize);
+    Some(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
+
+struct CloseContext {
+    pids: std::collections::HashSet<u32>,
+    closed: u32,
+}
+
+unsafe extern "system" fn request_close_callback(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::BOOL {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, GA_ROOT,
+        GW_OWNER, WM_CLOSE,
+    };
+    let context = &mut *(lparam as *mut CloseContext);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if !context.pids.contains(&pid) {
+        return 1;
+    }
+    // Only the outermost, unowned window of the process gets WM_CLOSE.
+    let root = GetAncestor(hwnd, GA_ROOT);
+    if !root.is_null() && root != hwnd {
+        return 1;
+    }
+    let owner = GetWindow(hwnd, GW_OWNER);
+    if !owner.is_null() {
+        return 1;
+    }
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    context.closed = context.closed.saturating_add(1);
+    1
+}
+
+/// Ask every window owned by one of `pids` to close cleanly via WM_CLOSE.
+/// Returns how many top-level windows were asked. Never terminates a
+/// process: a program that will not close is left alone.
+fn request_graceful_close(pids: &[u32]) -> u32 {
+    use windows_sys::Win32::Foundation::LPARAM;
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
+    let mut context = CloseContext {
+        pids: pids.iter().copied().collect(),
+        closed: 0,
+    };
+    unsafe {
+        EnumWindows(
+            Some(request_close_callback),
+            &mut context as *mut CloseContext as LPARAM,
+        );
+    }
+    context.closed
+}
+
+/// Ask the installed copy(ies) of `executable` (resolved under
+/// `install_root`) to close cleanly, and wait for them to exit.
+///
+/// Only processes whose image path matches the installed file exactly
+/// (case-insensitive, `\\?\`-unwrapped) are considered — a portable copy
+/// or a same-named process elsewhere on disk is never signalled. If any
+/// instance cannot close, an error is returned and nothing has been
+/// changed on disk, so the caller can stop before touching the install.
+pub fn stop_application_processes(executable: &str, install_root: &Path) -> Result<()> {
+    let target = install_root.join(Path::new(executable));
+    let file_name = Path::new(executable)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| Error::Validation("invalid executable name".into()))?
+        .to_string();
+    let normalized_target = normalize_image_path(&target);
+
+    let matching = |normalized: &str| -> Vec<u32> {
+        find_processes_with_image(&file_name)
+            .into_iter()
+            .filter(|(_, image)| normalize_image_path(image) == normalized)
+            .map(|(pid, _)| pid)
+            .collect()
+    };
+
+    let pids = matching(&normalized_target);
+    if pids.is_empty() {
+        return Ok(());
+    }
+    let asked = request_graceful_close(&pids);
+    // A process with no closable window ignores WM_CLOSE; give it a
+    // short grace period, and give windowed apps time to prompt/save.
+    let budget = if asked > 0 {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(2)
+    };
+    let deadline = Instant::now() + budget;
+    loop {
+        let remaining = matching(&normalized_target);
+        if remaining.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::message(format!(
+                "{} is still running ({} process{}; {}). Close it and run the installer again — nothing has been changed.",
+                target.display(),
+                remaining.len(),
+                if remaining.len() == 1 { "" } else { "es" },
+                remaining
+                    .iter()
+                    .map(|pid| format!("pid {pid}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
 }
 
 pub fn run_powershell(
@@ -1390,6 +1548,32 @@ mod tests {
         assert_eq!(
             quote_windows_arguments(&["a b".into(), "c\"d".into()]),
             "\"a b\" \"c\\\"d\""
+        );
+    }
+
+    #[test]
+    fn normalize_image_path_trims_prefix_and_case() {
+        assert_eq!(
+            normalize_image_path(Path::new("\\\\?\\C:\\Apps\\Demo\\Demo.exe")),
+            "c:\\apps\\demo\\demo.exe"
+        );
+        assert_eq!(
+            normalize_image_path(Path::new("C:/Apps/Demo/Demo.exe/")),
+            "c:\\apps\\demo\\demo.exe"
+        );
+        assert_eq!(
+            normalize_image_path(Path::new("\\\\?\\UNC\\Server\\Share\\App\\App.exe")),
+            "\\\\server\\share\\app\\app.exe"
+        );
+    }
+
+    #[test]
+    fn normalize_image_path_distinguishes_portable_copies() {
+        // A portable copy beside another install must not normalize onto
+        // the installed image path.
+        assert_ne!(
+            normalize_image_path(Path::new("D:\\portable\\Demo\\Demo.exe")),
+            normalize_image_path(Path::new("C:\\Program Files\\Demo\\Demo.exe")),
         );
     }
 

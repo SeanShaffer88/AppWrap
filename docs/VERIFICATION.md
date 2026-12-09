@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-09.
 
-## v1.10.0 release (in progress)
+## v1.10.0 release
 
 - Workspace bumped to 1.10.0 (`Cargo.toml`, `src-tauri/tauri.conf.json`,
   `Cargo.lock`). CI green on the branch head is required before tagging.
@@ -35,12 +35,34 @@ Last updated: 2026-12-09.
   `scripts/test-portable-packaging.py` (three-asset assertions, sample
   manifest/packager checks), `packaging/RELEASE-NOTES.md`,
   `packaging/README.md`, `docs/RELEASE-SIGNING.md`, README.
-- Publication status: not published at the time of writing. The tag push,
-  the tag-guarded `Publish v1.10.0 assets` workflow, the asset upload, the
-  release-notes hash append, and the read-only `verify-release.yml`
-  dispatch must all be confirmed green before this section is updated with
-  the final hashes. No v1.10.0 tag may be created before explicit
-  confirmation.
+- Publication status: **published** 2026-12-09T18:30:43Z (Latest). PR #64
+  (`arena/325b62c6-appwrap`, merge commit `2b214f8`) merged the MCP tool
+  coverage, CLI polish, sample installer, and three of the CI fixes
+  (`safe_join` missing-root fallback, `Error::Io` path display, non-fatal
+  install logging). CI green: format, linux-core, windows-workspace
+  (windows-workspace needed the smoke-step `$LASTEXITCODE` fix to report
+  correctly). Explicit confirmation was given before tagging.
+- Tag `v1.10.0` (annotated, at `2b214f8`) pushed 2026-12-09. The
+  `Publish v1.10.0 assets` workflow (run 48370974179) first failed at
+  "Publish exactly three assets" because no draft release existed; the
+  draft was created and the failed job re-run — build, CLI/MCP, portable
+  lifecycle, PAF packaging, all in-pipeline overlay verifications,
+  exactly-three-asset upload, notes-hash append, and un-draft all passed.
+- Release assets (immutable; published unsigned — no Authenticode
+  certificate is available):
+  - `AppWrap-v1.10.0-x64-Setup.exe` (13,833,001 bytes)
+    SHA-256 `c3f4442961195bb878e9126626e78d9741523ed3970429bf7472fd2c820960c5`
+  - `AppWrap-v1.10.0-x64-Portable.paf.exe` (3,309,353 bytes)
+    SHA-256 `42bc640b867278d224cccabc75ffd4d647780a073701bdaf1e4bfd3d3b84d39e`
+  - `AppWrap-v1.10.0-x64-Sample-Setup.exe` (10,245,014 bytes)
+    SHA-256 `12127382b04387dc295447756c18d9174deddfdf9ded8de8d5efc97fa0f97053`
+- Read-only `verify-release.yml` dispatch of the published v1.10.0 release
+  passed (run 48374871592): exactly the three expected asset names, all
+  three SHA-256 digests match the release notes.
+- Note for future release cycles: the publish step requires a pre-created
+  draft release (`gh release view vX.Y.Z` hard-fails otherwise). Create the
+  draft before pushing the tag, or teach the workflow to create it when
+  missing. See docs/DEVELOPMENT-NOTES.md §5.1.
 
 ## v1.9.0 release
 

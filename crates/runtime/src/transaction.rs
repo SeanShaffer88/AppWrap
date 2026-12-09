@@ -204,18 +204,18 @@ impl IntegrationSnapshot {
             match &shortcut.backup {
                 Some(backup) => executor.copy_file(backup, &shortcut.path)?,
                 None => {
-                    let _ = executor.remove_shortcut(&shortcut.path);
+                    executor.remove_shortcut(&shortcut.path)?;
                 }
             }
         }
         for service in &self.services {
             if !service.existed {
-                let _ = executor.remove_service(&service.definition);
+                executor.remove_service(&service.definition)?;
             }
         }
         for rule in &self.firewall {
             if !rule.existed {
-                let _ = executor.remove_firewall(&rule.definition);
+                executor.remove_firewall(&rule.definition)?;
             }
         }
         match &self.arp {
@@ -235,10 +235,9 @@ fn restore_registry_value(
 ) -> Result<()> {
     match value {
         Some(value) => executor.write_registry(hive, path, name, value),
-        None => match executor.delete_registry(hive, path, name) {
-            Ok(()) => Ok(()),
-            Err(_) => Ok(()),
-        },
+        // A failed delete means the entry may still be present after
+        // rollback; report it instead of claiming the restore succeeded.
+        None => executor.delete_registry(hive, path, name),
     }
 }
 
