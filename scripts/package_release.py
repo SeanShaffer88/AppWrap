@@ -456,6 +456,55 @@ def main() -> int:
     inspection_path = output / inspection_name
     inspection_path.write_text(json.dumps(inspection, indent=2) + "\n")
 
+    # Sample demonstration installer: same compiler, runtime, and signing key
+    # as the Setup, but an inert four-file payload that exercises the generated
+    # installer UI (license, components, finish pages).
+    sample_payload = staging / "sample-payload"
+    sample_payload.mkdir(parents=True)
+    sample_files = [
+        ("Sample.txt", ROOT / "packaging/sample/payload/Sample.txt"),
+        ("README.txt", ROOT / "packaging/sample/payload/README.txt"),
+        ("LICENSE.txt", ROOT / "packaging/sample/payload/LICENSE.txt"),
+        ("Extras.txt", ROOT / "packaging/sample/payload/Extras.txt"),
+    ]
+    for relative, source in sample_files:
+        copy_file(source, sample_payload / relative)
+    copy_file(ROOT / "ui/icons/128x128.png", sample_payload / "assets/icon.png")
+    sample_manifest = staging / "AppWrap-Sample-Installer.toml"
+    copy_file(ROOT / "packaging/sample/AppWrap-Sample-Installer.toml", sample_manifest)
+    sample_name = f"AppWrap-v{version}-x64-Sample-Setup.exe"
+    sample_path = output / sample_name
+    sample_result = run_json(
+        [
+            str(compiler),
+            str(sample_manifest),
+            str(sample_payload),
+            str(sample_path),
+            str(runtime),
+            str(args.signing_key),
+            "release",
+        ]
+    )
+    sample_record = Path(sample_result["build_record"])
+    sample_record_name = f"AppWrap-v{version}-x64-Sample-Setup.build.json"
+    saved_sample_record = output / sample_record_name
+    if sample_record != saved_sample_record:
+        copy_file(sample_record, saved_sample_record)
+        sample_record.unlink()
+    sample_inspection = run_json([str(verifier), str(sample_path), sample_result["public_key"]])
+    if not sample_inspection.get("trusted"):
+        raise RuntimeError("sample installer signature verification failed")
+    if sample_inspection["runtime_hash"] != sha256(runtime):
+        raise RuntimeError("sample installer runtime hash does not match the reviewed runtime")
+    if sample_inspection["archive_hash"] != sample_result["archive_sha256"]:
+        raise RuntimeError("sample installer archive hash does not match the compiler record")
+    sample_inspection["compile"] = sample_result
+    sample_inspection["authenticode"] = "not applied; embedded Ed25519 overlay signature verified"
+    sample_inspection["windows_execution"] = "not performed by this packaging script"
+    sample_inspection_name = "sample-installer-inspection.json"
+    sample_inspection_path = output / sample_inspection_name
+    sample_inspection_path.write_text(json.dumps(sample_inspection, indent=2) + "\n")
+
     # PortableApps.com-format package layout.
     copy_file(launcher, portable / "AppWrapPortable.exe")
     for relative, source in common_files:
@@ -550,10 +599,13 @@ def main() -> int:
         (setup_name, setup_path),
         (build_record_name, saved_build_record),
         (portable_paf.name, portable_paf),
+        (sample_name, sample_path),
+        (sample_record_name, saved_sample_record),
         (portable_name, portable_zip),
         (public_key_name, public_key_path),
         (notes_name, notes_path),
         (inspection_name, inspection_path),
+        (sample_inspection_name, sample_inspection_path),
         (portable_inspection_name, portable_inspection_path),
     ]
     sums_name = "SHA256SUMS.txt"
@@ -574,6 +626,7 @@ def main() -> int:
                 (release_name, release_zip),
                 (setup_name, setup_path),
                 (portable_paf.name, portable_paf),
+                (sample_name, sample_path),
             ]
         )
     )
@@ -588,6 +641,12 @@ def main() -> int:
             "bytes": portable_paf.stat().st_size,
             "sha256": sha256(portable_paf),
             "format": "PortableApps.com .paf.exe",
+        },
+        "sample": {
+            "name": sample_name,
+            "bytes": sample_path.stat().st_size,
+            "sha256": sha256(sample_path),
+            "purpose": "demonstration of the generated installer UI",
         },
         "portable_zip_local": {
             "name": portable_name,

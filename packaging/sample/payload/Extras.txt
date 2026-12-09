@@ -1,0 +1,12 @@
+Extras component
+================
+
+You selected the optional "Extras" component during setup. This file
+demonstrates:
+
+  * optional vs. required components,
+  * component selection persisted to the install log,
+  * per-component payload payload separation in the installer archive.
+
+If you did not want this file, re-run the installer and clear the Extras
+checkbox, or uninstall and reinstall.

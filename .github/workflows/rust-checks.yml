@@ -140,14 +140,21 @@ jobs:
         shell: pwsh
         run: |
           $smokeExit = 0
+          $smokeOutput = @()
           try {
-            & ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe 2>&1 | Tee-Object -FilePath windows-smoke-output.txt
-            $smokeExit = $LASTEXITCODE
+            $smokeOutput = & ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe 2>&1
+            if (-not $?) { throw 'CLI and MCP stdio smoke test script reported a failure.' }
           } catch {
-            $_ | Out-File -FilePath windows-smoke-output.txt -Append
+            $smokeOutput += $_ | Out-String
             $smokeExit = 1
           }
+          $smokeOutput | Set-Content windows-smoke-output.txt
+          $smokeOutput | Write-Host
           if ($smokeExit -ne 0) {
+            Get-Content windows-smoke-output.txt -Tail 30 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              "::error::$message"
+            }
             exit $smokeExit
           }
       - name: Build portable job fixture

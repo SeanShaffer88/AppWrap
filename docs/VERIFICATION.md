@@ -2,6 +2,46 @@
 
 Last updated: 2026-12-09.
 
+## v1.10.0 release (in progress)
+
+- Workspace bumped to 1.10.0 (`Cargo.toml`, `src-tauri/tauri.conf.json`,
+  `Cargo.lock`). CI green on the branch head is required before tagging.
+- The MCP server now advertises 32 tools: the original 10 plus
+  `check_environment`, `inspect_installer`, `check_update`, `list_plugins`,
+  `rollback_list`, `recommend_package`, `template_list`, `telemetry_status`
+  (read-only), and `install_app`, `uninstall_app`, `apply_update`,
+  `self_update`, `rollback_to`, `keygen`, `sign_authenticode`,
+  `create_delta`, `apply_delta`, `save_receipt`, `template_export`,
+  `template_import`, `telemetry_set`, `finish_action`. Every tool delegates
+  to the same CLI boundary and preserves the stdout/JSON contract; GUI-only
+  capabilities (file/folder dialogs, opening Explorer, Studio preferences)
+  remain desktop-only by design and are documented in `AGENTS.md` and
+  `docs/MCP.md`.
+- `scripts/test-cli-mcp.ps1` now requires the complete tool-name set by name
+  and additionally exercises `check_environment`, `inspect_installer`,
+  `telemetry_status`, and a dry-run `install_app` over stdio.
+- New inert sample demonstration installer (`packaging/sample/`): four text
+  files (Sample.txt, README.txt, LICENSE.txt, Extras.txt), MIT license page
+  with required acceptance, required `core` and optional `extras`
+  components, finish actions (open folder, project URL). Built, Ed25519-
+  signed, and verified by `scripts/package_release.py` exactly like the
+  Setup; a packaging failure aborts the release. Asset:
+  `AppWrap-v1.10.0-x64-Sample-Setup.exe`.
+- Release contract is now exactly three assets. Updated consistently:
+  `release-v1.10.0.yml` (publishes three, pins unchanged, verifies the
+  sample inspection JSON), `verify-release.yml` and
+  `scripts/verify-release-assets.ps1` (optional `expected_sample_sha256`;
+  two-asset mode retained for v1.9.0 and earlier),
+  `scripts/test-portable-packaging.py` (three-asset assertions, sample
+  manifest/packager checks), `packaging/RELEASE-NOTES.md`,
+  `packaging/README.md`, `docs/RELEASE-SIGNING.md`, README.
+- Publication status: not published at the time of writing. The tag push,
+  the tag-guarded `Publish v1.10.0 assets` workflow, the asset upload, the
+  release-notes hash append, and the read-only `verify-release.yml`
+  dispatch must all be confirmed green before this section is updated with
+  the final hashes. No v1.10.0 tag may be created before explicit
+  confirmation.
+
 ## v1.9.0 release
 
 - PR #61 (`arena/325b62c6-appwrap`, merge commit `62cdb85`) merged the UI

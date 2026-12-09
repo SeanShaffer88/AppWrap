@@ -1,6 +1,6 @@
 # MCP server reference
 
-AppWrap 1.9.0 embeds an MCP server in the existing Windows `AppWrap.exe`.
+AppWrap 1.10.0 embeds an MCP server in the existing Windows `AppWrap.exe`.
 There is no second server executable, icon set, installer asset, or runtime to
 install. MCP and CLI mode start without WebView2 and do not display desktop UI.
 
@@ -32,9 +32,15 @@ The server negotiates protocol versions `2024-11-05`, `2025-03-26`,
 `2025-06-18`, and `2025-11-25`. Unknown requested versions receive
 `2025-11-25`. It advertises tools and empty resource/prompt lists.
 
+See [docs/AGENT-CAPABILITIES.md](AGENT-CAPABILITIES.md) for the complete
+Studio-command ↔ CLI/MCP audit, including what is intentionally desktop-only.
+
 ## Tool design
 
-The server exposes focused tools for common workflows:
+The server exposes 32 tools. Every tool delegates to the same
+`--cli ... --json` boundary as the public CLI; nothing is reimplemented.
+
+Core workflow tools:
 
 - `appwrap_help` — complete public CLI reference.
 - `appwrap_command` — every public CLI command, including install, uninstall,
@@ -48,6 +54,54 @@ The server exposes focused tools for common workflows:
 - `verify_installer` — inspect payload metadata and trust.
 - `verify_receipt` — compare an output hash with its build receipt.
 - `read_run_log` — read bounded, redacted local diagnostic lines.
+
+Read-only diagnostics:
+
+- `check_environment` — report the host environment AppWrap detects (OS,
+  WebView2, elevation, runtime paths).
+- `inspect_installer` — read an installer's embedded metadata, payload file
+  table, and overlay signature without installing anything.
+- `check_update` — check a signed installer or feed for updates without
+  applying them.
+- `list_plugins` — list the plugin definitions embedded in an installer.
+- `rollback_list` — list installed versions available for rollback.
+- `recommend_package` — offline heuristics for packaging improvements.
+- `template_list` — list the bundled starter templates.
+- `telemetry_status` — show the local-only telemetry preference (local only;
+  nothing is uploaded).
+
+Typed mutating tools (host mutations unless `dry_run`/`simulate` is honored
+by the underlying command; explicit approval flags are never bypassed):
+
+- `install_app` — install an installer (`dry_run` simulates; honors scope,
+  components, shortcuts, `resume`, `accept_license`, `allow_untrusted`,
+  `no_launch`, explicit `approve_action`/`approve_plugin` approvals, and
+  `passthrough` application arguments).
+- `uninstall_app` — uninstall by app id (`dry_run` simulates).
+- `apply_update` — apply a signed update (`dry_run` simulates).
+- `self_update` — apply a signed self-update (`dry_run` simulates).
+- `rollback_to` — roll back to a previous installed version (`dry_run`
+  simulates).
+- `keygen` — generate an Ed25519 key pair (refuses to overwrite unless
+  `overwrite` is true).
+- `sign_authenticode` — Authenticode-sign with an external signtool (no
+  certificate workflow is embedded).
+- `create_delta` / `apply_delta` — create and apply binary delta patches.
+- `save_receipt` — save a build receipt for a compiled installer.
+- `template_export` / `template_import` — export a manifest as a template
+  JSON, or import one back.
+- `telemetry_set` — enable, disable, or clear the local-only telemetry
+  preference.
+- `finish_action` — run a finish action embedded in an installer (`dry_run`
+  simulates; pass `arguments` to forward a command line).
+
+GUI-only capabilities are intentionally **not** exposed as typed MCP tools:
+native file/folder pickers, opening Explorer windows
+(`choose_directory`/`choose_file`/`open_output_folder`/`open_run_log` Studio
+commands), creating signing keys interactively in Studio, and Studio
+preferences toggles. `appwrap_command` with `open-output` does launch
+Explorer on the host, so headless clients should rely on `log path` and
+`log tail` instead.
 
 Each focused tool accepts explicit arguments; `appwrap_command` accepts a
 command name plus an argument array and an optional timeout (1–1800 seconds,
@@ -116,6 +170,8 @@ only bounded command output and bounded log-tail reads are used.
 
 The transport and schemas are implemented directly in `crates/cli/src/mcp.rs`
 to keep dependencies and release size small. The Windows smoke test in
-`scripts/test-cli-mcp.ps1` covers initialization, tool discovery, a local command,
-structured failure, and clean EOF shutdown. It runs against the release binary
+`scripts/test-cli-mcp.ps1` covers initialization, tool discovery (asserts the
+complete advertised tool-name set), a local command, structured failure,
+`check_environment`/`inspect_installer`/`telemetry_status` probes, a dry-run
+`install_app`, and clean EOF shutdown. It runs against the release binary
 in Rust checks before release packaging.

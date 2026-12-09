@@ -2,17 +2,18 @@
 
 This document describes how AppWrap release artifacts are signed and how anyone
 can verify a published release. v1.3.1 was published **without** Authenticode
-signatures; v1.4.0, v1.5.0, v1.6.0, v1.7.0, v1.8.0 and v1.9.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
+signatures; v1.4.0, v1.5.0, v1.6.0, v1.7.0, v1.8.0, v1.9.0 and v1.10.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
 keys, hardware secrets, or passwords to this repository.
 
 ## Artifacts
 
-Every release publishes exactly two files:
+From v1.10.0 on, every release publishes exactly three files (earlier releases published two — no Sample installer):
 
 | File | Purpose |
 | ---- | ------- |
 | `AppWrap-<version>-x64-Setup.exe` | Per-user Windows installer (overlay-signed with Ed25519) |
 | `AppWrap-<version>-x64-Portable.paf.exe` | PortableApps.com installer built with the official PAF 3.9.26 tool |
+| `AppWrap-<version>-x64-Sample-Setup.exe` | Inert demonstration of the generated installer UI (overlay-signed with Ed25519) |
 
 The embedded Ed25519 package signature authenticates the *payload* of the
 Setup executable. It is **not** an Authenticode signature, and it does not make
@@ -29,7 +30,7 @@ workflow (`workflow_call`) that:
 2. Fails closed unless the PFX and `WINDOWS_SIGNING_CERT_PASSWORD` are present
    and the certificate subject matches the required `expected_subject` input
    (RFC 2253 form, e.g. `CN=Example Corp, O=Example Corp, ...`).
-3. Signs both artifacts with `signtool sign /fd SHA256 /tr <timestamp> /td SHA256`.
+3. Signs the artifacts with `signtool sign /fd SHA256 /tr <timestamp> /td SHA256`.
 4. Verifies each artifact with `signtool verify /pa` and
    `Get-AuthenticodeSignature`, requiring `Status == Valid` and the expected
    subject before the job succeeds.
@@ -65,6 +66,19 @@ jobs:
   expires; always use `/tr ... /td SHA256`.
 
 ## Release status
+
+### v1.10.0
+
+- v1.10.0 assets are published unsigned for the same reason as v1.3.1
+  through v1.9.0: no Authenticode certificate is available. This document
+  does not claim one.
+- Their integrity can be verified against the SHA-256 hashes recorded in the
+  release notes (and mirrored in docs/VERIFICATION.md).
+- The Setup and Sample payloads additionally verify themselves through the
+  embedded Ed25519 signature before any staging or host mutation occurs.
+- v1.10.0 is the first release with three assets; the Sample installer is
+  inert (four small text files, no executables, no shortcuts, no actions)
+  and is built, signed, and verified by the same pipeline as the Setup.
 
 ### v1.9.0
 
@@ -154,10 +168,14 @@ jobs:
 From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
 
 ```powershell
-./scripts/verify-release-assets.ps1 -ReleaseTag v1.8.0 `
-  -ExpectedSetupSha256 696a668c5c2ce91fc391560c37d2e837f2284bc774723310d52bd63a47799d7b `
-  -ExpectedPortableSha256 19d8243d24fe348a859afa32b4898d283291b90e805b4989ea47a498a03d2a33
+./scripts/verify-release-assets.ps1 -ReleaseTag v1.10.0 `
+  -ExpectedSetupSha256 <setup-sha256> `
+  -ExpectedPortableSha256 <portable-sha256> `
+  -ExpectedSampleSha256 <sample-sha256>
 ```
+
+For v1.9.0 and earlier, omit `-ExpectedSampleSha256`; the script then checks
+for exactly two assets.
 
 Or without a local Windows machine, dispatch the read-only
 `verify-release.yml` workflow from the Actions tab (or with
@@ -166,8 +184,9 @@ downloads the published assets on a GitHub-hosted Windows runner and fails on
 any mismatch. Pass `require_authenticode: true` and `expected_subject: ...`
 for future signed releases. The workflow never modifies the release.
 
-The script checks that the release contains exactly the two expected asset
-names, downloads them to a temporary directory, verifies both SHA-256 hashes,
+The script checks that the release contains exactly the expected asset
+names (two before v1.10.0, three from v1.10.0), downloads them to a temporary
+directory, verifies their SHA-256 hashes,
 and reports — but does not require — Authenticode status (v1.3.1 is unsigned;
 future signed releases can pass `-RequireAuthenticode` to fail on anything
 but a valid signature with the expected subject).
@@ -181,7 +200,7 @@ but a valid signature with the expected subject).
 - `inspect-paf.yml` (on PAF tooling changes): re-downloads the official PAF
   3.9.26 installer, verifies the pinned SHA-256, extracts inertly, and records
   the receipt.
-- The tag-driven release workflow rebuilds both artifacts and verifies the
+- The tag-driven release workflow rebuilds the three artifacts and verifies the
   overlay/PAF structure before uploading; it rejects any ref other than the
   exact release tag.
 

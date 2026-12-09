@@ -5,7 +5,7 @@ pub enum Error {
     #[error("{0}")]
     Message(String),
 
-    #[error("I/O error: {source}")]
+    #[error("I/O error: {source} (path: {})", path.display())]
     Io {
         path: PathBuf,
         #[source]
