@@ -363,8 +363,13 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
             let app_id = required(parsed, "app-id")?;
             let scope = parse_scope(parsed.options.get("scope").map(String::as_str))?;
             let dry_run = parsed.flags.contains("dry-run");
-            let summary =
-                uninstall(app_id, scope, parsed.flags.contains("silent"), dry_run, logger)?;
+            let summary = uninstall(
+                app_id,
+                scope,
+                parsed.flags.contains("silent"),
+                dry_run,
+                logger,
+            )?;
             print_output(
                 parsed,
                 &summary,
@@ -1189,10 +1194,8 @@ impl EventSink for Logger {
                             );
                         }
                         None => {
-                            let _ = self.write(
-                                "info",
-                                &format!("[dry-run] {step}: {operation} {target}"),
-                            );
+                            let _ = self
+                                .write("info", &format!("[dry-run] {step}: {operation} {target}"));
                         }
                     }
                 }

@@ -330,7 +330,9 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let sequence = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary = path.with_file_name(format!(
         ".{}.appwrap-{}-{}.tmp",
-        path.file_name().and_then(|value| value.to_str()).unwrap_or("file"),
+        path.file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("file"),
         std::process::id(),
         sequence
     ));

@@ -10,9 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use appwrap_core::archive::{
-    asset_archive_path, payload_archive_path, ArchiveReader, OverlayInfo,
-};
+use appwrap_core::archive::{asset_archive_path, payload_archive_path, ArchiveReader, OverlayInfo};
 use appwrap_core::crypto::{hardware_key, parse_public_key};
 use appwrap_core::health::{HealthLevel, HealthMonitor};
 use appwrap_core::journal::{InstallJournal, InstallReceipt, JournalStage};
@@ -33,8 +31,8 @@ use crate::model::{
     DRY_RUN_BANNER,
 };
 use crate::platform;
-use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::policy;
+use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::{self, IntegrationSnapshot};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -121,10 +119,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             "the payload signer is not pinned; verify the publisher key and explicitly allow this signer".into()
         }));
     }
-    if loaded.manifest.package.license.require_acceptance
-        && !request.license_accepted
-        && !dry_run
-    {
+    if loaded.manifest.package.license.require_acceptance && !request.license_accepted && !dry_run {
         return Err(Error::Validation(
             "this package requires license acceptance; pass --accept-license or confirm in the installer UI".into(),
         ));
@@ -310,7 +305,10 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         &paths.state.join("ShortcutBackup"),
         previous_receipt.clone(),
     )?;
-    snapshot.save(executor.as_ref(), &paths.state.join("integration-before.json"))?;
+    snapshot.save(
+        executor.as_ref(),
+        &paths.state.join("integration-before.json"),
+    )?;
     if let Some(backup) = &root_backup {
         snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
     }
@@ -921,7 +919,11 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
     if outcome.success {
         return Ok(());
     }
-    let (code, stdout, stderr) = (outcome.code, outcome.stdout.as_str(), outcome.stderr.as_str());
+    let (code, stdout, stderr) = (
+        outcome.code,
+        outcome.stdout.as_str(),
+        outcome.stderr.as_str(),
+    );
     let detail = if stderr.trim().is_empty() {
         stdout.trim()
     } else {
@@ -929,7 +931,8 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
     };
     Err(Error::message(format!(
         "action '{action}' failed ({}): {detail}",
-        code.map(|c| c.to_string()).unwrap_or_else(|| "unknown exit".into())
+        code.map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown exit".into())
     )))
 }
 
@@ -1054,12 +1057,8 @@ pub fn uninstall(
         let _ = executor.delete_registry(entry.hive, &entry.path, &entry.name);
     }
     for entry in loaded.manifest.environment.iter() {
-        let _ = executor.apply_environment(
-            &entry.name,
-            "",
-            entry.scope,
-            EnvironmentOperation::Remove,
-        );
+        let _ =
+            executor.apply_environment(&entry.name, "", entry.scope, EnvironmentOperation::Remove);
     }
     for association in &loaded.manifest.associations {
         let _ = executor.remove_association(association);
@@ -1395,7 +1394,14 @@ pub fn run_finish_action(
             let previous = versions
                 .last()
                 .ok_or_else(|| Error::message("no previous version is available for rollback"))?;
-            rollback_to(&loaded.manifest.package.id, scope, version, previous, dry_run, sink)?;
+            rollback_to(
+                &loaded.manifest.package.id,
+                scope,
+                version,
+                previous,
+                dry_run,
+                sink,
+            )?;
         }
         FinishAction::Custom { action, .. } => {
             let custom = loaded
@@ -1435,7 +1441,14 @@ pub fn run_finish_action(
                 allow_untrusted,
                 ..InstallRequest::default()
             };
-            execute_action(executor.as_ref(), &loaded.manifest, custom, &staging, &request, false)?;
+            execute_action(
+                executor.as_ref(),
+                &loaded.manifest,
+                custom,
+                &staging,
+                &request,
+                false,
+            )?;
         }
     }
     Ok(())

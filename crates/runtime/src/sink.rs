@@ -46,10 +46,7 @@ use crate::transaction;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionMode {
     Live,
-    DryRun {
-        label: String,
-        record_trace: bool,
-    },
+    DryRun { label: String, record_trace: bool },
 }
 
 impl ExecutionMode {
@@ -66,7 +63,13 @@ impl ExecutionMode {
     }
 
     pub fn wants_trace(&self) -> bool {
-        matches!(self, Self::DryRun { record_trace: true, .. })
+        matches!(
+            self,
+            Self::DryRun {
+                record_trace: true,
+                ..
+            }
+        )
     }
 
     pub fn banner(&self) -> Option<&'static str> {
@@ -302,9 +305,7 @@ fn truncate(value: &str, limit: usize) -> String {
 
 fn value_preview(value: &RegistryValue) -> String {
     match value {
-        RegistryValue::String(text) | RegistryValue::ExpandString(text) => {
-            truncate(text, 128)
-        }
+        RegistryValue::String(text) | RegistryValue::ExpandString(text) => truncate(text, 128),
         other => truncate(&format!("{other:?}"), 128),
     }
 }
@@ -724,7 +725,10 @@ impl InstallerExecutor for DryRunExecutor {
         self.record(
             "copy_tree",
             display(&target),
-            Some(format!("would copy {files} files ({bytes} bytes) from {}", display(&source))),
+            Some(format!(
+                "would copy {files} files ({bytes} bytes) from {}",
+                display(&source)
+            )),
             Some(bytes),
             PACING_PER_ACTION,
         )
@@ -744,12 +748,24 @@ impl InstallerExecutor for DryRunExecutor {
 
     fn remove_dir_all(&self, path: &Path) -> Result<()> {
         let target = plan_path(path)?;
-        self.record("remove_dir", display(&target), None, None, PACING_PER_ACTION)
+        self.record(
+            "remove_dir",
+            display(&target),
+            None,
+            None,
+            PACING_PER_ACTION,
+        )
     }
 
     fn remove_file(&self, path: &Path) -> Result<()> {
         let target = plan_path(path)?;
-        self.record("remove_file", display(&target), None, None, PACING_PER_ACTION)
+        self.record(
+            "remove_file",
+            display(&target),
+            None,
+            None,
+            PACING_PER_ACTION,
+        )
     }
 
     fn extract_archive(
@@ -964,11 +980,7 @@ impl InstallerExecutor for DryRunExecutor {
         _arch: Architecture,
     ) -> Result<PathBuf> {
         let _ = plan_path(root)?;
-        let target = format!(
-            "{:?} shortcut {}.lnk",
-            scope,
-            shortcut.name
-        );
+        let target = format!("{:?} shortcut {}.lnk", scope, shortcut.name);
         self.record(
             "create_shortcut",
             target.clone(),
@@ -981,7 +993,13 @@ impl InstallerExecutor for DryRunExecutor {
 
     fn remove_shortcut(&self, path: &Path) -> Result<()> {
         let target = plan_path(path)?;
-        self.record("remove_shortcut", display(&target), None, None, PACING_PER_ACTION)
+        self.record(
+            "remove_shortcut",
+            display(&target),
+            None,
+            None,
+            PACING_PER_ACTION,
+        )
     }
 
     fn register_arp(&self, receipt: &InstallReceipt) -> Result<()> {
@@ -1010,9 +1028,7 @@ impl InstallerExecutor for DryRunExecutor {
         };
         self.record(
             "remove_arp",
-            format!(
-                "{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{app_id}"
-            ),
+            format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{app_id}"),
             None,
             None,
             PACING_PER_ACTION,
@@ -1103,7 +1119,13 @@ impl InstallerExecutor for DryRunExecutor {
 
     fn open_folder(&self, path: &Path) -> Result<()> {
         let target = plan_path(path)?;
-        self.record("open_folder", display(&target), None, None, PACING_PER_ACTION)
+        self.record(
+            "open_folder",
+            display(&target),
+            None,
+            None,
+            PACING_PER_ACTION,
+        )
     }
 
     fn stop_application_processes(&self, executable: &str) -> Result<()> {
@@ -1161,8 +1183,12 @@ mod tests {
         let executor = dry_run();
         let escaped = Path::new("C:\\install-root\\..\\Windows\\System32\\evil.dll");
         assert!(executor.write_bytes(escaped, b"x").is_err());
-        assert!(executor.copy_file(Path::new("C:\\ok\\file"), escaped).is_err());
-        assert!(executor.remove_dir_all(Path::new("C:\\ok\\..\\ok")).is_err());
+        assert!(executor
+            .copy_file(Path::new("C:\\ok\\file"), escaped)
+            .is_err());
+        assert!(executor
+            .remove_dir_all(Path::new("C:\\ok\\..\\ok"))
+            .is_err());
     }
 
     #[test]
