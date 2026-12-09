@@ -107,15 +107,42 @@ impl<R: Runtime> EventSink for TauriSink<R> {
                     &format!("payload signer {key_id} ({public_key}): trusted={trusted}"),
                 );
             }
+            InstallEvent::StepStarted { label, .. } => {
+                let _ = self.log.write("info", &format!("step: {label}"));
+            }
+            InstallEvent::ItemSimulated {
+                step,
+                operation,
+                target,
+                bytes,
+            } => {
+                let message = match bytes {
+                    Some(bytes) => {
+                        format!("[dry-run] {step}: {operation} {target} ({bytes} bytes)")
+                    }
+                    None => format!("[dry-run] {step}: {operation} {target}"),
+                };
+                let _ = self.log.write("info", &message);
+            }
+            InstallEvent::StepCompleted { step } => {
+                let _ = self.log.write("info", &format!("step complete: {step}"));
+            }
             InstallEvent::Complete { summary } => {
                 let _ = self.log.write(
                     "info",
-                    &format!(
-                        "installed {} {} to {}",
-                        summary.name,
-                        summary.version,
-                        summary.install_root.display()
-                    ),
+                    &if summary.is_dry_run {
+                        format!(
+                            "[dry-run] simulated install of {} {} — no changes were made",
+                            summary.name, summary.version
+                        )
+                    } else {
+                        format!(
+                            "installed {} {} to {}",
+                            summary.name,
+                            summary.version,
+                            summary.install_root.display()
+                        )
+                    },
                 );
             }
             InstallEvent::Failed { message } => {
@@ -334,12 +361,15 @@ async fn read_asset(name: String, app: AppHandle) -> std::result::Result<AssetRe
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn preview_install(request: InstallRequest) -> std::result::Result<InstallSummary, String> {
+async fn preview_install(
+    app: AppHandle,
+    request: InstallRequest,
+) -> std::result::Result<InstallSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let request = bind_installer(request)?;
         let mut request = request;
         request.simulate = true;
-        install(request, &appwrap_runtime::model::NullSink).map_err(|error| error.to_string())
+        install(request, &TauriSink::new(app)).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -384,11 +414,15 @@ fn installer_update() -> std::result::Result<Option<appwrap_core::update::Update
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn apply_installer_update(app: AppHandle) -> std::result::Result<InstallSummary, String> {
+async fn apply_installer_update(
+    app: AppHandle,
+    dryRun: Option<bool>,
+) -> std::result::Result<InstallSummary, String> {
+    let dry_run = dryRun.unwrap_or(false);
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        apply_update(&loaded, &[], &TauriSink::new(app)).map_err(|error| error.to_string())
+        apply_update(&loaded, &[], dry_run, &TauriSink::new(app)).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -407,7 +441,12 @@ fn rollback_versions() -> std::result::Result<Vec<appwrap_core::Version>, String
 }
 
 #[tauri::command(rename_all = "camelCase")]
-async fn rollback_installer(app: AppHandle, version: String) -> std::result::Result<(), String> {
+async fn rollback_installer(
+    app: AppHandle,
+    version: String,
+    dryRun: Option<bool>,
+) -> std::result::Result<(), String> {
+    let dry_run = dryRun.unwrap_or(false);
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     let version = appwrap_core::Version::parse(&version).map_err(|error| error.to_string())?;
@@ -417,6 +456,7 @@ async fn rollback_installer(app: AppHandle, version: String) -> std::result::Res
             loaded.manifest.install.default_scope,
             &loaded.manifest.package.version,
             &version,
+            dry_run,
             &TauriSink::new(app),
         )
         .map_err(|error| error.to_string())
@@ -431,7 +471,9 @@ async fn finish_action(
     index: usize,
     arguments: Vec<String>,
     allow_untrusted: Option<bool>,
+    dryRun: Option<bool>,
 ) -> std::result::Result<(), String> {
+    let dry_run = dryRun.unwrap_or(false);
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     let allow_untrusted = allow_untrusted.unwrap_or(false);
@@ -443,6 +485,7 @@ async fn finish_action(
             &arguments,
             &TauriSink::new(app),
             allow_untrusted,
+            dry_run,
         )
         .map_err(|error| error.to_string())
     })

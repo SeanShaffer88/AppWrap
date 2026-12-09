@@ -48,16 +48,17 @@ Commands:
   preview <installer.exe> [--dir <folder>] [--scope user|machine] [--component <id>] [--json]
   install <installer.exe> [--silent|--quiet|--silent-update] [--dir <folder>]
           [--scope user|machine] [--component <id>] [--shortcut <name>=on|off]
-          [--resume] [--simulate] [--launch|--no-launch] [--verbose]
+          [--resume] [--simulate|--dry-run] [--launch|--no-launch] [--verbose]
           [--log <file>] [--trusted-key <hex>] [--allow-untrusted]
           [--accept-license]
+          [--dry-run] (alias: --simulate)
           [--approve-action <id>] [--approve-plugin <id>] [-- <app arguments>]
-  uninstall --app-id <id> [--scope user|machine] [--silent]
+  uninstall --app-id <id> [--scope user|machine] [--silent] [--dry-run]
   check-update <installer.exe> [--json]
-  update <installer.exe> [--silent]
-  self-update <installer.exe> [--silent]
+  update <installer.exe> [--silent] [--dry-run]
+  self-update <installer.exe> [--silent] [--dry-run]
   rollback list <installer.exe> [--json]
-  rollback to <installer.exe> <version>
+  rollback to <installer.exe> <version> [--dry-run]
   delta create <base> <target> <patch.awdelta>
   delta apply <base> <patch.awdelta> <output>
   sign <installer.exe> --signtool <signtool.exe> --certificate <cert.pfx>
@@ -361,16 +362,32 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
         "uninstall" => {
             let app_id = required(parsed, "app-id")?;
             let scope = parse_scope(parsed.options.get("scope").map(String::as_str))?;
-            let summary = uninstall(app_id, scope, parsed.flags.contains("silent"), logger)?;
+            let dry_run = parsed.flags.contains("dry-run");
+            let summary = uninstall(
+                app_id,
+                scope,
+                parsed.flags.contains("silent"),
+                dry_run,
+                logger,
+            )?;
             print_output(
                 parsed,
                 &summary,
-                &format!(
-                    "Uninstalled {} {} from {}\n",
-                    summary.app_id,
-                    summary.version,
-                    summary.install_root.display()
-                ),
+                &if summary.is_dry_run {
+                    format!(
+                        "[dry-run] Would uninstall {} {} from {} — no changes were made\n",
+                        summary.app_id,
+                        summary.version,
+                        summary.install_root.display()
+                    )
+                } else {
+                    format!(
+                        "Uninstalled {} {} from {}\n",
+                        summary.app_id,
+                        summary.version,
+                        summary.install_root.display()
+                    )
+                },
             );
         }
         "check-update" => {
@@ -382,7 +399,8 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
         "update" | "self-update" => {
             let keys = trusted_keys(parsed)?;
             let loaded = load_installer(positional(parsed, 0)?, &keys)?;
-            let result = apply_update(&loaded, &keys, logger)?;
+            let dry_run = parsed.flags.contains("dry-run");
+            let result = apply_update(&loaded, &keys, dry_run, logger)?;
             print_output(
                 parsed,
                 &result,
@@ -420,6 +438,7 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                         scope,
                         &loaded.manifest.package.version,
                         &version,
+                        parsed.flags.contains("dry-run"),
                         logger,
                     )?;
                     print_output(
@@ -673,6 +692,7 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                 &parsed.passthrough,
                 logger,
                 parsed.flags.contains("allow-untrusted"),
+                parsed.flags.contains("dry-run"),
             )?;
             print_output(
                 parsed,
@@ -835,7 +855,7 @@ fn install_request(parsed: &Parsed, installer: &str) -> Result<InstallRequest> {
         silent,
         quiet,
         update: parsed.flags.contains("silent-update"),
-        simulate: parsed.flags.contains("simulate"),
+        simulate: parsed.flags.contains("simulate") || parsed.flags.contains("dry-run"),
         resume: parsed.flags.contains("resume"),
         launch: !parsed.flags.contains("no-launch"),
         no_launch: parsed.flags.contains("no-launch"),
@@ -892,6 +912,7 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                 "silent-update",
                 "resume",
                 "simulate",
+                "dry-run",
                 "launch",
                 "no-launch",
                 "allow-untrusted",
@@ -1153,10 +1174,48 @@ impl EventSink for Logger {
                     &format!("payload signer {key_id}, trusted={trusted}"),
                 );
             }
+            InstallEvent::StepStarted { label, .. } => {
+                if self.verbose {
+                    let _ = self.write("info", &format!("step: {label}"));
+                }
+            }
+            InstallEvent::ItemSimulated {
+                step,
+                operation,
+                target,
+                bytes,
+            } => {
+                if self.verbose {
+                    match bytes {
+                        Some(bytes) => {
+                            let _ = self.write(
+                                "info",
+                                &format!("[dry-run] {step}: {operation} {target} ({bytes} bytes)"),
+                            );
+                        }
+                        None => {
+                            let _ = self
+                                .write("info", &format!("[dry-run] {step}: {operation} {target}"));
+                        }
+                    }
+                }
+            }
+            InstallEvent::StepCompleted { step } => {
+                if self.verbose {
+                    let _ = self.write("info", &format!("step complete: {step}"));
+                }
+            }
             InstallEvent::Complete { summary } => {
                 let _ = self.write(
                     "info",
-                    &format!("installed {} {}", summary.name, summary.version),
+                    &if summary.is_dry_run {
+                        format!(
+                            "[dry-run] simulated install of {} {} — no changes were made",
+                            summary.name, summary.version
+                        )
+                    } else {
+                        format!("installed {} {}", summary.name, summary.version)
+                    },
                 );
             }
             InstallEvent::Failed { message } => {
