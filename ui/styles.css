@@ -367,7 +367,7 @@ body[data-mode="installer"] .save-status,
 body[data-mode="installer"] .header-build,
 body[data-mode="installer"] .sidebar-toggle { display: none; }
 
-.toast { position: fixed; z-index: 80; left: 50%; right: auto; transform: translateX(-50%); bottom: 1.2rem; max-width: min(460px, calc(100vw - 2.4rem)); padding: .85rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: var(--shadow); text-align: center; }
+.toast { position: fixed; z-index: 80; right: 1.2rem; bottom: 1.2rem; max-width: min(460px, calc(100vw - 2.4rem)); padding: .85rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: var(--shadow); }
 .toast.error { border-color: var(--danger); }
 .modal-backdrop { position: fixed; z-index: 90; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(0 0 0 / 55%); }
 .modal { width: min(620px, 100%); max-height: calc(100vh - 2rem); overflow: auto; padding: 1.2rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
