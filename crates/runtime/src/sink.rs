@@ -649,16 +649,6 @@ impl DryRunExecutor {
         self.fail_operations.borrow_mut().push(operation.to_owned());
     }
 
-    /// Test helper: a dry-run executor as a concrete value, for tests that
-    /// need to script reads or inject failures.
-    #[cfg(test)]
-    pub(crate) fn dry_run_tracer() -> DryRunExecutor {
-        DryRunExecutor::new(ExecutionMode::DryRun {
-            label: "test".to_owned(),
-            record_trace: true,
-        })
-    }
-
     /// Path of the scratch buffer. Nothing is ever placed inside it; it
     /// exists so callers and tests can observe the boundary.
     pub fn scratch(&self) -> &Path {
@@ -727,6 +717,16 @@ impl Drop for DryRunExecutor {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.scratch);
     }
+}
+
+/// Test helper: a dry-run executor as a concrete value, for tests that
+/// need to script reads or inject failures.
+#[cfg(test)]
+pub(crate) fn dry_run_tracer() -> DryRunExecutor {
+    DryRunExecutor::new(ExecutionMode::DryRun {
+        label: "test".to_owned(),
+        record_trace: true,
+    })
 }
 
 impl InstallerExecutor for DryRunExecutor {
