@@ -1152,8 +1152,8 @@ unsafe extern "system" fn request_close_callback(
     lparam: windows_sys::Win32::Foundation::LPARAM,
 ) -> windows_sys::Win32::Foundation::BOOL {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, GA_ROOT, GW_OWNER,
-        GetWindow, WM_CLOSE,
+        GetAncestor, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, GA_ROOT,
+        GW_OWNER, WM_CLOSE,
     };
     let context = &mut *(lparam as *mut CloseContext);
     let mut pid = 0u32;

@@ -278,19 +278,23 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         // Extraction only stages payload files; the install root has not
         // been modified, so leave the previous installation alone and drop
         // this run's scratch backup instead of cycling the root.
-        return Err(match rollback_after_failure(
-            &paths,
-            root_existed,
-            root_backup.as_deref(),
-            &mut journal,
-            None,
-            false,
-            sink,
-            executor.as_ref(),
-        ) {
-            Ok(()) => error,
-            Err(recovery) => Error::message(format!("{error}; recovery incomplete: {recovery}")),
-        });
+        return Err(
+            match rollback_after_failure(
+                &paths,
+                root_existed,
+                root_backup.as_deref(),
+                &mut journal,
+                None,
+                false,
+                sink,
+                executor.as_ref(),
+            ) {
+                Ok(()) => error,
+                Err(recovery) => {
+                    Error::message(format!("{error}; recovery incomplete: {recovery}"))
+                }
+            },
+        );
     }
     journal.stage = JournalStage::Integrating;
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
@@ -1096,7 +1100,12 @@ fn rollback_after_failure(
     });
     let _ = write_json_atomic(executor, &paths.journal(), journal);
     let backup_note = root_backup
-        .map(|backup| format!(" The previous installation backup is kept at {}.", backup.display()))
+        .map(|backup| {
+            format!(
+                " The previous installation backup is kept at {}.",
+                backup.display()
+            )
+        })
         .unwrap_or_default();
     let message = format!(
         "Recovery required: {}.{backup_note} Fix the problem, then re-run the installer to resume or restore from the backup, or restore it manually. Nothing was deleted automatically.",
