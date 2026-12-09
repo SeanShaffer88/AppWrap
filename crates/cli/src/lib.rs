@@ -1208,7 +1208,7 @@ impl EventSink for Logger {
             InstallEvent::Complete { summary } => {
                 let _ = self.write(
                     "info",
-                    if summary.is_dry_run {
+                    &if summary.is_dry_run {
                         format!(
                             "[dry-run] simulated install of {} {} — no changes were made",
                             summary.name, summary.version
