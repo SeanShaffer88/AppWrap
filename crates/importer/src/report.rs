@@ -63,11 +63,19 @@ impl Finding {
         Self::new(Severity::Info, code, message, None)
     }
 
-    pub fn manual(code: impl Into<String>, message: impl Into<String>, location: Option<SourceLocation>) -> Self {
+    pub fn manual(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        location: Option<SourceLocation>,
+    ) -> Self {
         Self::new(Severity::Manual, code, message, location)
     }
 
-    pub fn blocked(code: impl Into<String>, message: impl Into<String>, location: Option<SourceLocation>) -> Self {
+    pub fn blocked(
+        code: impl Into<String>,
+        message: impl Into<String>,
+        location: Option<SourceLocation>,
+    ) -> Self {
         Self::new(Severity::Blocked, code, message, location)
     }
 }
@@ -89,9 +97,15 @@ pub enum ImportOutcome {
 
 impl ImportOutcome {
     pub fn from_findings(findings: &[Finding]) -> Self {
-        if findings.iter().any(|finding| finding.severity == Severity::Blocked) {
+        if findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Blocked)
+        {
             Self::Blocked
-        } else if findings.iter().any(|finding| finding.severity == Severity::Manual) {
+        } else if findings
+            .iter()
+            .any(|finding| finding.severity == Severity::Manual)
+        {
             Self::ManualWork
         } else {
             Self::Ready

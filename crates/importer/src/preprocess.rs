@@ -55,11 +55,7 @@ impl Preprocessor {
         Self::default()
     }
 
-    pub fn process(
-        &mut self,
-        entry: &Path,
-        root: &Path,
-    ) -> Result<(), String> {
+    pub fn process(&mut self, entry: &Path, root: &Path) -> Result<(), String> {
         let canonical_root = fs::canonicalize(root)
             .map_err(|error| format!("project root {}: {error}", root.display()))?;
         let canonical_entry = fs::canonicalize(entry)
@@ -75,17 +71,14 @@ impl Preprocessor {
         Ok(())
     }
 
-    fn process_file(
-        &mut self,
-        file: &Path,
-        root: &Path,
-        depth: usize,
-        stack: &mut Vec<PathBuf>,
-    ) {
+    fn process_file(&mut self, file: &Path, root: &Path, depth: usize, stack: &mut Vec<PathBuf>) {
         if depth > MAX_INCLUDE_DEPTH {
             self.findings.push(Finding::blocked(
                 "inno.include-depth",
-                format!("include depth exceeds {MAX_INCLUDE_DEPTH} levels at {}", file.display()),
+                format!(
+                    "include depth exceeds {MAX_INCLUDE_DEPTH} levels at {}",
+                    file.display()
+                ),
                 Some(SourceLocation {
                     file: display_path(file, root),
                     line: 0,
@@ -130,7 +123,16 @@ impl Preprocessor {
             let line_number = index + 1;
             let trimmed = raw_line.trim();
             if trimmed.starts_with('#') {
-                self.handle_directive(trimmed, file, &display, line_number, root, depth, stack, &mut conditionals);
+                self.handle_directive(
+                    trimmed,
+                    file,
+                    &display,
+                    line_number,
+                    root,
+                    depth,
+                    stack,
+                    &mut conditionals,
+                );
                 continue;
             }
             if !conditionals.iter().all(|frame| frame.0) {
@@ -210,7 +212,11 @@ impl Preprocessor {
             "ifdef" | "ifndef" => {
                 let name = argument;
                 let defined = self.defines.contains_key(name);
-                let condition = if directive == "ifdef" { defined } else { !defined };
+                let condition = if directive == "ifdef" {
+                    defined
+                } else {
+                    !defined
+                };
                 let active = parent_active && condition;
                 conditionals.push((active, parent_active, condition, false));
             }
@@ -374,7 +380,9 @@ fn parse_define(argument: &str) -> Option<(String, DefineValue)> {
         }
         return Some((name, DefineValue::Literal(value[1..closing].to_string())));
     }
-    if value.chars().any(|c| matches!(c, '(' | ')' | '{' | '}' | '[' | ']'))
+    if value
+        .chars()
+        .any(|c| matches!(c, '(' | ')' | '{' | '}' | '[' | ']'))
         || value.contains(char::is_whitespace)
     {
         // Something like `GetStringFileInfo(...)` or `A + B`: not a literal.
@@ -388,7 +396,9 @@ fn parse_define(argument: &str) -> Option<(String, DefineValue)> {
 
 fn resolve_include(argument: &str, including_file: &Path, root: &Path) -> Result<PathBuf, String> {
     if argument.contains('<') || argument.contains('>') {
-        return Err("angle-bracket includes are not supported; use a quoted relative include".into());
+        return Err(
+            "angle-bracket includes are not supported; use a quoted relative include".into(),
+        );
     }
     let raw = argument.trim();
     let inner = raw
@@ -404,13 +414,17 @@ fn resolve_include(argument: &str, including_file: &Path, root: &Path) -> Result
             .components()
             .any(|component| matches!(component, Component::Prefix(_) | Component::RootDir))
     {
-        return Err(format!("include '{inner}' is absolute; only quoted relative includes are supported"));
+        return Err(format!(
+            "include '{inner}' is absolute; only quoted relative includes are supported"
+        ));
     }
     if candidate
         .components()
         .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err(format!("include '{inner}' escapes its folder; .. is not allowed"));
+        return Err(format!(
+            "include '{inner}' escapes its folder; .. is not allowed"
+        ));
     }
     let base = including_file.parent().unwrap_or(root);
     let canonical_root = fs::canonicalize(root)
@@ -427,7 +441,10 @@ fn resolve_include(argument: &str, including_file: &Path, root: &Path) -> Result
             Err(_) => continue,
         }
     }
-    Err(format!("include '{inner}' was not found under {}", base.display()))
+    Err(format!(
+        "include '{inner}' was not found under {}",
+        base.display()
+    ))
 }
 
 fn display_path(file: &Path, root: &Path) -> String {

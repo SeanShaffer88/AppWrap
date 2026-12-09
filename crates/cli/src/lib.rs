@@ -193,7 +193,10 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
     let result = dispatch(&parsed, &logger);
     match &result {
         Ok(code) => {
-            let _ = logger.write("info", &format!("CLI completed: {} (exit {code})", parsed.command));
+            let _ = logger.write(
+                "info",
+                &format!("CLI completed: {} (exit {code})", parsed.command),
+            );
         }
         Err(error) => {
             let _ = logger.write("error", &error.to_string());
@@ -891,17 +894,32 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
     } else {
         let _ = writeln!(out, "Manifest: NOT valid (see findings)");
     }
-    let _ = writeln!(out, "Findings ({} info, {} manual, {} blocked):", report.counts.info, report.counts.manual, report.counts.blocked);
+    let _ = writeln!(
+        out,
+        "Findings ({} info, {} manual, {} blocked):",
+        report.counts.info, report.counts.manual, report.counts.blocked
+    );
     for finding in &report.findings {
         let severity = match finding.severity {
             appwrap_importer::Severity::Info => "info",
             appwrap_importer::Severity::Manual => "MANUAL",
             appwrap_importer::Severity::Blocked => "BLOCKED",
         };
-        let where_ = finding.location.as_ref().map(|location| {
-            format!(" at {}:{} [{}]", location.file, location.line, location.section)
-        }).unwrap_or_default();
-        let _ = writeln!(out, "  [{severity}] {}{where_} — {}", finding.code, finding.message);
+        let where_ = finding
+            .location
+            .as_ref()
+            .map(|location| {
+                format!(
+                    " at {}:{} [{}]",
+                    location.file, location.line, location.section
+                )
+            })
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  [{severity}] {}{where_} — {}",
+            finding.code, finding.message
+        );
     }
     match report.outcome {
         appwrap_importer::ImportOutcome::Ready => {

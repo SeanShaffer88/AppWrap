@@ -26,7 +26,6 @@ impl Entry {
             .iter()
             .find(|parameter| parameter.key.eq_ignore_ascii_case(key))
     }
-
 }
 
 #[derive(Debug, Default)]
@@ -82,7 +81,10 @@ fn split_parameters(line: &str) -> Vec<&str> {
         }
     }
     chunks.push(line[start..].trim());
-    chunks.into_iter().filter(|chunk| !chunk.is_empty()).collect()
+    chunks
+        .into_iter()
+        .filter(|chunk| !chunk.is_empty())
+        .collect()
 }
 
 pub fn parse_project(lines: &[ProcessedLine]) -> (ParsedProject, Vec<Finding>) {
@@ -95,9 +97,15 @@ pub fn parse_project(lines: &[ProcessedLine]) -> (ParsedProject, Vec<Finding>) {
         if text.is_empty() {
             continue;
         }
-        if let Some(inner) = text.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        if let Some(inner) = text
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
             section = inner.trim().to_string();
-            *project.sections.entry(section.to_ascii_lowercase()).or_insert(0) += 1;
+            *project
+                .sections
+                .entry(section.to_ascii_lowercase())
+                .or_insert(0) += 1;
             continue;
         }
         if section.is_empty() {

@@ -11,14 +11,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use appwrap_core::condition::RegistryHive;
 use appwrap_core::condition::{Architecture, Condition};
+use appwrap_core::manifest::MigrationSection;
 use appwrap_core::manifest::{
     Component, EnvironmentOperation, EnvironmentScope, EnvironmentVariable, FileAssociation,
     FinishAction, InstallOptions, InstallScope, LicenseInfo, PackageFile, PackageInfo,
     PackageManifest, RegistryEntry, RegistryValue, ShortcutDefinition, ShortcutLocation,
 };
-use appwrap_core::condition::RegistryHive;
-use appwrap_core::manifest::MigrationSection;
 use appwrap_core::Version;
 
 use crate::parse::{Entry, Parameter, ParsedProject};
@@ -97,7 +97,11 @@ fn sanitize_id(raw: &str, fallback: &str) -> (String, bool) {
         }
     }
     let trimmed = out.trim_matches('-').to_string();
-    let trimmed = if trimmed.len() > 80 { trimmed[..80].trim_end_matches('-').to_string() } else { trimmed };
+    let trimmed = if trimmed.len() > 80 {
+        trimmed[..80].trim_end_matches('-').to_string()
+    } else {
+        trimmed
+    };
     if trimmed.is_empty() {
         (fallback.to_string(), true)
     } else {
@@ -194,11 +198,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 
 /// Expand an Inno [Files] Source pattern into concrete relative payload paths
 /// (root-relative). `recursive` mirrors `recursesubdirs`.
-fn expand_wildcard(
-    root: &Path,
-    pattern: &str,
-    recursive: bool,
-) -> Result<Vec<PathBuf>, String> {
+fn expand_wildcard(root: &Path, pattern: &str, recursive: bool) -> Result<Vec<PathBuf>, String> {
     let normalized = pattern.replace('\\', "/");
     let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
     if segments.iter().any(|segment| *segment == "..") {
@@ -216,10 +216,7 @@ fn expand_wildcard(
     let tail = &segments[wildcard_at..];
     let mut matched = Vec::new();
     collect_matches(&base, &base, tail, recursive, &mut matched)?;
-    let mut relative: Vec<PathBuf> = matched
-        .into_iter()
-        .map(|path| prefix.join(&path))
-        .collect();
+    let mut relative: Vec<PathBuf> = matched.into_iter().map(|path| prefix.join(&path)).collect();
     relative.sort();
     relative.dedup();
     Ok(relative)
@@ -264,13 +261,7 @@ fn collect_matches(
     Ok(())
 }
 
-fn match_tail(
-    tail: &[&str],
-    parts: &[String],
-    recursive: bool,
-    ti: usize,
-    pi: usize,
-) -> bool {
+fn match_tail(tail: &[&str], parts: &[String], recursive: bool, ti: usize, pi: usize) -> bool {
     if ti >= tail.len() {
         return pi >= parts.len();
     }
@@ -404,10 +395,7 @@ impl Converter {
 
     /// A `Check:` parameter blocks the entry: it is unverifiable here and
     /// affects what gets installed, so it is reported and the entry skipped.
-    fn check_blocks(
-        &mut self,
-        entry: &Entry,
-    ) -> bool {
+    fn check_blocks(&mut self, entry: &Entry) -> bool {
         if let Some(param) = Entry::get(entry, "Check") {
             self.findings.push(Finding::blocked(
                 "inno.check-function",
@@ -422,7 +410,6 @@ impl Converter {
             false
         }
     }
-
 }
 
 enum Value {
@@ -463,7 +450,10 @@ fn parse_architecture_list(raw: &str) -> Option<Value> {
 
 impl Converter {
     fn handle_setup(&mut self, entry: &Entry, preprocessor: &Preprocessor) {
-        let parameter = entry.parameters.first().expect("setup entries have one parameter");
+        let parameter = entry
+            .parameters
+            .first()
+            .expect("setup entries have one parameter");
         let key = parameter.key.clone();
         let location = Self::loc(entry, Some(&key));
         let Some(value) = self.resolve(preprocessor, entry, parameter) else {
@@ -536,7 +526,13 @@ impl Converter {
                 }
             }
             "licensefile" => {
-                let mapped = map_asset_path(&value, &self.source_display, &self.root, &mut self.findings, &location);
+                let mapped = map_asset_path(
+                    &value,
+                    &self.source_display,
+                    &self.root,
+                    &mut self.findings,
+                    &location,
+                );
                 self.license_file = Some(mapped.replace('\\', "/"));
                 self.findings.push(Finding::manual(
                     "inno.license-file",
@@ -560,22 +556,57 @@ impl Converter {
                 }
             }
             // Known-safe no-ops or cosmetic settings.
-            "compression" | "solidcompression" | "wizardstyle" | "outputdir"
-            | "outputbasefilename" | "disableprogramgrouppage" | "disabledirpage"
-            | "disablewelcomepage" | "showlanguagedialog" | "setuplogging"
-            | "uninstalldisplayname" | "createappdatalink" | "versioninfoversion"
-            | "versioninfoproductname" | "versioninfoproductversion"
-            | "versioninfoproducttextversion" | "versioninfocompany"
-            | "versioninfodescription" | "versioninfocopyright" | "changesenvironment"
-            | "appvername" | "appmutex" | "appmodified" | "closeapplications"
-            | "restartapplications" | "useexclusivefileinstall" | "autopf"
-            | "disablefinishedpage" | "disableupdatetext" | "allownoicons" | "appcopyright"
-            | "apprefunrequired" | "fixedfontfamily" | "removeappdatafolder"
-            | "signactual" | "signtool" | "signupdate" | "setupiconfile" | "uninstallable"
-            | "updateuninstall" | "versioninfoversionfileversion" | "winverwarning"
-            | "oldfileslive" | "showuninstallprogress" | "signeduninstaller"
-            | "usecmd" | "updateuninstalllogfile" | "password" | "encryption"
-            | "appcomments" | "appupdatesurlci" => {
+            "compression"
+            | "solidcompression"
+            | "wizardstyle"
+            | "outputdir"
+            | "outputbasefilename"
+            | "disableprogramgrouppage"
+            | "disabledirpage"
+            | "disablewelcomepage"
+            | "showlanguagedialog"
+            | "setuplogging"
+            | "uninstalldisplayname"
+            | "createappdatalink"
+            | "versioninfoversion"
+            | "versioninfoproductname"
+            | "versioninfoproductversion"
+            | "versioninfoproducttextversion"
+            | "versioninfocompany"
+            | "versioninfodescription"
+            | "versioninfocopyright"
+            | "changesenvironment"
+            | "appvername"
+            | "appmutex"
+            | "appmodified"
+            | "closeapplications"
+            | "restartapplications"
+            | "useexclusivefileinstall"
+            | "autopf"
+            | "disablefinishedpage"
+            | "disableupdatetext"
+            | "allownoicons"
+            | "appcopyright"
+            | "apprefunrequired"
+            | "fixedfontfamily"
+            | "removeappdatafolder"
+            | "signactual"
+            | "signtool"
+            | "signupdate"
+            | "setupiconfile"
+            | "uninstallable"
+            | "updateuninstall"
+            | "versioninfoversionfileversion"
+            | "winverwarning"
+            | "oldfileslive"
+            | "showuninstallprogress"
+            | "signeduninstaller"
+            | "usecmd"
+            | "updateuninstalllogfile"
+            | "password"
+            | "encryption"
+            | "appcomments"
+            | "appupdatesurlci" => {
                 self.findings.push(Finding::info(
                     "inno.setup-ignored",
                     format!("{key}={value} has no AppWrap equivalent (or is cosmetic); it was not carried over"),
@@ -595,13 +626,30 @@ impl Converter {
 fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
     let value = raw.trim().replace('/', "\\");
     let lower = value.to_ascii_lowercase();
-    let (token, rest) = if lower.contains("{autopf}") || lower.contains("{commonpf}") || lower.contains("{pf}") || lower.contains("{pf32}") {
+    let (token, rest) = if lower.contains("{autopf}")
+        || lower.contains("{commonpf}")
+        || lower.contains("{pf}")
+        || lower.contains("{pf32}")
+    {
         let split = value.find('\\').map(|index| index).unwrap_or(value.len());
-        ("{programfiles}", value[split..].trim_start_matches('\\').to_string())
+        (
+            "{programfiles}",
+            value[split..].trim_start_matches('\\').to_string(),
+        )
     } else if let Some(_) = lower.strip_prefix("{userappdata}") {
-        ("{localappdata}", value["{userappdata}".len()..].trim_start_matches('\\').to_string())
+        (
+            "{localappdata}",
+            value["{userappdata}".len()..]
+                .trim_start_matches('\\')
+                .to_string(),
+        )
     } else if let Some(_) = lower.strip_prefix("{commonappdata}") {
-        ("{programdata}", value["{commonappdata}".len()..].trim_start_matches('\\').to_string())
+        (
+            "{programdata}",
+            value["{commonappdata}".len()..]
+                .trim_start_matches('\\')
+                .to_string(),
+        )
     } else if value.contains('{') {
         findings.push(Finding::manual(
             "inno.defaultdir-constant",
@@ -609,7 +657,10 @@ fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
             None,
         ));
         let split = value.find('\\').map(|index| index).unwrap_or(value.len());
-        ("{programfiles}", value[split..].trim_start_matches('\\').to_string())
+        (
+            "{programfiles}",
+            value[split..].trim_start_matches('\\').to_string(),
+        )
     } else {
         ("{programfiles}", value.clone())
     };
@@ -630,7 +681,13 @@ fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
 /// Map an Inno asset path (LicenseFile) to the manifest's license.file field.
 /// The field is interpreted relative to the payload source root at compile
 /// time, so we keep the relative path and flag absolute ones.
-fn map_asset_path(raw: &str, _source: &str, _root: &Path, findings: &mut Vec<Finding>, location: &SourceLocation) -> String {
+fn map_asset_path(
+    raw: &str,
+    _source: &str,
+    _root: &Path,
+    findings: &mut Vec<Finding>,
+    location: &SourceLocation,
+) -> String {
     let value = raw.trim().replace('/', "\\");
     let trimmed = value.trim_start_matches(".\\").to_string();
     if Path::new(&trimmed).is_absolute() || trimmed.contains(':') {
@@ -684,7 +741,13 @@ impl Converter {
             };
             let condition = self.entry_conditions(entry, preprocessor);
             let component_ids: Vec<String> = Self::parameter(entry, "Components")
-                .map(|p| p.value.split([',', ' ']).filter(|t| !t.is_empty()).map(|t| t.trim().to_ascii_lowercase()).collect())
+                .map(|p| {
+                    p.value
+                        .split([',', ' '])
+                        .filter(|t| !t.is_empty())
+                        .map(|t| t.trim().to_ascii_lowercase())
+                        .collect()
+                })
                 .unwrap_or_default();
             if component_ids.len() > 1 {
                 self.findings.push(Finding::manual(
@@ -695,7 +758,12 @@ impl Converter {
             }
             let component = component_ids.first().cloned();
             let flags = Entry::get(entry, "Flags")
-                .map(|p| p.value.split_whitespace().map(|t| t.to_ascii_lowercase()).collect::<Vec<_>>())
+                .map(|p| {
+                    p.value
+                        .split_whitespace()
+                        .map(|t| t.to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
             if flags.iter().any(|flag| flag == "external") {
                 self.findings.push(Finding::blocked(
@@ -705,7 +773,9 @@ impl Converter {
                 ));
                 continue;
             }
-            let recursive = flags.iter().any(|flag| flag == "recursesubdirs" || flag == "createallsubdirs");
+            let recursive = flags
+                .iter()
+                .any(|flag| flag == "recursesubdirs" || flag == "createallsubdirs");
             let overwrite = flags.iter().any(|flag| flag == "ignoreversion");
             for flag in &flags {
                 match flag.as_str() {
@@ -767,7 +837,11 @@ impl Converter {
                         continue;
                     }
                 };
-                match expand_wildcard(&self.root, &root_relative.to_string_lossy().replace('\\', "/"), recursive) {
+                match expand_wildcard(
+                    &self.root,
+                    &root_relative.to_string_lossy().replace('\\', "/"),
+                    recursive,
+                ) {
                     Ok(expanded) => sources = expanded,
                     Err(message) => {
                         self.findings.push(Finding::manual(
@@ -781,7 +855,10 @@ impl Converter {
                 if sources.is_empty() {
                     self.findings.push(Finding::manual(
                         "inno.files-wildcard-empty",
-                        format!("wildcard '{source}' matched nothing under {}", self.root.display()),
+                        format!(
+                            "wildcard '{source}' matched nothing under {}",
+                            self.root.display()
+                        ),
                         Some(entry.location.clone()),
                     ));
                 }
@@ -801,7 +878,10 @@ impl Converter {
 
             for payload in sources {
                 let file_name = dest_name.clone().unwrap_or_else(|| {
-                    payload.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                    payload
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
                 });
                 let sub_path = if is_wildcard(&source) && recursive {
                     // Preserve the directory layout under the concrete prefix of
@@ -817,7 +897,11 @@ impl Converter {
                     file_name.clone()
                 };
                 let destination = match destination_path(
-                    &format!("{}\\{}", destination_prefix.trim_end_matches('\\'), sub_path.replace('/', "\\")),
+                    &format!(
+                        "{}\\{}",
+                        destination_prefix.trim_end_matches('\\'),
+                        sub_path.replace('/', "\\")
+                    ),
                     "{app}",
                 ) {
                     Ok(value) => value,
@@ -866,7 +950,10 @@ fn wildcard_relative(pattern: &str, payload: &Path) -> Option<String> {
 
 /// Join `iss_dir` with an Inno (backslash) relative source path lexically.
 fn lexical_join(iss_dir: &Path, pattern: &str) -> PathBuf {
-    let mut parts: Vec<std::ffi::OsString> = iss_dir.components().map(|c| c.as_os_str().to_os_string()).collect();
+    let mut parts: Vec<std::ffi::OsString> = iss_dir
+        .components()
+        .map(|c| c.as_os_str().to_os_string())
+        .collect();
     for component in pattern.replace('\\', "/").split('/') {
         match component {
             "" | "." => {}
@@ -888,7 +975,10 @@ fn lexical_relative(base: &Path, path: &Path) -> Option<PathBuf> {
     let base_parts: Vec<_> = base.components().collect();
     let path_parts: Vec<_> = path.components().collect();
     if path_parts.len() >= base_parts.len()
-        && base_parts.iter().zip(path_parts.iter()).all(|(a, b)| a == b)
+        && base_parts
+            .iter()
+            .zip(path_parts.iter())
+            .all(|(a, b)| a == b)
     {
         return Some(path_parts[base_parts.len()..].iter().collect());
     }
@@ -909,8 +999,12 @@ fn relativize_against(source: &str, iss_dir: &Path, root: &Path) -> Result<PathB
         ));
     }
     let absolute = lexical_join(iss_dir, &normalized);
-    lexical_relative(root, &absolute)
-        .ok_or_else(|| format!("source '{source}' resolves outside the source root {}", root.display()))
+    lexical_relative(root, &absolute).ok_or_else(|| {
+        format!(
+            "source '{source}' resolves outside the source root {}",
+            root.display()
+        )
+    })
 }
 
 impl Converter {
@@ -925,7 +1019,11 @@ impl Converter {
             // "checkedonce" (default) keeps the task checked; "unchecked"
             // starts it unchecked — this mirrors an opt-in shortcut.
             let unchecked = Entry::get(entry, "Flags")
-                .map(|p| p.value.split_whitespace().any(|t| t.eq_ignore_ascii_case("unchecked")))
+                .map(|p| {
+                    p.value
+                        .split_whitespace()
+                        .any(|t| t.eq_ignore_ascii_case("unchecked"))
+                })
                 .unwrap_or(false);
             self.tasks.insert(name.to_ascii_lowercase(), !unchecked);
         }
@@ -945,7 +1043,11 @@ impl Converter {
                 .map(|d| strip_cm(&d))
                 .unwrap_or_default();
             let fixed = Entry::get(entry, "Flags")
-                .map(|p| p.value.split_whitespace().any(|t| t.eq_ignore_ascii_case("fixed")))
+                .map(|p| {
+                    p.value
+                        .split_whitespace()
+                        .any(|t| t.eq_ignore_ascii_case("fixed"))
+                })
                 .unwrap_or(false);
             // Inno sub-components use `parent\child`; AppWrap ids are flat.
             let (id, mangled) = sanitize_id(name.replace('\\', "-").as_str(), "component");
@@ -964,10 +1066,16 @@ impl Converter {
                 ));
                 self.components.retain(|component| component.id != id);
             }
-            let condition = self.entry_conditions(entry, preprocessor).unwrap_or(Condition::Always(true));
+            let condition = self
+                .entry_conditions(entry, preprocessor)
+                .unwrap_or(Condition::Always(true));
             self.components.push(Component {
                 id: id.clone(),
-                name: if description.is_empty() { id.clone() } else { strip_cm(&description) },
+                name: if description.is_empty() {
+                    id.clone()
+                } else {
+                    strip_cm(&description)
+                },
                 description,
                 default: true,
                 required: fixed,
@@ -1055,7 +1163,11 @@ impl Converter {
             };
             let working_dir = match Self::parameter(entry, "WorkingDir") {
                 Some(p) => match self.resolve(preprocessor, entry, p) {
-                    Some(raw) => Some(raw.replace('/', "\\").trim_end_matches(['\\', '/']).to_string()),
+                    Some(raw) => Some(
+                        raw.replace('/', "\\")
+                            .trim_end_matches(['\\', '/'])
+                            .to_string(),
+                    ),
                     None => {
                         self.findings.push(Finding::manual(
                             "inno.icons-workingdir",
@@ -1101,7 +1213,11 @@ impl Converter {
                 name: object_name.clone(),
                 target,
                 location: location_kind,
-                arguments: if arguments.is_empty() { String::new() } else { arguments.join(" ") },
+                arguments: if arguments.is_empty() {
+                    String::new()
+                } else {
+                    arguments.join(" ")
+                },
                 working_dir,
                 icon,
                 condition: condition.unwrap_or(Condition::Always(true)),
@@ -1131,7 +1247,9 @@ impl Converter {
                 other => {
                     self.findings.push(Finding::manual(
                         "inno.registry-hive",
-                        format!("registry hive '{other}' is not mapped (AppWrap writes HKLM/HKCU only)"),
+                        format!(
+                            "registry hive '{other}' is not mapped (AppWrap writes HKLM/HKCU only)"
+                        ),
                         Some(entry.location.clone()),
                     ));
                     None
@@ -1182,7 +1300,12 @@ impl Converter {
             }
             let Some(hive) = hive else { continue };
             let flags: Vec<String> = Entry::get(entry, "Flags")
-                .map(|p| p.value.split_whitespace().map(|t| t.to_ascii_lowercase()).collect())
+                .map(|p| {
+                    p.value
+                        .split_whitespace()
+                        .map(|t| t.to_ascii_lowercase())
+                        .collect()
+                })
                 .unwrap_or_default();
             for flag in &flags {
                 match flag.as_str() {
@@ -1200,21 +1323,40 @@ impl Converter {
                     )),
                 }
             }
-            let component: Option<String> = Self::parameter(entry, "Components")
-                .and_then(|p| p.value.split([',', ' ']).find(|t| !t.is_empty()).map(|t| t.trim().to_ascii_lowercase()));
-            let condition = self.entry_conditions(entry, preprocessor).unwrap_or(Condition::Always(true));
-            let delete_on_uninstall = flags.iter().any(|f| f == "uninsdeletekey" || f == "uninsdeletevalue" || f == "uninsdeletevalues");
+            let component: Option<String> = Self::parameter(entry, "Components").and_then(|p| {
+                p.value
+                    .split([',', ' '])
+                    .find(|t| !t.is_empty())
+                    .map(|t| t.trim().to_ascii_lowercase())
+            });
+            let condition = self
+                .entry_conditions(entry, preprocessor)
+                .unwrap_or(Condition::Always(true));
+            let delete_on_uninstall = flags.iter().any(|f| {
+                f == "uninsdeletekey" || f == "uninsdeletevalue" || f == "uninsdeletevalues"
+            });
             // Environment-variable pattern: HKLM/HKCU ... Environment + expandsz
             let environment_candidate = (hive == RegistryHive::Hklm
-                && subkey.eq_ignore_ascii_case("SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"))
+                && subkey.eq_ignore_ascii_case(
+                    "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                ))
                 || (hive == RegistryHive::Hkcu && subkey.eq_ignore_ascii_case("Environment"));
             if environment_candidate {
-                match environment_from_registry_entry(&value_name, &value_type, &value_data, flags.clone()) {
+                match environment_from_registry_entry(
+                    &value_name,
+                    &value_type,
+                    &value_data,
+                    flags.clone(),
+                ) {
                     Ok(entry_kind) => {
                         self.environment.push(EnvironmentVariable {
                             name: value_name.clone(),
                             value: entry_kind.0,
-                            scope: if hive == RegistryHive::Hklm { EnvironmentScope::Machine } else { EnvironmentScope::User },
+                            scope: if hive == RegistryHive::Hklm {
+                                EnvironmentScope::Machine
+                            } else {
+                                EnvironmentScope::User
+                            },
                             operation: entry_kind.1,
                             condition,
                             component,
@@ -1243,7 +1385,10 @@ impl Converter {
                     continue;
                 }
             };
-            let (id, mangled) = sanitize_id(&format!("{}-{}", subkey.replace(['\\', '/'], "-"), value_name), "registry");
+            let (id, mangled) = sanitize_id(
+                &format!("{}-{}", subkey.replace(['\\', '/'], "-"), value_name),
+                "registry",
+            );
             let _ = mangled;
             self.registry.push(RegistryEntry {
                 id,
@@ -1263,7 +1408,10 @@ impl Converter {
 fn strip_cm(raw: &str) -> String {
     let value = raw.trim();
     // {cm:LaunchProgram,Name} -> "Launch Name"
-    if let Some(inner) = value.strip_prefix("{cm:").and_then(|rest| rest.strip_suffix('}')) {
+    if let Some(inner) = value
+        .strip_prefix("{cm:")
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
         if let Some(arg) = inner.strip_prefix("LaunchProgram,") {
             return format!("Launch {arg}");
         }
@@ -1278,7 +1426,10 @@ fn strip_cm(raw: &str) -> String {
 fn split_icon_name(raw: &str) -> Option<(ShortcutLocation, String)> {
     let value = raw.trim().replace('/', "\\");
     let (folder, name) = match value.rfind('\\') {
-        Some(index) => (value[..index].to_ascii_lowercase(), value[index + 1..].to_string()),
+        Some(index) => (
+            value[..index].to_ascii_lowercase(),
+            value[index + 1..].to_string(),
+        ),
         None => return None,
     };
     let location = match folder.trim_matches('{').trim_end_matches('}').as_str() {
@@ -1337,7 +1488,10 @@ fn registry_value(value_type: &str, data: &str) -> Result<RegistryValue, String>
             .map(RegistryValue::QWord)
             .ok_or_else(|| format!("ValueData '{data}' is not a valid qword")),
         "binary" => {
-            let cleaned: String = data.chars().filter(|c| !c.is_whitespace() && *c != ',').collect();
+            let cleaned: String = data
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != ',')
+                .collect();
             if cleaned.len() % 2 != 0 {
                 return Err("binary ValueData must have an even number of hex digits".into());
             }
@@ -1345,10 +1499,15 @@ fn registry_value(value_type: &str, data: &str) -> Result<RegistryValue, String>
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&cleaned[i..i + 2], 16))
                 .collect();
-            Ok(RegistryValue::Binary(bytes.map_err(|_| "binary ValueData is not hex".to_string())?))
+            Ok(RegistryValue::Binary(
+                bytes.map_err(|_| "binary ValueData is not hex".to_string())?,
+            ))
         }
         "multisz" => Ok(RegistryValue::MultiString(
-            data.split(',').map(|part| part.trim().trim_matches('"').to_string()).filter(|part| !part.is_empty()).collect(),
+            data.split(',')
+                .map(|part| part.trim().trim_matches('"').to_string())
+                .filter(|part| !part.is_empty())
+                .collect(),
         )),
         other => Err(format!("ValueType '{other}' is not supported")),
     }
@@ -1356,7 +1515,11 @@ fn registry_value(value_type: &str, data: &str) -> Result<RegistryValue, String>
 
 fn parse_int(data: &str) -> Option<u64> {
     let trimmed = data.trim().trim_matches('"');
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")).or_else(|| trimmed.strip_prefix("$")) {
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .or_else(|| trimmed.strip_prefix("$"))
+    {
         u64::from_str_radix(hex, 16).ok()
     } else if let Some(hex) = trimmed.strip_prefix("#") {
         u64::from_str_radix(hex, 16).ok()
@@ -1378,7 +1541,12 @@ impl Converter {
                 continue;
             };
             let flags: Vec<String> = Entry::get(entry, "Flags")
-                .map(|p| p.value.split_whitespace().map(|t| t.to_ascii_lowercase()).collect())
+                .map(|p| {
+                    p.value
+                        .split_whitespace()
+                        .map(|t| t.to_ascii_lowercase())
+                        .collect()
+                })
                 .unwrap_or_default();
             let postinstall = flags.iter().any(|f| f == "postinstall");
             if !postinstall {
@@ -1388,7 +1556,10 @@ impl Converter {
                     Some(entry.location.clone()),
                 ));
             }
-            if flags.iter().any(|f| f == "runasoriginaluser" || f == "runascurrentuser") {
+            if flags
+                .iter()
+                .any(|f| f == "runasoriginaluser" || f == "runascurrentuser")
+            {
                 self.findings.push(Finding::manual(
                     "inno.run-runas",
                     "runasoriginaluser/runascurrentuser has no AppWrap finish-action equivalent",
@@ -1407,7 +1578,10 @@ impl Converter {
                     "skipifsilent matches AppWrap finish-action semantics (finish actions never run during silent installs)",
                 ));
             }
-            let is_app_exe = filename.to_ascii_lowercase().replace('/', "\\").starts_with("{app}\\");
+            let is_app_exe = filename
+                .to_ascii_lowercase()
+                .replace('/', "\\")
+                .starts_with("{app}\\");
             if !is_app_exe {
                 self.findings.push(Finding::manual(
                     "inno.run-target",
@@ -1466,15 +1640,30 @@ impl Converter {
         }
         for (section, reason) in INFO_SECTIONS {
             if project.sections.contains_key(*section) {
-                findings.push(Finding::info(format!("inno.section-{section}"), format!("[{section}]: {reason}")));
+                findings.push(Finding::info(
+                    format!("inno.section-{section}"),
+                    format!("[{section}]: {reason}"),
+                ));
             }
         }
         for (section, _) in project.sections.iter() {
-            let known = ["setup", "files", "icons", "components", "tasks", "registry", "run"]
-                .iter()
-                .any(|candidate| candidate == &section.as_str())
-                || FATAL_SECTIONS.iter().any(|(name, _)| name == &section.as_str())
-                || INFO_SECTIONS.iter().any(|(name, _)| name == &section.as_str());
+            let known = [
+                "setup",
+                "files",
+                "icons",
+                "components",
+                "tasks",
+                "registry",
+                "run",
+            ]
+            .iter()
+            .any(|candidate| candidate == &section.as_str())
+                || FATAL_SECTIONS
+                    .iter()
+                    .any(|(name, _)| name == &section.as_str())
+                || INFO_SECTIONS
+                    .iter()
+                    .any(|(name, _)| name == &section.as_str());
             if !known {
                 findings.push(Finding::manual(
                     "inno.unknown-section",
@@ -1507,12 +1696,16 @@ impl Converter {
             ));
         }
         // Payload files without an explicit component belong to core.
-        let files = self.files.into_iter().map(|mut file| {
-            if file.component.is_none() && synthesized_core {
-                file.component = Some("core".to_string());
-            }
-            file
-        }).collect::<Vec<_>>();
+        let files = self
+            .files
+            .into_iter()
+            .map(|mut file| {
+                if file.component.is_none() && synthesized_core {
+                    file.component = Some("core".to_string());
+                }
+                file
+            })
+            .collect::<Vec<_>>();
         // Inno writes files in [Files] order; duplicate destinations overwrite.
         // Mirror that by keeping the last occurrence.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1537,10 +1730,11 @@ impl Converter {
                 format!("{dropped} file(s) targeted the same destination as a later [Files] entry; matching Inno, the later entry wins"),
             ));
         }
-        let first_executable = files
-            .iter()
-            .find(|file| file.executable)
-            .and_then(|file| Path::new(&file.destination).file_name().map(|n| n.to_string_lossy().into_owned()));
+        let first_executable = files.iter().find(|file| file.executable).and_then(|file| {
+            Path::new(&file.destination)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
 
         let name = if self.identity.name.is_empty() {
             findings.push(Finding::manual(
@@ -1608,7 +1802,9 @@ impl Converter {
         };
         if self.scope == InstallScope::PerUser {
             if let Some(dir) = &self.default_dir {
-                if dir.to_ascii_lowercase().starts_with("{programfiles}") || dir.to_ascii_lowercase().starts_with("{autopf}") {
+                if dir.to_ascii_lowercase().starts_with("{programfiles}")
+                    || dir.to_ascii_lowercase().starts_with("{autopf}")
+                {
                     findings.push(Finding::manual(
                         "inno.scope-dir-mismatch",
                         format!("PrivilegesRequired=lowest (per-user) but DefaultDirName is '{dir}' — a per-user install cannot write under Program Files; change one or the other"),
@@ -1648,7 +1844,9 @@ impl Converter {
         let package = PackageInfo {
             id,
             name: name.clone(),
-            version: version.clone().unwrap_or_else(|| Version::parse("0.0.0").expect("valid fallback version")),
+            version: version
+                .clone()
+                .unwrap_or_else(|| Version::parse("0.0.0").expect("valid fallback version")),
             publisher: publisher.clone(),
             description: String::new(),
             authors: Vec::new(),
@@ -1748,10 +1946,7 @@ pub fn import_inno_project(options: &ImportOptions) -> Result<ImportReport, Stri
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
-    let root = options
-        .root
-        .clone()
-        .unwrap_or_else(|| iss_dir.clone());
+    let root = options.root.clone().unwrap_or_else(|| iss_dir.clone());
     let canonical_root = fs::canonicalize(&root)
         .map_err(|error| format!("project root {}: {error}", root.display()))?;
     let display = source
@@ -1769,11 +1964,7 @@ pub fn import_inno_project(options: &ImportOptions) -> Result<ImportReport, Stri
     let mut findings = preprocessor_findings;
     findings.extend(syntax_findings);
 
-    let mut converter = Converter::new(
-        canonical_root.clone(),
-        iss_dir,
-        display,
-    );
+    let mut converter = Converter::new(canonical_root.clone(), iss_dir, display);
     converter.handle_tasks(&project, &preprocessor);
     for entry in project.entries_in("setup") {
         converter.handle_setup(entry, &preprocessor);

@@ -38,7 +38,10 @@ fn materialize_project(name: &str, build_files: &[(&str, &str)]) -> (tempfile::T
     (temp, iss)
 }
 
-fn find_finding<'r>(report: &'r appwrap_importer::ImportReport, code: &str) -> Option<&'r appwrap_importer::Finding> {
+fn find_finding<'r>(
+    report: &'r appwrap_importer::ImportReport,
+    code: &str,
+) -> Option<&'r appwrap_importer::Finding> {
     report.findings.iter().find(|finding| finding.code == code)
 }
 
@@ -67,21 +70,45 @@ fn udesktopmascot_converts_cleanly() {
     );
     assert!(report.manifest_valid);
     let manifest = report.manifest.expect("manifest produced");
-    assert!(manifest.contains("udesktopmascot"), "manifest names the package: {manifest}");
-    assert!(manifest.contains("uDesktopMascot.exe"), "main executable mapped: {manifest}");
-    assert!(manifest.contains("default_scope = \"per_machine\""), "admin install maps to per-machine: {manifest}");
-    assert!(manifest.contains("x64"), "x64compatible architectures mapped");
-    assert!(manifest.contains("arm64"), "x64compatible architectures mapped");
+    assert!(
+        manifest.contains("udesktopmascot"),
+        "manifest names the package: {manifest}"
+    );
+    assert!(
+        manifest.contains("uDesktopMascot.exe"),
+        "main executable mapped: {manifest}"
+    );
+    assert!(
+        manifest.contains("default_scope = \"per_machine\""),
+        "admin install maps to per-machine: {manifest}"
+    );
+    assert!(
+        manifest.contains("x64"),
+        "x64compatible architectures mapped"
+    );
+    assert!(
+        manifest.contains("arm64"),
+        "x64compatible architectures mapped"
+    );
     // Desktop task was declared unchecked -> opt-in shortcut.
-    assert!(manifest.contains("default_enabled = false"), "desktop shortcut opt-in: {manifest}");
+    assert!(
+        manifest.contains("default_enabled = false"),
+        "desktop shortcut opt-in: {manifest}"
+    );
     // Payload picked up via wildcard + explicit entry.
     assert!(manifest.matches("helper.dll").count() >= 1);
-    assert!(manifest.matches("en.mo").count() >= 1, "recursive wildcard preserved: {manifest}");
+    assert!(
+        manifest.matches("en.mo").count() >= 1,
+        "recursive wildcard preserved: {manifest}"
+    );
     assert_eq!(report.converted.shortcuts, 2);
     assert_eq!(report.converted.finish_actions, 1);
     // AppId GUID is kept as a hint, never silently dropped.
     assert_eq!(
-        report.identity.as_ref().and_then(|identity| identity.app_id_hint.as_deref()),
+        report
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.app_id_hint.as_deref()),
         Some("8C3A0DD1-5FD3-4F40-A7AA-5A08F5121022")
     );
 }
@@ -92,8 +119,16 @@ fn udesktop_import_is_deterministic() {
         "setup.iss",
         &[("build/uDesktopMascot/uDesktopMascot.exe", "fake exe")],
     );
-    let first = import_inno_project(&ImportOptions { source: iss.clone(), root: None }).expect("first import");
-    let second = import_inno_project(&ImportOptions { source: iss, root: None }).expect("second import");
+    let first = import_inno_project(&ImportOptions {
+        source: iss.clone(),
+        root: None,
+    })
+    .expect("first import");
+    let second = import_inno_project(&ImportOptions {
+        source: iss,
+        root: None,
+    })
+    .expect("second import");
     assert_eq!(first.manifest, second.manifest);
     assert_eq!(first.outcome, second.outcome);
 }
@@ -117,12 +152,24 @@ fn rig_iss_is_blocked_by_pascal_and_check() {
         .iter()
         .filter(|finding| finding.severity == Severity::Blocked)
         .collect();
-    assert!(code_findings.iter().any(|finding| finding.code == "inno.section-code"));
+    assert!(code_findings
+        .iter()
+        .any(|finding| finding.code == "inno.section-code"));
     // The [Registry] Check: gates install behavior and is skipped, not executed.
-    assert!(code_findings.iter().any(|finding| finding.code == "inno.check-function") || code_findings.iter().any(|finding| finding.code == "inno.section-code"));
+    assert!(
+        code_findings
+            .iter()
+            .any(|finding| finding.code == "inno.check-function")
+            || code_findings
+                .iter()
+                .any(|finding| finding.code == "inno.section-code")
+    );
     // The manifest must not claim the registry entry was mapped.
     if let Some(manifest) = &report.manifest {
-        assert!(!manifest.contains("Session Manager\\Environment"), "unportable registry write must not be emitted: {manifest}");
+        assert!(
+            !manifest.contains("Session Manager\\Environment"),
+            "unportable registry write must not be emitted: {manifest}"
+        );
     }
 }
 
@@ -143,7 +190,12 @@ fn synthetic_include_is_resolved_and_extends_defines() {
         root: None,
     })
     .expect("import succeeds");
-    assert_eq!(report.outcome, ImportOutcome::Ready, "findings: {:#?}", report.findings);
+    assert_eq!(
+        report.outcome,
+        ImportOutcome::Ready,
+        "findings: {:#?}",
+        report.findings
+    );
     assert_eq!(report.identity.as_ref().unwrap().version, "1.2.3");
 }
 
@@ -165,7 +217,10 @@ fn include_cannot_escape_the_project_root() {
         root: None,
     })
     .expect("import call itself reports, not panics");
-    assert!(report.findings.iter().any(|finding| finding.code == "inno.include" && finding.severity == Severity::Blocked));
+    assert!(report
+        .findings
+        .iter()
+        .any(|finding| finding.code == "inno.include" && finding.severity == Severity::Blocked));
 }
 
 #[test]
@@ -184,7 +239,11 @@ fn function_valued_define_is_reported_not_evaluated() {
     })
     .expect("import call reports, does not panic");
     assert_eq!(report.outcome, ImportOutcome::Blocked);
-    assert!(report.findings.iter().any(|finding| finding.code == "inno.define-not-literal" || finding.code == "inno.identity-version"));
+    assert!(report
+        .findings
+        .iter()
+        .any(|finding| finding.code == "inno.define-not-literal"
+            || finding.code == "inno.identity-version"));
 }
 
 #[test]
@@ -203,7 +262,10 @@ fn install_delete_section_blocks_compatibility() {
     })
     .expect("import reports");
     assert_eq!(report.outcome, ImportOutcome::Blocked);
-    assert!(report.findings.iter().any(|finding| finding.code == "inno.section-installdelete"));
+    assert!(report
+        .findings
+        .iter()
+        .any(|finding| finding.code == "inno.section-installdelete"));
 }
 
 #[test]
@@ -221,9 +283,18 @@ fn unsupported_fields_are_never_silently_dropped() {
         root: None,
     })
     .expect("import reports");
-    assert!(find_finding(&report, "inno.setup-unknown").is_some(), "unknown setup key reported");
-    assert!(find_finding(&report, "inno.registry-hive").is_some(), "unsupported registry hive reported");
-    assert!(find_finding(&report, "inno.unknown-section").is_some(), "unknown section reported");
+    assert!(
+        find_finding(&report, "inno.setup-unknown").is_some(),
+        "unknown setup key reported"
+    );
+    assert!(
+        find_finding(&report, "inno.registry-hive").is_some(),
+        "unsupported registry hive reported"
+    );
+    assert!(
+        find_finding(&report, "inno.unknown-section").is_some(),
+        "unknown section reported"
+    );
     // No silent success: outcome cannot be Ready with unknowns present.
     assert_ne!(report.outcome, ImportOutcome::Ready);
 }
