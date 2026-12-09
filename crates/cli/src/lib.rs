@@ -345,10 +345,10 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
         "install" => {
             let path = positional(parsed, 0)?;
             let request = install_request(parsed, path)?;
-            logger.write(
+            let _ = logger.write(
                 "info",
                 &format!("Installing {} in {:?} mode", path, request.scope),
-            )?;
+            );
             let summary = install(request, logger)?;
             print_output(
                 parsed,
