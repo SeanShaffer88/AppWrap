@@ -1063,9 +1063,7 @@ impl InstallerExecutor for DryRunExecutor {
         };
         self.record(
             "delete_uninstall_key",
-            format!(
-                "{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{key_name}"
-            ),
+            format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{key_name}"),
             None,
             None,
             PACING_PER_ACTION,

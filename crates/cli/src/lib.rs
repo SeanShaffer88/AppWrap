@@ -477,10 +477,8 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                 })?;
             let executor =
                 appwrap_runtime::sink::from_mode(appwrap_runtime::sink::ExecutionMode::Live);
-            match appwrap_runtime::migration::probe_crimson_install(
-                executor.as_ref(),
-                &declaration,
-            ) {
+            match appwrap_runtime::migration::probe_crimson_install(executor.as_ref(), &declaration)
+            {
                 appwrap_runtime::migration::CrimsonInstallProbe::NotFound => {
                     print_output(
                         parsed,

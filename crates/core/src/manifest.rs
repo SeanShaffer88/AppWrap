@@ -1221,12 +1221,7 @@ fn validate_migration(migration: &MigrationSection) -> Result<()> {
         "migration.crimson_install.exe_name",
     )?;
     if let Some(publisher) = &adoption.publisher {
-        validate_text(
-            publisher,
-            "migration.crimson_install.publisher",
-            1,
-            120,
-        )?;
+        validate_text(publisher, "migration.crimson_install.publisher", 1, 120)?;
     }
     Ok(())
 }

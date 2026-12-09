@@ -610,9 +610,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             sink,
             executor.as_ref(),
         )
-        .map_err(|recovery| {
-            Error::message(format!("{error}; recovery incomplete: {recovery}"))
-        })?;
+        .map_err(|recovery| Error::message(format!("{error}; recovery incomplete: {recovery}")))?;
         return Err(error);
     }
 

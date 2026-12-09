@@ -95,9 +95,8 @@ impl CrimsonInstallCandidate {
     /// to treat the CrimsonInstall copy as the install to upgrade. Never
     /// written to disk as-is; used for root backup and rollback registration.
     fn synthesize_receipt(&self, app_id: &str) -> InstallReceipt {
-        let version = Version::parse(&self.version_string).unwrap_or_else(|_| {
-            Version::parse("0.0.0").expect("0.0.0 is a valid version")
-        });
+        let version = Version::parse(&self.version_string)
+            .unwrap_or_else(|_| Version::parse("0.0.0").expect("0.0.0 is a valid version"));
         InstallReceipt {
             schema_version: 1,
             app_id: app_id.to_string(),
@@ -272,7 +271,12 @@ pub fn probe_crimson_install(
     let mut found: Vec<HiveCandidate> = Vec::new();
     for (hive, hive_label, scope_label, base) in [
         (RegistryHive::Hkcu, "HKCU", "per-user", UNINSTALL_BASE_USER),
-        (RegistryHive::Hklm, "HKLM", "per-machine", UNINSTALL_BASE_MACHINE),
+        (
+            RegistryHive::Hklm,
+            "HKLM",
+            "per-machine",
+            UNINSTALL_BASE_MACHINE,
+        ),
     ] {
         let key = format!("{base}\\{}", adoption.program_name);
         let display_name = read_string(executor, hive, &key, "DisplayName");
@@ -295,9 +299,7 @@ pub fn probe_crimson_install(
             hive_reasons.push(format!("{key} is missing UninstallString"));
             String::new()
         });
-        if !display_name.is_empty()
-            && !display_name.eq_ignore_ascii_case(&adoption.program_name)
-        {
+        if !display_name.is_empty() && !display_name.eq_ignore_ascii_case(&adoption.program_name) {
             hive_reasons.push(format!(
                 "the {hive_label} entry DisplayName '{display_name}' does not match declared program_name '{}'",
                 adoption.program_name
@@ -397,7 +399,10 @@ pub fn probe_crimson_install(
         }
     };
     if let Some(record) = &record {
-        if !record.program_name.eq_ignore_ascii_case(&adoption.program_name) {
+        if !record
+            .program_name
+            .eq_ignore_ascii_case(&adoption.program_name)
+        {
             reasons.push(format!(
                 "install.json program_name '{}' does not match '{}'",
                 record.program_name, adoption.program_name
@@ -631,8 +636,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        std::env::temp_dir()
-            .join(format!("appwrap-migration-test-{label}-{}-{unique}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "appwrap-migration-test-{label}-{}-{unique}",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -654,10 +661,7 @@ mod tests {
 
     #[test]
     fn normalize_path_handles_case_prefixes_and_separators() {
-        assert_eq!(
-            normalize_path("C:\\Apps\\TrayNote\\"),
-            "c:\\apps\\traynote"
-        );
+        assert_eq!(normalize_path("C:\\Apps\\TrayNote\\"), "c:\\apps\\traynote");
         assert_eq!(normalize_path("c:/apps/traynote"), "c:\\apps\\traynote");
         assert_eq!(
             normalize_path("\\\\?\\C:\\Apps\\TrayNote"),
@@ -722,22 +726,28 @@ mod tests {
             .iter()
             .map(|action| action.operation.as_str())
             .collect();
-        assert!(operations.contains(&"write_file"), "audit backup planned: {operations:?}");
+        assert!(
+            operations.contains(&"write_file"),
+            "audit backup planned: {operations:?}"
+        );
         assert!(
             operations.contains(&"delete_uninstall_key"),
             "the crimson Apps & Features entry is planned for removal: {operations:?}"
         );
         assert_eq!(
-            operations.iter().filter(|operation| **operation == "rename").count(),
+            operations
+                .iter()
+                .filter(|operation| **operation == "rename")
+                .count(),
             2,
             "install.json and Uninstall.exe are renamed aside: {operations:?}"
         );
         assert!(actions
             .iter()
             .any(|action| action.target.contains("crimson-migration-backup.json")));
-        assert!(actions
-            .iter()
-            .any(|action| action.target.contains("Uninstall.exe.crimsoninstall-migrated-")));
+        assert!(actions.iter().any(|action| action
+            .target
+            .contains("Uninstall.exe.crimsoninstall-migrated-")));
 
         let _ = std::fs::remove_dir_all(&root);
     }
