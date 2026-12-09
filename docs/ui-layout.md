@@ -1,9 +1,46 @@
 # Studio layout verification
 
-The redesign uses a 100%-zoom reference viewport of **760 × 560 CSS pixels**.
-This is deliberately a compact viewport: the page heading, header, navigation,
-package definition, build preview, filesystem, and recommendations all remain
-usable by scrolling instead of requiring a large desktop window.
+The studio uses a 100%-zoom reference viewport of **760 × 560 CSS pixels**.
+It is deliberately compact: the menu bar, toolbar, tab bar, property pages,
+and status bar all remain usable by scrolling instead of requiring a large
+desktop window.
+
+## The classic-chrome redesign (in progress, unreleased on this branch)
+
+The workspace was redesigned as an original, bespoke implementation of the
+classic property-sheet Install Creator aesthetic (menu bar, icons toolbar,
+six pages — Files, Wizard Texts, Window, Options, Uninstaller, Build — and a
+status bar). It uses no third-party artwork or branding; the ClickTeam
+reference screens were used as visual references only.
+
+Verification performed on this branch:
+
+- `node --check ui/studio.js ui/app.js` — pass.
+- `node scripts/test-ui-a11y.mjs` — pass.
+- `node scripts/test-ui-contrast.mjs` — pass, including the alias theme
+  namespaces (Porcelain/Graphite/Mocha resolve to the shipped token blocks;
+  see the theme-aliases note in the contrast gate).
+- A `forced-colors: active` (Windows high contrast) block was added to the
+  stylesheet.
+- A JSDOM smoke run exercised the real `index.html` + `studio.js` + `app.js`:
+  default tab is Wizard Texts; Build and Files lock in Basic mode until the
+  package gate passes; the tab strip and page strip move by click and arrow
+  keys with Home/End (roving focus); menus open/close/escape correctly;
+  Preferences and About open, trap focus, and close by button and Escape;
+  the first-run wizard runs to completion and opens the layout picker;
+  wizard-page usage text follows the selected page; theme switching works
+  (Classic/Porcelain/Graphite/Mocha stored independently of the legacy
+  values already in users' settings); every dynamically-rendered
+  `[data-theme]` path stays valid. No script errors occurred.
+
+**Not yet re-verified for this redesign:** a headless-Chromium pass against
+`scripts/dev-server.mjs` at 760 × 560 and at the wider sizes listed below
+(no Chromium is available in the current Linux sandbox — missing system
+libraries, and the Playwright CDN/Electron mirrors are unreachable from this
+network). The 760 × 560 zero-overflow evidence below was recorded for the
+pre-redesign chrome and must be re-measured before this redesign ships; the
+same applies to the generated-installer view, which kept its structure but
+not its stylesheet coverage, re-verified only via JSDOM.
 
 ## Minimum window contract
 
@@ -16,48 +53,30 @@ usable by scrolling instead of requiring a large desktop window.
 - The interface uses CSS Grid, `minmax(0, …)`, `clamp()`, `rem`/relative sizing,
   and width-based reflow. There are no JavaScript-driven pixel sizes.
 - At widths below 760 CSS pixels (for example, when the browser is zoomed to
-  200%), the sidebar becomes a drawer, the panels stack, and the main area
-  scrolls. Zooming therefore does not clip the layout.
+  200%), the menu bar, toolbar, and tab bar stay reachable (horizontal
+  scroll/reflow) and the panels stack; the main area scrolls. Zooming
+  therefore does not clip the layout.
 
-## Browser verification
+## Pre-redesign browser evidence (superseded, recorded for history)
 
-The measured compact layout uses a 105.2 CSS-pixel header (including its wrapped
-action row), a 722 CSS-pixel package panel at the 760-pixel viewport, and
-relative vertical gaps. It intentionally scrolls vertically rather than forcing
-a nearly 2,100-pixel-tall window. Advanced settings remain in a disclosure and
-the sidebar becomes a full-height drawer, so those controls do not create a
-second, larger minimum window size.
-
-The layout and behavior were checked with headless Chromium through Playwright.
-The test doubles replaced only the Tauri IPC bridge; the real UI, stylesheet,
-manifest example, and frontend logic were loaded from `scripts/dev-server.mjs`.
-
-Verified viewport sizes:
-
-- 1440 × 900 and 1280 × 800: two-column studio.
-- 1120 × 720, 1024 × 768, 960 × 640, 900 × 600, and 820 × 600: stacked panels.
-- 760 × 560: measured minimum, collapsed navigation drawer.
-- 720 × 560, 640 × 560, and 600 × 560: zoom-equivalent narrow layout.
-
-At every tested size:
-
-- The document, header, sidebar, main content, and panels had zero horizontal
-  overflow across all eleven sizes.
-- Package name/version, description, publisher, advanced options, source/output
-  paths, signing key, key ID, hardware ID, overwrite, validation, preview,
-  filesystem, recommendations, Preferences, and installer controls were
-  present and could be scrolled into view.
-- Visual edits synchronized to TOML without deleting component or file tables.
-- TOML edits synchronized back to the visual fields.
-- Invalid TOML produced a visible validation state.
-- Theme selection, navigation, output copying, and live preview worked.
-- The generated-installer view kept all seven steps and its controls at
-  640 × 560, with no horizontal overflow.
-- No browser page errors occurred.
+The pre-redesign compact layout was measured at 760 × 560 and checked with
+headless Chromium through Playwright (the test doubles replaced only the
+Tauri IPC bridge; the real UI, stylesheet, manifest example, and frontend
+logic were loaded from `scripts/dev-server.mjs`). Verified viewport sizes:
+1440 × 900 and 1280 × 800 (two-column studio), 1120 × 720 through 820 × 600
+(stacked panels), 760 × 560 (measured minimum), and 720/640/600 × 560
+(zoom-equivalent narrow). At every tested size the document, header,
+sidebar, main content, and panels had zero horizontal overflow, and all
+package, signing, validation, preview, filesystem, recommendation,
+Preferences, and installer controls were present and could be scrolled into
+view; TOML↔visual sync worked; invalid TOML produced a visible validation
+state; theme selection, navigation, output copying, and live preview worked;
+the generated-installer view kept all seven steps at 640 × 560; no browser
+page errors occurred.
 
 ## Guided-flow verification
 
-The Standard/Expert studio was tested through the complete first-run path at
+The Standard/Expert studio was tested through the complete first-run path (pre-redesign chrome; re-run pending) at
 760 × 560 and at 640 × 560 / 600 × 560 zoom-equivalent widths:
 
 - First-run mode selection has no horizontal overflow and Standard is selected
@@ -93,8 +112,9 @@ The Expert mode shell was verified with a linkedom harness that runs the real
   `analyze_package` issues with an errors/warnings count pill; build logs are
   mirrored into the Output console with an All/Errors filter.
 - Tabs (Manifest / Build settings / Receipt) activate by click, Ctrl+1/2/3,
-  or arrow keys; sidebar steps map onto the same tabs (Package → Manifest,
-  Configure → Build settings, Build → Receipt, Review → Diagnostics flash).
+  or arrow keys; in Expert mode the workflow steps map onto the same IDE
+  tabs (Manifest, Build settings, Receipt/Diagnostics) as the
+  `View`/`Go`-equivalent command surface.
 - Splitters resize by pointer drag and by keyboard (Arrows, Shift for larger
   steps, Home/End to clamp), collapse via Ctrl+B / Ctrl+J / Ctrl+Alt+B, and
   the layout, splitters, collapsed state, and active tab persist across
@@ -107,4 +127,6 @@ The Expert mode shell was verified with a linkedom harness that runs the real
 
 Visual layout at 1440×900 and compact widths still needs a human pass in the
 desktop app; the playwright/Chromium suites could not run in the current
-Linux sandbox (missing system libraries), so no screenshots are attached.
+Linux sandbox (missing system libraries, and the browser-download mirrors
+are unreachable from this network), so no screenshots are attached for the
+classic-chrome redesign either.

@@ -16,12 +16,13 @@ const css = readFileSync(join(root, 'ui', 'styles.css'), 'utf8');
 
 function parseBlock(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+  // Allow comma-separated alias selectors, e.g. :root[data-theme="dracula"],:root[data-theme="graphite"]
+  const match = css.match(new RegExp(`${escaped}(\\s*,\\s*:root\\[data-theme="[a-z-]+"\])*\\s*\\{([^}]*)\\}`, 'm'));
   if (!match) {
     return null;
   }
   const tokens = {};
-  for (const pair of match[1].matchAll(/(--[a-z-]+)\s*:\s*([^;]+);/g)) {
+  for (const pair of match[2].matchAll(/(--[a-z-]+)\s*:\s*([^;]+);/g)) {
     tokens[pair[1]] = pair[2].trim();
   }
   return tokens;
