@@ -2,6 +2,45 @@
 
 Last updated: 2026-12-09.
 
+## v1.9.0 release
+
+- PR #61 (`arena/325b62c6-appwrap`, merge commit `62cdb85`) merged the UI
+  follow-ups to the v1.8.0 layout system: the Focus Mode scrollbar stays at
+  the window edge with the view centered inside it (`#main-content` remains
+  the full-width scroll container; Expert IDE keeps its edge-to-edge
+  layout), layout-gallery radios enlarged to 17px, and a new header
+  **Layout** button (columns icon, next to the Basic/Expert toggle;
+  icon-only under 900px) reopens the workspace layout chooser at any time
+  after the initial choice. CI green on the head: format, linux-core,
+  windows-workspace (7m48s).
+- PR #62 (merge commit `da57c4a`) bumped the workspace, tauri.conf.json and
+  Cargo.lock to 1.9.0, added the tag-guarded `release-v1.9.0.yml`
+  (exactly two assets, immutable pins; v1.8.0 workflow retained unchanged),
+  repointed the packaging tests at the v1.9.0 workflow, rewrote the release
+  notes, and landed this file's v1.8.0 note. CI green on the head: format,
+  linux-core, windows-workspace (6m12s).
+- Tag `v1.9.0` (annotated, at `da57c4a`) pushed 2026-12-09; the
+  `Publish v1.9.0 assets` workflow (run 48247603307) rebuilt the MSVC release,
+  ran CLI/MCP and the portable-launcher lifecycle, packaged the PAF with the
+  pinned PortableApps.com Installer, verified the embedded custom banner,
+  uploaded exactly two assets, appended their SHA-256 digests to the release
+  notes, and un-drafted the release (published 2026-12-09T07:04:04Z, Latest).
+- Release assets (immutable; published unsigned — no Authenticode certificate
+  is available):
+  - `AppWrap-v1.9.0-x64-Setup.exe` (13,682,597 bytes)
+    SHA-256 `efeb20b354b7d664793a0d476ba95e54c781d67a90adb2f4ff290385c66cbdf1`
+  - `AppWrap-v1.9.0-x64-Portable.paf.exe` (3,288,391 bytes)
+    SHA-256 `c8c7b609def1b39626c5e79de50f5856bb408a54b2ba5c0b6435a71e72a250e6`
+- v1.3.0, v1.3.1, v1.4.0, v1.5.0, v1.6.0, v1.7.0 and v1.8.0 assets were not
+  modified.
+- Read-only `verify-release.yml` dispatch of the published v1.9.0 release
+  passed (run 48248889125): exactly the two expected asset names, and both
+  SHA-256 digests match the release notes.
+- UI verification remains linkedom-harness + a11y/contrast-gate based; the
+  Chromium desktop suites cannot run in this sandbox, and no interactive
+  Windows/WebView2 pass was performed. Windows execution, Authenticode, and
+  platform integration still require qualification on Windows 10/11.
+
 ## v1.8.0 release
 
 - PR #60 (`arena/325b62c6-appwrap`, merge commit `f40a096`) merged the
