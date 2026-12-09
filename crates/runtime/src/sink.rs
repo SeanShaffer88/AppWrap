@@ -290,7 +290,7 @@ fn plan_path(path: &Path) -> Result<PathBuf> {
 }
 
 fn display(path: &Path) -> String {
-    path.display().to_string_lossy().into_owned()
+    path.to_string_lossy().into_owned()
 }
 
 fn truncate(value: &str, limit: usize) -> String {
@@ -516,7 +516,8 @@ impl InstallerExecutor for SystemExecutor {
         request: appwrap_core::plugin::PluginRequest,
         approved: bool,
     ) -> Result<()> {
-        crate::plugin_host::execute_plugin(definition, path, request, approved)
+        crate::plugin_host::execute_plugin(definition, path, request, approved)?;
+        Ok(())
     }
 
     fn launch_application(

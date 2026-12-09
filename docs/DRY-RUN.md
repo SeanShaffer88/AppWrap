@@ -105,8 +105,19 @@ means "check availability/config read-only and log \"[DRY-RUN] Would run
 
 ## Sample payload
 
-The dry-run demo needs no external downloads: the existing embedded overlay
-of any AppWrap installer is enough, and the wizard completes against it. A
-tiny hand-checkable package for manual demos lives at `tests/minimal.toml`;
-build a sample installer from it with the `demo-dry-run` feature and the
-"Install" flow can be walked end-to-end on any machine without touching it.
+No external downloads needed. `ui/examples/minimal.toml` is a complete
+synthetic manifest (12-byte `App.exe`, 10-byte `extras.txt`) — the same one
+the CI smoke test compiles:
+
+```powershell
+mkdir demo-src
+Set-Content -NoNewline (Join-Path demo-src 'App.exe') 'hello world!'
+Set-Content -NoNewline (Join-Path demo-src 'extras.txt') '1234567890'
+cargo run --release -p appwrap-cli --features appwrap-runtime/demo-dry-run -- keygen demo.key
+cargo run --release -p appwrap-cli --features appwrap-runtime/demo-dry-run -- compile ui/examples/minimal.toml --root demo-src --output AppWrap-Sample.exe --signing-key demo.key --key-id demo
+.\AppWrap-Sample.exe   # full simulated flow: extract, files, integrations — zero host changes
+```
+
+The emitted sample installer defaults to dry-run; there is no flag that
+flips it back to live. The finish screen lists exactly what would have
+happened; `Export Plan (.json)` saves it for inspection.
