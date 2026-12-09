@@ -285,7 +285,8 @@ fn unsupported_fields_are_never_silently_dropped() {
     .expect("import reports");
     assert!(
         find_finding(&report, "inno.setup-unknown").is_some(),
-        "unknown setup key reported"
+        "unknown setup key reported; findings: {:#?}",
+        report.findings
     );
     assert!(
         find_finding(&report, "inno.registry-hive").is_some(),
