@@ -21,3 +21,8 @@ zip = { version = "9.0", default-features = false, features = ["deflate"] }
 winreg.workspace = true
 windows-sys.workspace = true
 appwrap-plugin-api.workspace = true
+
+[features]
+# Produces the sample installer binary: every run defaults to the
+# dry-run executor and cannot be talked back into live mode.
+demo-dry-run = []

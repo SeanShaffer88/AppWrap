@@ -687,3 +687,19 @@ body[data-mode="compiler"][data-mode-level="expert"] #ide-view { display: block;
   .ide-chip[aria-pressed="true"], .ide-chip.active { border-color: CanvasText; background: Highlight; color: HighlightText; }
 }
 .ide-diagnostics-flash { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; transition: outline-color .3s ease; }
+
+/* Dry-run (simulation) plan panel on the finish screen */
+.validation-banner.dry-run { border-color: color-mix(in srgb, var(--warning) 38%, var(--border)); background: color-mix(in srgb, var(--warning) 11%, var(--surface-sunken)); }
+.validation-banner.dry-run strong { color: color-mix(in srgb, var(--warning) 82%, var(--text)); }
+.validation-banner.dry-run .note-check { background: var(--warning); color: var(--surface-sunken); }
+.plan-panel { display: grid; gap: .55rem; margin: .1rem 0 .9rem; }
+.plan-group { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-sunken); padding: .35rem .55rem .45rem; }
+.plan-group summary { cursor: pointer; font-weight: 600; font-size: .84rem; display: flex; align-items: center; gap: .45rem; color: var(--text); }
+.plan-group summary:hover { color: var(--accent-hover); }
+.plan-count { display: inline-grid; place-items: center; min-width: 1.5rem; padding: .05rem .4rem; border-radius: 999px; background: var(--surface-raised); border: 1px solid var(--border-strong); font-size: .72rem; color: var(--text-muted); }
+.plan-list { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .22rem; max-height: 15rem; overflow: auto; }
+.plan-list li { display: grid; grid-template-columns: minmax(88px, max-content) 1fr auto; gap: .5rem; align-items: baseline; font-size: .76rem; }
+.plan-list code { color: var(--accent-hover); background: var(--surface-raised); border: 1px solid var(--border); border-radius: 6px; padding: .05rem .4rem; font-size: .72rem; white-space: nowrap; }
+.plan-target { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-bytes { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.plan-actions { display: flex; gap: .5rem; justify-content: flex-end; }

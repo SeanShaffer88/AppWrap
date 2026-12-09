@@ -498,11 +498,45 @@ function renderReady() {
 function renderProgress() {
   return shell('Installing', '<div class="progress-hero"><div class="progress-label"><span id="progress-stage">Preparing transaction…</span><strong id="progress-percent">0%</strong></div><progress id="install-progress" max="100" value="0" aria-label="Installation progress"></progress><p id="progress-detail" class="help">Files are verified and extracted in parallel. Do not close the installer.</p></div><div id="rollback-message" class="validation-result error" hidden></div>');
 }
+function stepLabel(step) {
+  return ({ verify: 'Verify payload', extract: 'Extract payload', files: 'Install files', integration: 'Windows integrations', actions: 'Custom actions', receipt: 'Receipt & ARP', uninstall: 'Uninstall', rollback: 'Rollback', finish: 'Finish actions' }[step] || step);
+}
+function groupPlannedActions(actions) {
+  const groups = [];
+  const byStep = new Map();
+  for (const action of actions) {
+    const step = action.step || 'plan';
+    if (!byStep.has(step)) { byStep.set(step, []); groups.push(step); }
+    byStep.get(step).push(action);
+  }
+  return groups.map((step) => ({ step, actions: byStep.get(step) }));
+}
+function planClipboardText(actions) {
+  const header = 'Simulation Mode — No Host Changes\nPlanned actions: ' + actions.length + '\n';
+  return header + actions.map((action) => {
+    const bytesText = action.bytes != null ? ` (${action.bytes} B)` : '';
+    const detail = action.detail ? ` — ${action.detail}` : '';
+    return `[${action.step || 'plan'}] ${action.operation || 'action'} — ${action.target || ''}${bytesText}${detail}`;
+  }).join('\n');
+}
+function renderDryRunPlan(actions) {
+  if (!actions || !actions.length) {
+    return '<div class="validation-banner dry-run" role="status"><span class="note-check" aria-hidden="true">✓</span><span><strong>Simulation Mode — No Host Changes</strong><small>The run finished without recording any action.</small></span></div>';
+  }
+  const totalBytes = actions.reduce((sum, action) => sum + (action.bytes || 0), 0);
+  const groups = groupPlannedActions(actions);
+  return `<div class="validation-banner dry-run" role="status"><span class="note-check" aria-hidden="true">✓</span><span><strong>Simulation Mode — No Host Changes</strong><small>${actions.length} planned action${actions.length === 1 ? '' : 's'} (${bytes(totalBytes)}) were validated and recorded — nothing was applied to this computer.</small></span></div><div class="plan-panel">${groups.map((group) => `<details class="plan-group" open><summary>${escapeHtml(stepLabel(group.step))} <span class="plan-count">${group.actions.length}</span></summary><ul class="plan-list">${group.actions.map((action) => `<li><code>${escapeHtml(action.operation || 'action')}</code><span class="plan-target" title="${escapeHtml(action.target || '')}">${escapeHtml(action.target || '')}</span>${action.bytes != null ? `<span class="plan-bytes">${bytes(action.bytes)}</span>` : '<span></span>'}</li>`).join('')}</ul></details>`).join('')}<div class="plan-actions"><button class="button small secondary" type="button" id="copy-plan">Copy Plan</button><button class="button small secondary" type="button" id="export-plan">Export Plan (.json)</button></div></div>`;
+}
 function renderFinish() {
   const summary = state.lastSummary;
   const success = summary?.success !== false;
+  const dryRun = Boolean(summary?.isDryRun);
   const actions = finishActions();
-  return shell(success ? 'Installation complete' : 'Installation failed', `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : 'The transaction was rolled back. Review the activity log for details.'}</p></div></div>${summary ? `<div class="summary-grid"><div class="summary-item"><span>Installed files</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>Bytes written</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
+  const heroText = dryRun
+    ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} — dry-run finished. Nothing was installed or changed.`
+    : success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : 'The transaction was rolled back. Review the activity log for details.';
+  const title = dryRun ? 'Simulation complete' : success ? 'Installation complete' : 'Installation failed';
+  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
 }
 
 function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
@@ -523,13 +557,22 @@ async function installOrPreview(simulate = false) {
   if (state.busy) return;
   collectRequest();
   if (simulate) {
+    state.installStart = Date.now();
+    state.lastHealth = null;
+    $('health-dashboard').hidden = false;
+    $('installer-log').hidden = false;
+    $('log-output').textContent = '';
+    setStep('progress');
     setBusy(true, 'Simulating…');
     try {
       const summary = await invoke('preview_install', { request: { ...state.request, simulate: true } });
       state.lastSummary = summary;
-      state.step = 'finish';
-      renderStep();
-    } catch (error) { toast(errorMessage(error), true); }
+      setStep('finish');
+    } catch (error) {
+      appendLog(errorMessage(error));
+      toast(errorMessage(error), true);
+      setStep('welcome');
+    }
     finally { setBusy(false); }
     return;
   }
@@ -555,6 +598,22 @@ async function installOrPreview(simulate = false) {
 }
 
 function wireStep() {
+  if (state.step === 'finish') {
+    $('copy-plan')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(planClipboardText(state.lastSummary?.plannedActions || [])); toast('Plan copied to clipboard.'); }
+      catch (error) { toast('Clipboard is unavailable; use Export instead.', true); }
+    });
+    $('export-plan')?.addEventListener('click', () => {
+      const payload = { mode: 'dry-run', banner: 'Simulation Mode — No Host Changes', actions: state.lastSummary?.plannedActions || [] };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'appwrap-dry-run-plan.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+    });
+  }
   if (state.step === 'license') {
     $('license-content').textContent = state.fileBodies.license || 'Loading license…';
     invoke('read_asset', { name: 'license' }).then((asset) => {
@@ -615,7 +674,7 @@ function wireStep() {
       if ($('launch-finish')?.checked) {
         const actions = finishActions();
         const action = actions.find(({ action: candidate }) => candidate.type === 'run') || actions[0];
-        if (action) await invoke('finish_action', { index: action.index, arguments: [], allowUntrusted: state.request.allowUntrusted }).catch((error) => toast(errorMessage(error), true));
+        if (action) await invoke('finish_action', { index: action.index, arguments: [], allowUntrusted: state.request.allowUntrusted, dryRun: Boolean(state.lastSummary?.isDryRun) }).catch((error) => toast(errorMessage(error), true));
       }
       if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
       else window.close();
@@ -643,6 +702,19 @@ function appendLog(line) {
 
 function updateHealth(event) {
   if (!event) return;
+  const type = event.type;
+  if (type === 'step_started') { $('progress-stage').textContent = event.label || event.step; appendLog(`step started: ${event.step}`); return; }
+  if (type === 'step_completed') { appendLog(`step complete: ${event.step}`); return; }
+  if (type === 'item_simulated') { appendLog(`[dry-run] ${event.step}: ${event.operation} ${event.target}${event.bytes != null ? ` (${bytes(event.bytes)})` : ''}`); return; }
+  if (type === 'progress' && event.total) {
+    const percent = Math.round(((event.completed || 0) / event.total) * 100);
+    $('install-progress').value = percent;
+    $('progress-percent').textContent = `${percent}%`;
+    $('progress-stage').textContent = event.stage === 'extracted' ? 'Payload verified' : 'Extracting payload…';
+    $('progress-detail').textContent = `${event.completed} of ${event.total} entries`;
+    return;
+  }
+  if (type === 'log') { appendLog(`${event.level || 'info'} ${event.message || ''}`); return; }
   const health = event.health || event;
   const level = health.level || 'healthy';
   $('health-level').textContent = level === 'healthy' ? 'Healthy' : level === 'warning' ? 'Warning' : 'Action required';

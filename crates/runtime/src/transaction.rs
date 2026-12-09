@@ -14,6 +14,7 @@ use appwrap_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::platform;
+use crate::sink::{write_json_atomic, InstallerExecutor};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntegrationSnapshot {
@@ -47,6 +48,7 @@ pub struct FirewallSnapshot {
 
 impl IntegrationSnapshot {
     pub fn capture(
+        executor: &dyn InstallerExecutor,
         manifest: &PackageManifest,
         plan: &InstallPlan,
         root: &Path,
@@ -55,7 +57,7 @@ impl IntegrationSnapshot {
         backup_directory: &Path,
         arp: Option<InstallReceipt>,
     ) -> Result<Self> {
-        fs::create_dir_all(backup_directory).context(backup_directory)?;
+        executor.ensure_dir(backup_directory)?;
         let mut registry = BTreeMap::new();
         for entry in manifest
             .registry
@@ -65,7 +67,7 @@ impl IntegrationSnapshot {
             let key = registry_key(entry.hive, &entry.path, &entry.name);
             registry.insert(
                 key,
-                platform::read_registry_value(entry.hive, &entry.path, &entry.name)?,
+                executor.read_registry_value(entry.hive, &entry.path, &entry.name)?,
             );
         }
         let mut environment = BTreeMap::new();
@@ -85,7 +87,7 @@ impl IntegrationSnapshot {
                     "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
                 }
             };
-            environment.insert(key, platform::read_registry_value(hive, path, &entry.name)?);
+            environment.insert(key, executor.read_registry_value(hive, path, &entry.name)?);
         }
         let mut associations = BTreeMap::new();
         for association in manifest
@@ -109,7 +111,7 @@ impl IntegrationSnapshot {
             ] {
                 associations.insert(
                     registry_key(RegistryHive::Hkcu, &path, name),
-                    platform::read_registry_value(RegistryHive::Hkcu, &path, name)?,
+                    executor.read_registry_value(RegistryHive::Hkcu, &path, name)?,
                 );
             }
         }
@@ -124,7 +126,7 @@ impl IntegrationSnapshot {
             )?;
             let backup = if path.exists() {
                 let backup = backup_directory.join(format!("shortcut-{index}.lnk"));
-                copy_file(&path, &backup)?;
+                executor.copy_file(&path, &backup)?;
                 Some(backup)
             } else {
                 None
@@ -141,7 +143,7 @@ impl IntegrationSnapshot {
             .filter(|entry| component_selected(&entry.component, &plan.components))
             .map(|definition| ServiceSnapshot {
                 definition: definition.clone(),
-                existed: platform::service_exists(definition),
+                existed: executor.service_exists(definition),
             })
             .collect();
         let firewall = manifest
@@ -150,7 +152,7 @@ impl IntegrationSnapshot {
             .filter(|entry| component_selected(&entry.component, &plan.components))
             .map(|definition| FirewallSnapshot {
                 definition: definition.clone(),
-                existed: platform::firewall_rule_exists(definition),
+                existed: executor.firewall_rule_exists(definition),
             })
             .collect();
         Ok(Self {
@@ -164,8 +166,8 @@ impl IntegrationSnapshot {
         })
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
-        appwrap_core::journal::atomic_write_json(path, self)
+    pub fn save(&self, executor: &dyn InstallerExecutor, path: &Path) -> Result<()> {
+        write_json_atomic(executor, path, self)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -173,10 +175,10 @@ impl IntegrationSnapshot {
         serde_json::from_slice(&bytes).map_err(Error::from)
     }
 
-    pub fn restore(&self) -> Result<()> {
+    pub fn restore(&self, executor: &dyn InstallerExecutor) -> Result<()> {
         for (key, value) in &self.registry {
             let (hive, path, name) = parse_registry_key(key)?;
-            restore_registry_value(hive, path, name, value)?;
+            restore_registry_value(executor, hive, path, name, value)?;
         }
         for (key, value) in &self.environment {
             let (scope, name) = key
@@ -192,32 +194,32 @@ impl IntegrationSnapshot {
             } else {
                 "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
             };
-            restore_registry_value(hive, path, name, value)?;
+            restore_registry_value(executor, hive, path, name, value)?;
         }
         for (key, value) in &self.associations {
             let (hive, path, name) = parse_registry_key(key)?;
-            restore_registry_value(hive, path, name, value)?;
+            restore_registry_value(executor, hive, path, name, value)?;
         }
         for shortcut in &self.shortcuts {
             match &shortcut.backup {
-                Some(backup) => copy_file(backup, &shortcut.path)?,
+                Some(backup) => executor.copy_file(backup, &shortcut.path)?,
                 None => {
-                    let _ = platform::remove_shortcut(&shortcut.path);
+                    let _ = executor.remove_shortcut(&shortcut.path);
                 }
             }
         }
         for service in &self.services {
             if !service.existed {
-                let _ = platform::remove_service(&service.definition);
+                let _ = executor.remove_service(&service.definition);
             }
         }
         for rule in &self.firewall {
             if !rule.existed {
-                let _ = platform::remove_firewall(&rule.definition);
+                let _ = executor.remove_firewall(&rule.definition);
             }
         }
         match &self.arp {
-            Some(receipt) => platform::register_arp(receipt)?,
+            Some(receipt) => executor.register_arp(receipt)?,
             None => {}
         }
         Ok(())
@@ -225,14 +227,15 @@ impl IntegrationSnapshot {
 }
 
 fn restore_registry_value(
+    executor: &dyn InstallerExecutor,
     hive: appwrap_core::condition::RegistryHive,
     path: &str,
     name: &str,
     value: &Option<RegistryValue>,
 ) -> Result<()> {
     match value {
-        Some(value) => platform::write_registry(hive, path, name, value),
-        None => match platform::delete_registry(hive, path, name) {
+        Some(value) => executor.write_registry(hive, path, name, value),
+        None => match executor.delete_registry(hive, path, name) {
             Ok(()) => Ok(()),
             Err(_) => Ok(()),
         },
@@ -308,6 +311,35 @@ pub fn copy_file(source: &Path, destination: &Path) -> Result<()> {
             fs::remove_file(destination).context(destination)?;
         }
         fs::rename(&temporary, destination).context(destination)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        // Never strand the in-flight temporary file next to the target.
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// Atomic write of raw bytes: write to a sibling temporary file, then swap
+/// it into place. Used by the live executor for journals and receipts.
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).context(parent)?;
+    }
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_file_name(format!(
+        ".{}.appwrap-{}-{}.tmp",
+        path.file_name().and_then(|value| value.to_str()).unwrap_or("file"),
+        std::process::id(),
+        sequence
+    ));
+    let result = (|| -> Result<()> {
+        fs::write(&temporary, bytes).context(&temporary)?;
+        if path.exists() {
+            fs::remove_file(path).context(path)?;
+        }
+        fs::rename(&temporary, path).context(path)?;
         Ok(())
     })();
     if result.is_err() {

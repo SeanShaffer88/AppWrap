@@ -64,6 +64,38 @@ impl Default for InstallRequest {
     }
 }
 
+/// Shown by every user-facing surface while a dry-run is active so nobody
+/// confuses a simulation with a real installation.
+pub const DRY_RUN_BANNER: &str = "Simulation Mode — No Host Changes";
+
+/// A single intended side effect recorded by the dry-run executor. Every
+/// mutation the live pipeline would perform is captured here instead, with
+/// the step it belongs to and the target it would have touched.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedAction {
+    pub step: String,
+    pub operation: String,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+impl std::fmt::Display for PlannedAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {} → {}", self.step, self.operation, self.target)?;
+        if let Some(bytes) = self.bytes {
+            write!(f, " ({bytes} bytes)")?;
+        }
+        if let Some(detail) = &self.detail {
+            write!(f, " — {detail}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallSummary {
@@ -77,6 +109,13 @@ pub struct InstallSummary {
     pub installed_files: usize,
     pub installed_bytes: u64,
     pub simulated: bool,
+    /// True when the run was executed by the dry-run executor: every intended
+    /// side effect is listed in `planned_actions` and the host was untouched.
+    #[serde(default)]
+    pub is_dry_run: bool,
+    /// The recorded plan. Empty for live runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planned_actions: Vec<PlannedAction>,
     pub resumed: bool,
     pub profile: ProfileReport,
     pub preview: Option<PreviewResult>,
@@ -110,6 +149,22 @@ pub enum InstallEvent {
     },
     Complete {
         summary: InstallSummary,
+    },
+    StepStarted {
+        step: String,
+        label: String,
+    },
+    /// Emitted in dry-run mode by step handlers that loop over items. Live
+    /// runs report the same stages through `Progress` instead.
+    ItemSimulated {
+        step: String,
+        operation: String,
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+    },
+    StepCompleted {
+        step: String,
     },
     Failed {
         message: String,
