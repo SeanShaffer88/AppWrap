@@ -128,7 +128,12 @@ fn destination_path(raw: &str, default_root: &str) -> Result<String, String> {
     ];
     let lower = value.to_ascii_lowercase();
     for (inno, appwrap) in root_tokens {
-        if lower == inno || lower.starts_with(&format!("{inno}\\")) {
+        // String's Pattern impl is unstable (string_pattern); use &str methods only.
+        let is_token = lower == inno
+            || lower
+                .strip_prefix(inno)
+                .is_some_and(|rest| rest.starts_with('\\'));
+        if is_token {
             let rest = value[inno.len()..].trim_start_matches('\\');
             let combined = if rest.is_empty() {
                 appwrap.to_string()
@@ -153,6 +158,35 @@ fn destination_path(raw: &str, default_root: &str) -> Result<String, String> {
 }
 
 /// Tokenize an Inno `Parameters`-style string.
+/// Join tokens back into a single command-line string, quoting any token
+/// that contains whitespace (or embedded quotes). Used for the shortcut
+/// `arguments` field, which is an unparsed Win32 command line.
+fn join_arguments(args: &[String]) -> String {
+    let mut out = String::new();
+    for arg in args {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if arg.is_empty()
+            || arg.chars().any(char::is_whitespace)
+            || arg.contains('"')
+        {
+            out.push('"');
+            for ch in arg.chars() {
+                if ch == '"' {
+                    out.push_str("\\\"");
+                } else {
+                    out.push(ch);
+                }
+            }
+            out.push('"');
+        } else {
+            out.push_str(arg);
+        }
+    }
+    out
+}
+
 fn tokenize_arguments(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
@@ -950,24 +984,22 @@ fn wildcard_relative(pattern: &str, payload: &Path) -> Option<String> {
 
 /// Join `iss_dir` with an Inno (backslash) relative source path lexically.
 fn lexical_join(iss_dir: &Path, pattern: &str) -> PathBuf {
-    let mut parts: Vec<std::ffi::OsString> = iss_dir
-        .components()
-        .map(|c| c.as_os_str().to_os_string())
-        .collect();
+    let mut joined = PathBuf::new();
+    for component in iss_dir.components() {
+        joined.push(component.as_os_str());
+    }
     for component in pattern.replace('\\', "/").split('/') {
         match component {
             "" | "." => {}
             ".." => {
-                if let Some(last) = parts.last() {
-                    if last.as_os_str() != ".." {
-                        parts.pop();
-                    }
+                if !joined.pop() {
+                    joined.push("..");
                 }
             }
-            other => parts.push(other.into()),
+            other => joined.push(other),
         }
     }
-    parts.iter().collect()
+    joined
 }
 
 /// Lexical relative path from `base` to `path` (both absolute-ish, components).
@@ -980,7 +1012,11 @@ fn lexical_relative(base: &Path, path: &Path) -> Option<PathBuf> {
             .zip(path_parts.iter())
             .all(|(a, b)| a == b)
     {
-        return Some(path_parts[base_parts.len()..].iter().collect());
+        let mut relative = PathBuf::new();
+        for component in &path_parts[base_parts.len()..] {
+            relative.push(component.as_os_str());
+        }
+        return Some(relative);
     }
     None
 }
@@ -1213,11 +1249,7 @@ impl Converter {
                 name: object_name.clone(),
                 target,
                 location: location_kind,
-                arguments: if arguments.is_empty() {
-                    String::new()
-                } else {
-                    arguments.join(" ")
-                },
+                arguments: join_arguments(&arguments),
                 working_dir,
                 icon,
                 condition: condition.unwrap_or(Condition::Always(true)),
@@ -1605,9 +1637,14 @@ impl Converter {
                 None => Vec::new(),
             };
             let description = Self::parameter(entry, "Description")
-                .and_then(|p| self.resolve(preprocessor, entry, p))
+                .map(|p| {
+                    let location = Self::loc(entry, Some(&p.key));
+                    let (resolved, extra) = preprocessor.resolve_value_lenient(&p.value, &location);
+                    self.findings.extend(extra);
+                    resolved
+                })
                 .map(|raw| strip_cm(&raw))
-                .filter(|value| !value.is_empty())
+                .filter(|value| !value.is_empty() && !value.contains("{#"))
                 .unwrap_or_else(|| {
                     Path::new(filename.replace('/', "\\").as_str())
                         .file_stem()
@@ -1657,13 +1694,13 @@ impl Converter {
                 "run",
             ]
             .iter()
-            .any(|candidate| candidate == &section.as_str())
+            .any(|candidate| *candidate == section.as_str())
                 || FATAL_SECTIONS
                     .iter()
-                    .any(|(name, _)| name == &section.as_str())
+                    .any(|(name, _)| *name == section.as_str())
                 || INFO_SECTIONS
                     .iter()
-                    .any(|(name, _)| name == &section.as_str());
+                    .any(|(name, _)| *name == section.as_str());
             if !known {
                 findings.push(Finding::manual(
                     "inno.unknown-section",
@@ -1829,7 +1866,7 @@ impl Converter {
             min_windows: self.min_windows.clone(),
             shortcuts: self.shortcuts,
             launch_after_install: self.launch_after_install,
-            finish: Vec::new(),
+            finish: self.finish,
             webview2: None,
             keep_previous_versions: 3,
         };
@@ -1880,7 +1917,7 @@ impl Converter {
             firewall: Vec::new(),
             actions: Vec::new(),
             plugins: Vec::new(),
-            finish: self.finish,
+            finish: Vec::new(),
             migration: MigrationSection::default(),
         };
 

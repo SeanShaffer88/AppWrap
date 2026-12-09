@@ -29,7 +29,7 @@ fn materialize_project(name: &str, build_files: &[(&str, &str)]) -> (tempfile::T
     let iss = root.join(name);
     fs::copy(&fixture, &iss).expect("copy fixture");
     for (relative, contents) in build_files {
-        let target = root.join(relative.replace('/', "\\"));
+        let target = root.join(relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).expect("payload dir");
         }

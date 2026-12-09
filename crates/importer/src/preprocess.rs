@@ -172,7 +172,7 @@ impl Preprocessor {
         root: &Path,
         depth: usize,
         stack: &mut Vec<PathBuf>,
-        conditionals: &mut Vec<(bool, bool, bool)>,
+        conditionals: &mut Vec<(bool, bool, bool, bool)>,
     ) {
         let location = |key: Option<&str>, section: &str| SourceLocation {
             file: display.to_string(),
@@ -288,10 +288,41 @@ impl Preprocessor {
         }
     }
 
+    /// Like [`Preprocessor::resolve_value`], but for cosmetic strings (finish
+    /// descriptions): unresolvable tokens are reported at `Info` severity and
+    /// left in place instead of blocking the entry. Load-bearing values must
+    /// keep using [`Preprocessor::resolve_value`].
+    pub fn resolve_value_lenient(
+        &self,
+        raw: &str,
+        location: &SourceLocation,
+    ) -> (String, Vec<Finding>) {
+        self.resolve_value_impl(raw, location, true)
+    }
+
     /// Substitute `{#Name}` tokens in a raw entry value. Returns the resolved
     /// value; unsupported or unknown defines are reported and the result keeps
     /// the token so the caller can refuse to use the value.
     pub fn resolve_value(&self, raw: &str, location: &SourceLocation) -> (String, Vec<Finding>) {
+        self.resolve_value_impl(raw, location, false)
+    }
+
+    fn resolve_value_impl(
+        &self,
+        raw: &str,
+        location: &SourceLocation,
+        lenient: bool,
+    ) -> (String, Vec<Finding>) {
+        let make = |code: &str, message: String, loc: SourceLocation| Finding {
+            severity: if lenient {
+                Severity::Info
+            } else {
+                Severity::Blocked
+            },
+            code: code.into(),
+            message,
+            location: Some(loc),
+        };
         let mut findings = Vec::new();
         let mut output = String::with_capacity(raw.len());
         let mut rest = raw;
@@ -318,20 +349,20 @@ impl Preprocessor {
                                     output.push_str(value);
                                 }
                                 Some(DefineValue::Unsupported(reason)) => {
-                                    findings.push(Finding::blocked(
+                                    findings.push(make(
                                         "inno.define-not-literal",
                                         format!(
                                             "define '{name}' is not a literal ({reason}); refusing to guess its value"
                                         ),
-                                        Some(location.clone()),
+                                        location.clone(),
                                     ));
                                     output.push_str(&format!("{{#{name}}}"));
                                 }
                                 None => {
-                                    findings.push(Finding::blocked(
+                                    findings.push(make(
                                         "inno.unknown-define",
                                         format!("unknown define '{name}'"),
-                                        Some(location.clone()),
+                                        location.clone(),
                                     ));
                                     output.push_str(&format!("{{#{name}}}"));
                                 }
@@ -352,6 +383,8 @@ impl Preprocessor {
                 }
             }
         }
+        // Inno escapes a literal brace as `{{` / `}}`.
+        let output = output.replace("{{", "{").replace("}}", "}");
         (output, findings)
     }
 }

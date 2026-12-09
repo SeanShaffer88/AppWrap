@@ -35,32 +35,78 @@ pub struct ParsedProject {
 }
 
 impl ParsedProject {
-    pub fn entries_in(&self, section: &str) -> impl Iterator<Item = &Entry> {
+    pub fn entries_in(&self, section: &str) -> impl Iterator<Item = &Entry> + '_ {
+        let wanted = section.to_ascii_lowercase();
         self.entries
             .iter()
-            .filter(move |entry| entry.section.eq_ignore_ascii_case(section))
+            .filter(move |entry| entry.section.eq_ignore_ascii_case(&wanted))
     }
 }
 
-fn strip_comment(line: &str) -> &str {
-    // A semicolon starts a comment only outside double-quoted strings and
-    // only when preceded by start-of-line or whitespace (Inno convention).
-    let bytes = line.as_bytes();
-    let mut in_quotes = false;
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'"' => in_quotes = !in_quotes,
-            b';' if !in_quotes => {
-                if index == 0 || bytes[index - 1] == b' ' || bytes[index - 1] == b'\t' {
-                    return line[..index].trim_end();
-                }
-            }
-            _ => {}
-        }
-        index += 1;
+/// Inno Setup treats a line whose first non-whitespace character is `;` as a
+/// comment. There is no trailing inline comment syntax: in entry sections a
+/// `;` always separates parameters.
+fn is_comment(line: &str) -> bool {
+    line.trim_start().starts_with(';')
+}
+
+/// Detect an Inno line continuation: a line whose (unquoted) trailing
+/// backslash means "join the next line".
+fn has_continuation(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    if !trimmed.ends_with('\\') {
+        return false;
     }
-    line.trim_end()
+    // Count unescaped double quotes before the backslash; an odd count means
+    // the backslash is inside a string literal, not a continuation.
+    let mut quotes = 0usize;
+    for ch in trimmed[..trimmed.len() - 1].chars() {
+        if ch == '"' {
+            quotes += 1;
+        }
+    }
+    quotes % 2 == 0
+}
+
+/// Join continuation lines (`... \` followed by the next line) before
+/// comment stripping. Origin (file, line) is that of the first physical line.
+fn join_continuations(lines: &[ProcessedLine]) -> Vec<ProcessedLine> {
+    let mut joined: Vec<ProcessedLine> = Vec::with_capacity(lines.len());
+    let mut pending: Option<ProcessedLine> = None;
+    for line in lines {
+        let combined_text = match &mut pending {
+            Some(accumulated) => {
+                accumulated.text.push(' ');
+                accumulated.text.push_str(line.text.trim_start());
+                std::mem::take(&mut accumulated.text)
+            }
+            None => line.text.clone(),
+        };
+        let origin_line = pending.as_ref().map(|pending| pending.line).unwrap_or(line.line);
+        let origin_file = pending
+            .as_ref()
+            .map(|pending| pending.file.clone())
+            .unwrap_or_else(|| line.file.clone());
+        if has_continuation(&combined_text) {
+            let without_backslash = combined_text[..combined_text.trim_end().len() - 1].to_string();
+            pending = Some(ProcessedLine {
+                file: origin_file,
+                line: origin_line,
+                text: without_backslash,
+            });
+            continue;
+        }
+        joined.push(ProcessedLine {
+            file: origin_file,
+            line: origin_line,
+            text: combined_text,
+        });
+        pending = None;
+    }
+    if let Some(accumulated) = pending {
+        joined.push(accumulated);
+    }
+    joined
 }
 
 /// Split a line into `;`-separated parameter chunks, respecting quotes.
@@ -92,9 +138,10 @@ pub fn parse_project(lines: &[ProcessedLine]) -> (ParsedProject, Vec<Finding>) {
     let mut findings = Vec::new();
     let mut section = String::new();
 
-    for processed in lines {
-        let text = strip_comment(processed.text.trim()).trim().to_string();
-        if text.is_empty() {
+    let lines = join_continuations(lines);
+    for processed in &lines {
+        let text = processed.text.trim().to_string();
+        if text.is_empty() || is_comment(&text) {
             continue;
         }
         if let Some(inner) = text
@@ -175,9 +222,9 @@ pub fn parse_project(lines: &[ProcessedLine]) -> (ParsedProject, Vec<Finding>) {
                         location,
                     });
                 }
-                None => findings.push(Finding::blocked(
+                None => findings.push(Finding::manual(
                     "inno.parameter-syntax",
-                    format!("entry parameter '{chunk}' is not 'Name: value'"),
+                    format!("entry content '{chunk}' is not 'Name: value' — review it manually"),
                     Some(SourceLocation {
                         file: processed.file.clone(),
                         line: processed.line,
