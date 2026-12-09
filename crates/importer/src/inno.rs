@@ -533,7 +533,7 @@ impl Converter {
                     _ => InstallScope::PerMachine,
                 };
             }
-            "architecturesallowed" | "architecturesinstalllin64bitmode" => {
+            "architecturesallowed" | "architecturesinstallin64bitmode" => {
                 match parse_architecture_list(&value) {
                     Some(Value::Many(archs)) => self.architectures = archs,
                     None => self.findings.push(Finding::manual(
