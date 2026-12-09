@@ -2,6 +2,49 @@
 
 Last updated: 2026-12-09.
 
+## v1.6.0 release
+
+- PR #54 (`arena/325b62c6-appwrap`, merge commit `9f6b383`) merged the
+  desktop-studio authoring-experience overhaul: readable type scale
+  (root 15px, line-height 1.52, all sub-`.8rem` sizes raised), larger touch
+  targets, an honest header build action (Build installer until a receipt
+  exists, Build again only after a completed build; rebuilds at the Basic
+  build step), validation-banner wording scoped to structure checks, a
+  denser Receipt empty state, plain rendering of Windows verbatim paths,
+  pluralized counts, and the zip 2.6.1 → 9.0.5 bump (PR #41).
+- PR #55 (merge commit `083adcd`) bumped the workspace, tauri.conf.json and
+  Cargo.lock to 1.6.0, added the tag-guarded `release-v1.6.0.yml` workflow
+  (exactly two assets, immutable action pins; v1.5.0 workflow retained
+  unchanged), repointed the packaging tests, and rewrote the release notes.
+- CI run 48215114990 (PR #55 head) green: windows-workspace and linux-core
+  (format, tests, clippy, MSVC build, CLI/MCP, portable lifecycle, a11y and
+  contrast gates, packaging test suite).
+- Tag `v1.6.0` (annotated, at `083adcd`) pushed 2026-12-09; the
+  `Publish v1.6.0 assets` workflow (run 48216422509) rebuilt the MSVC release,
+  ran CLI/MCP and the portable-launcher lifecycle, packaged the PAF with the
+  pinned PortableApps.com Installer, verified the embedded custom banner
+  byte-for-byte, uploaded exactly two assets, appended their SHA-256 digests to
+  the release notes, and un-drafted the release (published 2026-12-09T03:00:28Z).
+- Release assets (immutable; published unsigned — no Authenticode certificate
+  is available):
+  - `AppWrap-v1.6.0-x64-Setup.exe` (13,608,165 bytes)
+    SHA-256 `da59cdfa63ca85f25f7e724ce99355238f3419be40bc193eb8a7e8a8fe4d00cc`
+  - `AppWrap-v1.6.0-x64-Portable.paf.exe` (3,265,020 bytes)
+    SHA-256 `258771355ce98a9029a81330ed1b1be6748993c24b4d277894cc4d2bc223c0fe`
+- v1.3.0, v1.3.1, v1.4.0 and v1.5.0 assets were not modified.
+- Read-only `verify-release.yml` dispatch of the published v1.6.0 release
+  passed (run 48217573807): exactly the two expected asset names, and both
+  SHA-256 digests match the release notes.
+- The tag push also triggered the main `Rust checks` workflow
+  (run 48216422578): linux-core and windows-workspace both completed with
+  success.
+- UI verification for this release was again done with linkedom harnesses
+  (real `studio.js`/`app.js`/`index.html`) plus the a11y and WCAG AA contrast
+  gates; the Chromium desktop suites cannot run in this sandbox, and no
+  interactive Windows/WebView2 pass was performed. Windows execution,
+  Authenticode, and platform integration still require qualification on
+  Windows 10/11.
+
 ## v1.5.0 release
 
 - PR #51 (`arena/325b62c6-appwrap`, merge commit `0e9ee33`) merged the
