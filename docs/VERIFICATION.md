@@ -1,6 +1,48 @@
 # Verification status
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-09.
+
+## v1.5.0 release
+
+- PR #51 (`arena/325b62c6-appwrap`, merge commit `0e9ee33`) merged the
+  Basic-mode guided wizard (per-step checklists, live counters, hard gating),
+  the Basic/Expert studio switch (header toggle, persisted choice), the
+  maximized default window, and the Expert IDE workspace (docked package
+  explorer with live metadata + virtual filesystem, tabbed documents —
+  Manifest / Build settings / Receipt, Properties & Diagnostics inspector with
+  `analyze_package` issues, Output/Receipts console, persisted splitters, pane
+  collapse and active tab, Ctrl+B/Ctrl+J/Ctrl+Alt+B, Ctrl+1/2/3 tabs, Ctrl+Shift+B
+  build, sidebar steps mapped onto IDE documents).
+- PR #52 (merge commit `3d420c8`) bumped the workspace, tauri.conf.json and
+  Cargo.lock to 1.5.0, added the tag-guarded `release-v1.5.0.yml` workflow
+  (exactly two assets, immutable action pins; v1.4.0 workflow retained
+  unchanged), repointed the packaging tests, and rewrote the release notes.
+- CI run 48202892656 (PR #52 head) green: windows-workspace and linux-core
+  (format, tests, clippy, MSVC build, CLI/MCP, portable lifecycle, a11y and
+  contrast gates, packaging test suite).
+- Tag `v1.5.0` (annotated, at `3d420c8`) pushed 2026-12-09; the
+  `Publish v1.5.0 assets` workflow (run 48204388450) rebuilt the MSVC release,
+  ran CLI/MCP and the portable-launcher lifecycle, packaged the PAF with the
+  pinned PortableApps.com Installer, verified the embedded custom banner
+  byte-for-byte, uploaded exactly two assets, appended their SHA-256 digests to
+  the release notes, and un-drafted the release (published 2026-12-09T01:31:46Z).
+- Release assets (immutable; published unsigned — no Authenticode certificate
+  is available):
+  - `AppWrap-v1.5.0-x64-Setup.exe` (13,538,185 bytes)
+    SHA-256 `b230c812a7eb872db7db2599e6e64e970a9c52f524bf21285f7062b0e4d5eefd`
+  - `AppWrap-v1.5.0-x64-Portable.paf.exe` (3,245,767 bytes)
+    SHA-256 `982c0639d94c744b5cdcc08998847e767387a9d1f924a9ad4ae81284cad3504f`
+- v1.3.0, v1.3.1 and v1.4.0 assets were not modified.
+- Read-only `verify-release.yml` dispatch of the published v1.5.0 release
+  passed (run 48205672860): exactly the two expected asset names, and both
+  SHA-256 digests match the release notes.
+- UI verification for the wizard/IDE was done with linkedom harnesses only
+  (real `studio.js`/`app.js`/`index.html`; basic-wizard and ide-shell suites,
+  including panel relocation round-trip and build gating). The Chromium
+  desktop suites could not run in this sandbox (missing system libraries), and
+  no interactive Windows/WebView2 pass was performed; Windows execution,
+  Authenticode, and platform integration still require qualification on
+  Windows 10/11.
 
 ## v1.4.0 release
 
