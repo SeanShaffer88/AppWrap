@@ -217,6 +217,77 @@
     if (persist) storageSet('appwrap.studioMode', studio.mode);
     refreshGuide();
   }
+  const LAYOUT_KEY = 'appwrap.layout';
+  const layoutOptions = [
+    { id: 'studio', name: 'Studio', tag: 'Default', blurb: 'The guided workspace — navigation rail, step flow, and live preview side by side.' },
+    { id: 'wide', name: 'Wide Canvas', tag: 'More room', blurb: 'Collapsed icon rail with a full-width canvas for the form and preview stacked below.' },
+    { id: 'split', name: 'Two-Pane Split', tag: 'Form + preview', blurb: 'Form on the left, live preview pinned to the right, navigation collapsed to a rail.' },
+    { id: 'focus', name: 'Focus Mode', tag: 'No distractions', blurb: 'Minimal navigation and one large centered column — just the task at hand.' },
+  ];
+  const layoutIds = new Set(layoutOptions.map((option) => option.id));
+  const normalizeLayout = (layout) => (layoutIds.has(layout) ? layout : 'studio');
+  function currentLayout() {
+    return normalizeLayout(document.body.dataset.layout);
+  }
+  function setLayout(layout, persist = true) {
+    const next = normalizeLayout(layout);
+    document.body.dataset.layout = next;
+    if (persist) storageSet(LAYOUT_KEY, next);
+  }
+  function layoutSchematic(kind) {
+    if (kind === 'wide') {
+      return '<div class="layout-schematic" aria-hidden="true"><div class="schem-rail"></div><div class="schem-pane"><div class="schem-line wide"></div><div class="schem-line"></div><div class="schem-line tall"></div></div></div>';
+    }
+    if (kind === 'split') {
+      return '<div class="layout-schematic" aria-hidden="true"><div class="schem-rail"></div><div class="schem-pane split"><div class="schem-line wide"></div><div class="schem-line"></div><div class="schem-line"></div></div><div class="schem-pane split"><div class="schem-line short"></div><div class="schem-line tall"></div></div></div>';
+    }
+    if (kind === 'focus') {
+      return '<div class="layout-schematic" aria-hidden="true"><div class="schem-pane focus-pane"><div class="schem-line short"></div><div class="schem-line wide"></div><div class="schem-line tall"></div></div></div>';
+    }
+    return '<div class="layout-schematic" aria-hidden="true"><div class="schem-sidebar"></div><div class="schem-pane"><div class="schem-line wide"></div><div class="schem-line"></div><div class="schem-line short"></div></div></div>';
+  }
+  function openLayoutPicker(options = {}) {
+    const root = $('modal-root');
+    if (!root || root.firstElementChild) return;
+    const returnFocus = options.returnFocus || null;
+    const original = currentLayout();
+    const cards = layoutOptions.map((option) => (
+      `<label class="layout-card"><input type="radio" name="layout-choice" value="${option.id}"${option.id === original ? ' checked' : ''} />${layoutSchematic(option.id)}<strong>${option.name}</strong><span>${option.blurb}</span><small>${option.tag}</small></label>`
+    )).join('');
+    root.innerHTML = `<div class="layout-backdrop"><section class="layout-gallery" role="dialog" aria-modal="true" aria-labelledby="layout-gallery-title" aria-describedby="layout-gallery-description">
+      <div class="layout-gallery-header"><div><p class="eyebrow">Workspace layout</p><h2 id="layout-gallery-title">Choose how Installer Studio looks</h2></div></div>
+      <p id="layout-gallery-description">Select a layout to preview it live behind this panel. AppWrap remembers your choice on this computer.</p>
+      <div class="layout-cards">${cards}</div>
+      <p class="help">Studio is the recommended default. Every layout keeps the same guided steps, validation, and review safeguards.</p>
+      <div class="layout-gallery-footer"><span class="help">Nothing about your package changes.</span><div class="layout-gallery-actions"><button id="cancel-layout" class="button ghost" type="button">Cancel</button><button id="apply-layout" class="button primary" type="button">Use this layout</button></div></div>
+    </section></div>`;
+    const close = (apply) => {
+      const picked = normalizeLayout(root.querySelector('input[name="layout-choice"]:checked')?.value);
+      if (apply) {
+        storageSet(LAYOUT_KEY, picked);
+        const applied = layoutOptions.find((option) => option.id === picked);
+        toast(`${applied ? applied.name : 'Studio'} layout applied.`);
+      } else {
+        setLayout(original, false);
+      }
+      root.innerHTML = '';
+      (returnFocus || $('package-name'))?.focus();
+    };
+    root.querySelectorAll('input[name="layout-choice"]').forEach((input) => {
+      input.addEventListener('change', () => setLayout(input.value, false));
+    });
+    $('apply-layout').addEventListener('click', () => close(true));
+    $('cancel-layout').addEventListener('click', () => close(false));
+    root.querySelector('input[name="layout-choice"]:checked')?.focus();
+    root.onkeydown = (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(false); return; }
+      if (event.key !== 'Tab') return;
+      const focusable = [...root.querySelectorAll('button, input, [tabindex="0"]')].filter((node) => !node.disabled);
+      const first = focusable[0], last = focusable.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+  }
   function firstRun() {
     if (storageGet('appwrap.studioMode')) return;
     const root = $('modal-root');
@@ -234,8 +305,8 @@
     $('finish-first-run').addEventListener('click', () => {
       setMode(selected());
       root.innerHTML = '';
-      $('package-name').focus();
-      toast('Basic mode is ready. Start with a description or a template.');
+      openLayoutPicker({ returnFocus: null });
+      toast(selected() === 'expert' ? 'Expert mode is ready.' : 'Basic mode is ready.');
     });
     root.querySelector('input[name="first-mode"]')?.focus();
     root.onkeydown = (event) => {
@@ -1121,6 +1192,7 @@
 
   function wire() {
     document.querySelectorAll('[data-guide]').forEach((node) => node.addEventListener('click', () => go(node.dataset.guide)));
+    $('layout-picker-button')?.addEventListener('click', () => openLayoutPicker({ returnFocus: $('layout-picker-button') }));
     $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
     $('mode-toggle-basic').addEventListener('click', () => setMode('basic'));
     $('mode-toggle-expert').addEventListener('click', () => setMode('expert'));
@@ -1186,6 +1258,7 @@
     studio.initialized = true;
     ideInit();
     wire();
+    setLayout(storageGet(LAYOUT_KEY, 'studio'), false);
     const savedMode = storageGet('appwrap.studioMode', 'basic');
     setMode(savedMode, false);
     firstRun();
@@ -1200,7 +1273,7 @@
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
   }
   window.AppWrapStudio = {
-    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview,
+    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, openLayoutPicker, setLayout,
     onPreviewUpdate: updateConfigureSummary,
     onIdle: updateConfigureSummary,
     ide: { activateTab: ideActivateTab, showConsoleView: ideShowConsoleView, setFilter: ideSetFilter, refresh: ideRefresh },

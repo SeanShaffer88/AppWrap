@@ -703,3 +703,93 @@ body[data-mode="compiler"][data-mode-level="expert"] #ide-view { display: block;
 .plan-target { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-bytes { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .plan-actions { display: flex; gap: .5rem; justify-content: flex-end; }
+
+/* ============ Workspace layout variants ============ */
+/* Default is the classic studio layout (no attribute overrides). Alt layouts are
+   applied by setting data-layout on <body>; all are pure CSS over the same DOM. */
+
+/* Shared collapsed-rail rules for Wide Canvas and Two-Pane Split. */
+body[data-layout="wide"] .workspace,
+body[data-layout="split"] .workspace { --sidebar-width: 76px; }
+body[data-layout="wide"] .sidebar,
+body[data-layout="split"] .sidebar { padding-inline: .55rem; }
+body[data-layout="wide"] .nav-item,
+body[data-layout="split"] .nav-item { justify-content: center; padding: .75rem .5rem; }
+body[data-layout="wide"] .nav-copy,
+body[data-layout="wide"] .sidebar-section,
+body[data-layout="wide"] .sidebar-card-copy,
+body[data-layout="wide"] .sidebar-card-divider,
+body[data-layout="wide"] .preferences,
+body[data-layout="wide"] .offline-badge,
+body[data-layout="split"] .nav-copy,
+body[data-layout="split"] .sidebar-section,
+body[data-layout="split"] .sidebar-card-copy,
+body[data-layout="split"] .sidebar-card-divider,
+body[data-layout="split"] .preferences,
+body[data-layout="split"] .offline-badge { display: none; }
+body[data-layout="wide"] .sidebar-card-identity,
+body[data-layout="split"] .sidebar-card-identity { justify-content: center; }
+
+/* Wide Canvas: rail navigation, full-width single-column canvas. */
+body[data-layout="wide"] .studio-grid,
+body[data-layout="wide"] .lower-grid { grid-template-columns: minmax(0, 1fr); }
+body[data-layout="wide"] .preview-panel,
+body[data-layout="wide"] .preview-panel .app-preview-card,
+body[data-layout="wide"] .preview-panel .preview-details { grid-column: 1; grid-row: auto; }
+
+/* Two-Pane Split: rail navigation, form on the left and preview pinned to the
+   right even below the default two-column breakpoint. */
+@media (min-width: 761px) {
+  body[data-layout="split"] .studio-grid,
+  body[data-layout="split"] .lower-grid { grid-template-columns: minmax(0, 1.35fr) minmax(260px, .65fr); }
+  body[data-layout="split"] .preview-panel { grid-template-columns: minmax(0, 1fr); column-gap: 0; }
+  body[data-layout="split"] .preview-panel .panel-heading,
+  body[data-layout="split"] .preview-panel .validation-banner,
+  body[data-layout="split"] .preview-panel > .button,
+  body[data-layout="split"] .preview-panel .app-preview-card,
+  body[data-layout="split"] .preview-panel .preview-details,
+  body[data-layout="split"] .preview-panel .result-card { grid-column: 1; grid-row: auto; }
+}
+
+/* Focus Mode: no navigation rail; large centered column; bottom-anchored actions stay in flow. */
+body[data-layout="focus"] .workspace { grid-template-columns: minmax(0, 1fr); }
+body[data-layout="focus"] .sidebar { display: none; }
+body[data-layout="focus"] #sidebar-toggle { visibility: hidden; }
+body[data-layout="focus"] #main-content { max-width: 920px; margin-inline: auto; width: 100%; }
+body[data-layout="focus"] .studio-grid,
+body[data-layout="focus"] .lower-grid { grid-template-columns: minmax(0, 1fr); }
+body[data-layout="focus"] .preview-panel,
+body[data-layout="focus"] .preview-panel .app-preview-card,
+body[data-layout="focus"] .preview-panel .preview-details { grid-column: 1; grid-row: auto; }
+body[data-layout="focus"] .page-heading { flex-direction: column; }
+
+/* ============ Layout gallery (launch + Preferences) ============ */
+.layout-backdrop { position: fixed; z-index: 100; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(3 8 18 / 45%); }
+.layout-gallery { width: min(1020px, 100%); max-height: calc(100vh - 2rem); overflow: auto; padding: clamp(1.1rem, 3vw, 1.75rem); border: 1px solid var(--border-strong); border-radius: 18px; background: var(--surface); box-shadow: 0 30px 90px rgb(0 0 0 / 45%); }
+.layout-gallery-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .25rem; }
+.layout-gallery h2 { margin-bottom: .25rem; font-size: 1.35rem; }
+.layout-gallery > p { color: var(--text-muted); margin: 0; }
+.layout-gallery .help { margin-top: .35rem; }
+.layout-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin: 1rem 0; }
+.layout-card { position: relative; display: grid; gap: .45rem; padding: .75rem; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-sunken); cursor: pointer; }
+.layout-card:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+.layout-card:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout-card input { position: absolute; right: .7rem; top: .7rem; accent-color: var(--accent); }
+.layout-card strong { font-size: .92rem; padding-right: 1.35rem; }
+.layout-card span { color: var(--text-muted); font-size: .8rem; line-height: 1.45; }
+.layout-card small { color: var(--accent); font-size: .76rem; font-weight: 650; }
+.layout-schematic { display: flex; gap: 5px; height: 96px; padding: 7px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.schem-rail { flex: 0 0 15px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 35%, var(--surface-sunken)); }
+.schem-sidebar { flex: 0 0 42px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 35%, var(--surface-sunken)); }
+.schem-pane { flex: 1 1 auto; display: flex; flex-direction: column; gap: 5px; border-radius: 4px; border: 1px solid var(--border); padding: 7px; }
+.schem-pane.split { flex: 1 1 42%; }
+.schem-line { height: 8px; border-radius: 3px; background: var(--border-strong); }
+.schem-line.wide { height: 16px; }
+.schem-line.short { width: 55%; }
+.schem-line.tall { height: 34px; }
+.layout-gallery-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: .5rem; padding-top: .85rem; border-top: 1px solid var(--border); }
+.layout-gallery-footer .help { margin: 0; }
+.layout-gallery-actions { display: flex; gap: .6rem; }
+@media (max-width: 900px) { .layout-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .layout-cards { grid-template-columns: minmax(0, 1fr); } .layout-gallery-footer { align-items: stretch; flex-direction: column; } .layout-gallery-actions { justify-content: flex-end; } }
+.schem-pane.focus-pane { max-width: 62%; margin-inline: auto; }
