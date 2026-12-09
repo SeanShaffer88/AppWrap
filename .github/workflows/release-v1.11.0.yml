@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write  # lets the post-publish notes fallback open the release-notes/vX.Y.Z PR
 
 concurrency:
   group: release-v1.11.0
