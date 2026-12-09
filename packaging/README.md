@@ -124,7 +124,7 @@ These files must not be uploaded as additional GitHub release assets.
   help, source, license, and custom banner are present with reviewed hashes.
 - The embedded NSIS left-pane bitmap exactly matches the custom 328×628 BMP.
 - Portable metadata declares Format 3.9, the unique AppID
-  `AppWrapPortable-SeanShaffer88`, and the expected package version.
+  `AppWrapPortable`, and the expected package version.
 - Required 16/32/75/128/256 PNG icon dimensions are present.
 - The local ZIP is written with deterministic timestamps and a package checksum
   manifest.
