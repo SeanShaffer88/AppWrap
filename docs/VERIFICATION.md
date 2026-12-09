@@ -28,8 +28,10 @@ Last updated: 2026-12-08.
 - Note: the read-only `verify-release.yml` dispatch exposed a defect in
   `scripts/verify-release-assets.ps1` (asset names were built by stripping the
   tag's leading `v`, but published asset names retain it). The script is
-  fixed to use the tag verbatim; hashes above are self-consistent with the
-  values recorded in the release notes at publish time.
+  fixed to use the tag verbatim (PR #49). After the fix, the read-only
+  verification of the published v1.4.0 release passed
+  (run 48191607488): exactly the two expected asset names, and both SHA-256
+  digests match the release notes.
 
 ## Round 4 post-release hardening (unreleased)
 
