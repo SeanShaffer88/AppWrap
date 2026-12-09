@@ -1193,6 +1193,7 @@
   function wire() {
     document.querySelectorAll('[data-guide]').forEach((node) => node.addEventListener('click', () => go(node.dataset.guide)));
     $('layout-picker-button')?.addEventListener('click', () => openLayoutPicker({ returnFocus: $('layout-picker-button') }));
+    $('header-layout-button')?.addEventListener('click', () => openLayoutPicker({ returnFocus: $('header-layout-button') }));
     $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
     $('mode-toggle-basic').addEventListener('click', () => setMode('basic'));
     $('mode-toggle-expert').addEventListener('click', () => setMode('expert'));
