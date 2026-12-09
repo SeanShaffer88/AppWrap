@@ -283,15 +283,14 @@ fn unsupported_fields_are_never_silently_dropped() {
         root: None,
     })
     .expect("import reports");
-    let finding_codes = report
-        .findings
-        .iter()
-        .map(|finding| finding.code.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
     assert!(
         find_finding(&report, "inno.setup-unknown").is_some(),
-        "failed: unknown setup key reported; codes={finding_codes}"
+        "unknown setup key reported; findings: {:?}",
+        report
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>()
     );
     assert!(
         find_finding(&report, "inno.registry-hive").is_some(),

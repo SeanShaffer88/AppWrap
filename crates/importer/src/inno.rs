@@ -1663,6 +1663,10 @@ impl Converter {
         project: &ParsedProject,
     ) -> ImportReport {
         let mut findings = preprocessor_findings;
+        // Converter findings (unknown [Setup] keys, [Registry] hives, [Run]
+        // handling, icons, files, …) must surface in the report. Without this
+        // they are computed and silently dropped.
+        findings.extend(self.findings);
         for (section, reason) in FATAL_SECTIONS {
             if project.sections.contains_key(*section) {
                 findings.push(Finding::blocked(
