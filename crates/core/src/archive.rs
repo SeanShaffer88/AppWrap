@@ -810,24 +810,63 @@ fn read_array<const N: usize>(file: &mut File) -> Result<[u8; N]> {
     Ok(bytes)
 }
 
+/// Lexically normalize a path without touching the filesystem: `.`
+/// components are dropped and `..` pops the preceding component. Used when
+/// the root does not exist yet (a dry-run simulation never creates the
+/// staging or install directories), so `canonicalize` is unavailable.
+fn lexical_normalize(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 pub fn safe_join(root: impl AsRef<Path>, relative: &str) -> Result<PathBuf> {
     validate_archive_path(relative)?;
     let root = root.as_ref();
     let joined = root.join(relative.replace('/', &std::path::MAIN_SEPARATOR.to_string()));
-    let root_full = root.canonicalize().context(root)?;
     let parent = joined
         .parent()
         .ok_or_else(|| Error::Validation("invalid destination".into()))?;
-    if !parent.exists() {
-        return Ok(joined);
+    match root.canonicalize() {
+        Ok(root_full) => {
+            if !parent.exists() {
+                // `relative` is already validated to be free of traversal,
+                // so a missing parent cannot escape the root.
+                return Ok(joined);
+            }
+            let parent_full = parent.canonicalize().context(parent)?;
+            if !parent_full.starts_with(&root_full) {
+                return Err(Error::Validation(
+                    "destination escapes the installation root".into(),
+                ));
+            }
+            Ok(joined)
+        }
+        Err(_) => {
+            // The root does not exist (yet) — as in a dry-run, where the
+            // staging and install directories are never created. Fall back
+            // to lexical normalization for the containment check; `relative`
+            // is validated, and lexical normalization is deterministic, so a
+            // prefix comparison here is equally sound.
+            let root_full = lexical_normalize(root);
+            let parent_full = lexical_normalize(parent);
+            if !parent_full.starts_with(&root_full) {
+                return Err(Error::Validation(
+                    "destination escapes the installation root".into(),
+                ));
+            }
+            Ok(joined)
+        }
     }
-    let parent_full = parent.canonicalize().context(parent)?;
-    if !parent_full.starts_with(&root_full) {
-        return Err(Error::Validation(
-            "destination escapes the installation root".into(),
-        ));
-    }
-    Ok(joined)
 }
 
 pub fn payload_archive_path(destination: &str) -> Result<String> {
@@ -1184,6 +1223,17 @@ mod tests {
         std::fs::write(&marked, bytes).unwrap();
         assert!(has_overlay(&marked).unwrap());
         assert!(read_overlay(&marked).is_err());
+    }
+
+    #[test]
+    fn safe_join_accepts_missing_root() {
+        // A dry-run never creates the staging or destination directories, so
+        // the containment check must not require the root to exist.
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("does").join("not").join("exist");
+        let joined = safe_join(&missing, "app/Demo.exe").unwrap();
+        assert!(joined.starts_with(&missing));
+        assert!(safe_join(&missing, "../escape.exe").is_err());
     }
 
     #[test]
