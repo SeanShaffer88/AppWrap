@@ -88,10 +88,14 @@ jobs:
           $testExit = $LASTEXITCODE
           Get-Content windows-test-output.txt | Write-Host
           if ($testExit -ne 0) {
-            $diagnostics = Get-Content windows-test-output.txt |
-              Where-Object { $_ -match '(?i)error|failed|panicked|not found|could not compile|LNK[0-9]+|fatal|CVTRES|RC[0-9]+' } |
+            # Emit one ::error:: per whole rustc diagnostic block so the
+            # annotations carry the file name, line, and source text instead
+            # of scattered matching lines.
+            $content = Get-Content windows-test-output.txt -Raw
+            $blocks = [regex]::Matches($content, '(?ms)^error(?:\[|[^\n])[^\n]*(?:\n(?!\n)[^\n]*)*') |
+              ForEach-Object { $_.Value.Trim() } |
               Select-Object -Unique
-            $selected = if ($diagnostics) { $diagnostics | Select-Object -First 8 } else { Get-Content windows-test-output.txt -Tail 8 }
+            $selected = if ($blocks) { $blocks | Select-Object -First 8 } else { Get-Content windows-test-output.txt -Tail 8 }
             $selected | ForEach-Object {
               $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
               "::error::$message"
