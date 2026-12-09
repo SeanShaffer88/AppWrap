@@ -32,9 +32,11 @@
           <select id="project-select" aria-label="Current project"><option value="current">Sample App</option></select>
         </label>
         <span id="save-status" class="save-status"><span class="status-dot" aria-hidden="true"></span><span id="compiler-status">Ready</span></span>
-        <label class="mode-switch" for="studio-mode"><span class="sr-only">Studio mode</span>
-          <select id="studio-mode" aria-label="Studio mode"><option value="basic">Standard</option><option value="expert">Expert</option></select>
-        </label>
+        <div class="mode-toggle" id="mode-toggle">
+          <button class="mode-toggle-label active" id="mode-toggle-basic" type="button" aria-label="Use Basic mode">Basic</button>
+          <button id="studio-mode-toggle" class="mode-toggle-switch" type="button" role="switch" aria-checked="false" aria-label="Expert mode"><span class="mode-toggle-thumb" aria-hidden="true"></span></button>
+          <button class="mode-toggle-label" id="mode-toggle-expert" type="button" aria-label="Use Expert mode">Expert</button>
+        </div>
         <button id="header-build-button" class="button primary header-build" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7V5Z" /></svg>
           <span id="header-build-label">Review &amp; build</span>
@@ -93,9 +95,9 @@
             <div>
               <p class="eyebrow">Rust + Tauri · Windows only · offline first</p>
               <h1 id="compiler-title" data-i18n="createInstaller">Create an installer</h1>
-              <p class="lede" id="studio-lede">Four clear steps. We’ll check the details and explain anything that needs attention.</p>
+              <p class="lede" id="studio-lede">Basic mode holds your hand through every step — describe the app, point at your files, sign, review, build. The checklist guides each screen.</p>
             </div>
-            <div class="later-note"><span class="note-check" aria-hidden="true">✓</span><span id="mode-note">Standard mode guides the routine choices.</span></div>
+            <div class="later-note"><span class="note-check" aria-hidden="true">✓</span><span id="mode-note">Basic mode guides you through every step.</span></div>
           </div>
 
           <nav class="guide-nav" aria-label="Installer build progress">
@@ -107,6 +109,24 @@
 
           <section class="guide-pane" id="package-step" data-step="package" aria-labelledby="package-step-title">
             <h2 id="package-step-title" class="sr-only">Step 1: Package</h2>
+            <aside class="step-guide" data-guide-panel="package" aria-label="Basic mode guide for step 1: Package">
+              <div class="step-guide-copy">
+                <p class="eyebrow">Basic mode · Step 1 of 4</p>
+                <h2>Let’s describe your app</h2>
+                <p>Fill in the five details below. AppWrap checks the package as you type — everything happens on this computer. When the checklist is complete, Continue lights up and takes you to Configure.</p>
+              </div>
+              <div class="step-guide-checklist">
+                <div class="step-guide-head"><span>Before you continue</span><span class="status-pill" data-guide-count>0 of 5</span></div>
+                <ul>
+                  <li data-req="app-name"><span class="req-icon" aria-hidden="true"></span>App name is filled in</li>
+                  <li data-req="version"><span class="req-icon" aria-hidden="true"></span>Version looks like 1.0.0</li>
+                  <li data-req="description"><span class="req-icon" aria-hidden="true"></span>Short description is filled in</li>
+                  <li data-req="publisher"><span class="req-icon" aria-hidden="true"></span>Publisher is filled in</li>
+                  <li data-req="valid"><span class="req-icon" aria-hidden="true"></span>Package passes validation</li>
+                </ul>
+                <p class="help step-guide-blocked" data-guide-blocked>Finish the items above — Continue stays disabled until they pass.</p>
+              </div>
+            </aside>
             <div id="author-card" class="panel author-card">
               <div class="panel-heading"><div><h2 data-i18n="startDescription">Start with a description</h2><p>Use everyday language. AppWrap creates an editable package and explains its choices.</p></div><span class="badge">No installer terminology needed</span></div>
               <label for="plain-language">What are you packaging?
@@ -182,6 +202,22 @@
 
           <section class="guide-pane" id="configure-step" data-step="configure" hidden aria-labelledby="configure-step-title">
             <h2 id="configure-step-title" class="sr-only">Step 2: Configure</h2>
+            <aside class="step-guide" data-guide-panel="configure" aria-label="Basic mode guide for step 2: Configure">
+              <div class="step-guide-copy">
+                <p class="eyebrow">Basic mode · Step 2 of 4</p>
+                <h2>Point AppWrap at your files</h2>
+                <p>Choose the folder that holds your app, the installer file you want out, and the signing key that proves the package is yours. Each one is checked locally before the button below unlocks.</p>
+              </div>
+              <div class="step-guide-checklist">
+                <div class="step-guide-head"><span>Before you continue</span><span class="status-pill" data-guide-count>0 of 3</span></div>
+                <ul>
+                  <li data-req="source"><span class="req-icon" aria-hidden="true"></span>App files folder is chosen and scanned</li>
+                  <li data-req="output"><span class="req-icon" aria-hidden="true"></span>Output installer path is set</li>
+                  <li data-req="signing-key"><span class="req-icon" aria-hidden="true"></span>Signing key is chosen or created</li>
+                </ul>
+                <p class="help step-guide-blocked" data-guide-blocked>Finish the items above — Review stays disabled until they pass.</p>
+              </div>
+            </aside>
             <div class="studio-grid">
               <section id="configure-section" class="panel" aria-labelledby="configure-heading">
                 <div class="panel-heading"><div><h2 id="configure-heading" data-i18n="filesOutputSigning">Files, output &amp; signing</h2><p>Build-machine paths are labeled separately from the installed app.</p></div><span class="badge">Step 2 · Required</span></div>
@@ -213,13 +249,28 @@
                   <div class="preview-row"><span class="preview-row-icon" aria-hidden="true">03</span><div><span>Signing</span><strong id="review-signing">Key required</strong></div></div>
                   <div class="preview-row"><span class="preview-row-icon" aria-hidden="true">04</span><div><span>Network</span><strong id="review-network">Offline build</strong></div></div>
                 </div>
-                <div class="callout"><strong>Routine tasks stay here.</strong><p>Use Expert mode for complete manifest control. You can return to Standard mode at any time.</p></div>
+                <div class="callout"><strong>Routine tasks stay here.</strong><p>Use Expert mode for complete manifest control. You can return to Basic mode at any time.</p></div>
               </aside>
             </div>
           </section>
 
           <section class="guide-pane" id="review-step" data-step="review" hidden aria-labelledby="review-step-title">
             <h2 id="review-step-title" class="sr-only">Step 3: Review</h2>
+            <aside class="step-guide" data-guide-panel="review" aria-label="Basic mode guide for step 3: Review">
+              <div class="step-guide-copy">
+                <p class="eyebrow">Basic mode · Step 3 of 4</p>
+                <h2>Let’s double-check everything</h2>
+                <p>Review validates the package, checks this machine, and shows exactly what the installer will change on the target PC. Fix anything flagged in red — the Build button stays disabled until review comes back clean.</p>
+              </div>
+              <div class="step-guide-checklist">
+                <div class="step-guide-head"><span>Before you build</span><span class="status-pill" data-guide-count>0 of 2</span></div>
+                <ul>
+                  <li data-req="review-valid"><span class="req-icon" aria-hidden="true"></span>Package definition is valid</li>
+                  <li data-req="review-ready"><span class="req-icon" aria-hidden="true"></span>Review reports no blocking issues</li>
+                </ul>
+                <p class="help step-guide-blocked" data-guide-blocked>Fix the blocking issues above — the Build button stays disabled until review passes.</p>
+              </div>
+            </aside>
             <div class="review-toolbar"><div><h2>Pre-build review</h2><p id="review-status" class="help">Checking the package, build machine, and install plan…</p></div><button id="refresh-review" class="button secondary small" type="button">Run checks again</button></div>
             <div id="review-issues" class="issue-list" aria-live="polite"></div>
             <div class="lower-grid">
@@ -236,6 +287,18 @@
 
           <section class="guide-pane" id="build-step" data-step="build" hidden aria-labelledby="build-step-title">
             <h2 id="build-step-title" class="sr-only">Step 4: Build</h2>
+            <aside class="step-guide" data-guide-panel="build" aria-label="Basic mode guide for step 4: Build">
+              <div class="step-guide-copy">
+                <p class="eyebrow">Basic mode · Step 4 of 4</p>
+                <h2>Build your installer</h2>
+                <p>Press Build installer and watch the phases below. AppWrap re-checks the package one last time before touching the compiler.</p>
+              </div>
+              <ul class="step-guide-notes">
+                <li>AppWrap validates the package, then reads and hashes your files.</li>
+                <li>It signs the payload with your local key — the private key never leaves this PC — and writes a reproducible receipt next to the installer.</li>
+                <li>If something fails, the log names the exact setting to fix. Run it again as many times as you need.</li>
+              </ul>
+            </aside>
             <section class="panel build-console" aria-labelledby="progress-heading">
               <div class="panel-heading"><div><h2 id="progress-heading">Build progress</h2><p id="build-stage">Ready when you are.</p></div><span id="build-state" class="status-pill">Not started</span></div>
               <progress id="build-progress" max="100" value="0" aria-label="Installer build progress"></progress>
@@ -257,6 +320,76 @@
           <div class="lower-grid" id="files-grid">
             <section id="files-section" class="panel" aria-labelledby="preview-heading"><div class="panel-heading"><div><h2 id="preview-heading">Virtual filesystem</h2><p>Read-only preview. Simulation never changes Windows.</p></div><span id="preview-summary" class="muted"></span></div><div id="preview-tree" class="tree" role="tree" aria-label="Installation preview"></div></section>
             <section id="builds-section" class="panel" aria-labelledby="recommend-heading"><div class="panel-heading"><div><h2 id="recommend-heading">Local recommendations</h2><p>Explainable, on-device suggestions.</p></div></div><div id="recommendations" class="recommendations"><p class="muted">Validate a package to generate recommendations.</p></div></section>
+          </div>
+        </section>
+
+        <section id="ide-view" class="ide-view" hidden aria-label="Installer Studio IDE">
+          <div class="ide-grid" id="ide-grid">
+            <aside class="ide-explorer" aria-label="Project explorer">
+              <div class="ide-pane-header"><span>Explorer</span><button class="icon-button ide-collapse-button" id="ide-collapse-explorer" type="button" aria-label="Collapse explorer" aria-expanded="true" title="Collapse explorer (Ctrl+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg></button></div>
+              <div class="ide-explorer-body">
+                <h3 class="ide-section-title">Package</h3>
+                <dl class="ide-package-rows" id="ide-package-rows">
+                  <div><dt>Name</dt><dd id="ide-row-name">—</dd></div>
+                  <div><dt>Version</dt><dd id="ide-row-version">—</dd></div>
+                  <div><dt>Publisher</dt><dd id="ide-row-publisher">—</dd></div>
+                  <div><dt>Format</dt><dd id="ide-row-format">—</dd></div>
+                  <div><dt>Source folder</dt><dd id="ide-row-source" class="wrap">—</dd></div>
+                  <div><dt>Output</dt><dd id="ide-row-output" class="wrap">—</dd></div>
+                  <div><dt>Signing</dt><dd id="ide-row-signing">—</dd></div>
+                </dl>
+                <h3 class="ide-section-title">Install preview</h3>
+                <div class="ide-files-slot" id="ide-files-slot"><!-- virtual filesystem panel moved here in Expert mode --></div>
+              </div>
+            </aside>
+            <div class="ide-splitter" id="split-explorer" role="separator" aria-orientation="vertical" aria-label="Resize explorer" aria-valuemin="160" aria-valuemax="480" aria-valuenow="250" tabindex="0"></div>
+            <div class="ide-center" id="ide-center">
+              <div class="ide-tabs" role="tablist" aria-label="Documents">
+                <button class="ide-tab active" role="tab" type="button" id="ide-tab-manifest" data-ide-tab="manifest" aria-selected="true" aria-controls="ide-doc-manifest">Manifest</button>
+                <button class="ide-tab" role="tab" type="button" id="ide-tab-build" data-ide-tab="build" aria-selected="false" aria-controls="ide-doc-build">Build settings</button>
+                <button class="ide-tab" role="tab" type="button" id="ide-tab-receipt" data-ide-tab="receipt" aria-selected="false" aria-controls="ide-doc-receipt">Receipt</button>
+                <span class="ide-tabs-spacer"></span>
+                <button id="ide-run-checks" class="button secondary small" type="button">Run checks</button>
+                <button id="ide-build" class="button primary small" type="button">Build installer</button>
+              </div>
+              <div class="ide-docs">
+                <div class="ide-doc active" id="ide-doc-manifest" role="tabpanel" aria-labelledby="ide-tab-manifest"></div>
+                <div class="ide-doc" id="ide-doc-build" role="tabpanel" aria-labelledby="ide-tab-build" hidden></div>
+                <div class="ide-doc" id="ide-doc-receipt" role="tabpanel" aria-labelledby="ide-tab-receipt" hidden></div>
+              </div>
+            </div>
+            <div class="ide-splitter" id="split-right" role="separator" aria-orientation="vertical" aria-label="Resize inspector" aria-valuemin="240" aria-valuemax="560" aria-valuenow="310" tabindex="0"></div>
+            <aside class="ide-right" aria-label="Properties and diagnostics">
+              <div class="ide-pane-header"><span>Inspector</span><button class="icon-button ide-collapse-button" id="ide-collapse-right" type="button" aria-label="Collapse inspector" aria-expanded="true" title="Collapse inspector (Ctrl+Alt+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></div>
+              <div class="ide-right-body">
+                <h3 class="ide-section-title">Properties</h3>
+                <div class="ide-props-slot" id="ide-props-slot"><!-- installer preview panel moved here in Expert mode --></div>
+                <h3 class="ide-section-title">Diagnostics <span id="ide-diag-count" class="status-pill">—</span></h3>
+                <div id="ide-diagnostics" class="issue-list" aria-live="polite"><p class="muted">Run checks to analyze the package on this machine.</p></div>
+                <h3 class="ide-section-title">Build summary</h3>
+                <div class="ide-summary-slot" id="ide-summary-slot"><!-- build summary panel moved here in Expert mode --></div>
+                <h3 class="ide-section-title">Local recommendations</h3>
+                <div class="ide-rec-slot" id="ide-rec-slot"><!-- recommendations panel moved here in Expert mode --></div>
+              </div>
+            </aside>
+            <div class="ide-splitter ide-splitter-h" id="split-console" role="separator" aria-orientation="horizontal" aria-label="Resize output console" aria-valuemin="80" aria-valuemax="420" aria-valuenow="170" tabindex="0"></div>
+            <section class="ide-console" id="ide-console" aria-label="Build output">
+              <div class="ide-console-head">
+                <div class="ide-console-tabs" role="tablist" aria-label="Output views">
+                  <button class="ide-chip active" role="tab" type="button" data-ide-console="output" aria-selected="true">Output</button>
+                  <button class="ide-chip" role="tab" type="button" data-ide-console="receipts" aria-selected="false">Receipts</button>
+                </div>
+                <span id="ide-stage" class="ide-stage">Idle</span>
+                <div class="ide-console-actions">
+                  <button class="ide-chip" type="button" data-ide-filter="all" aria-pressed="true">All</button>
+                  <button class="ide-chip" type="button" data-ide-filter="errors" aria-pressed="false">Errors</button>
+                  <button id="ide-clear-log" class="ide-chip" type="button">Clear</button>
+                  <button class="icon-button ide-collapse-button" id="ide-collapse-console" type="button" aria-label="Collapse output console" aria-expanded="true" title="Collapse output console (Ctrl+J)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>
+                </div>
+              </div>
+              <pre id="ide-log" tabindex="0" aria-label="Build output log">No build has run in this session.</pre>
+              <div id="ide-console-receipts" class="ide-console-receipts" role="tabpanel" hidden><p class="muted">No builds recorded on this machine yet.</p></div>
+            </section>
           </div>
         </section>
 

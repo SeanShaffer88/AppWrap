@@ -233,6 +233,7 @@ async function validateManifest(quiet = false) {
     $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Configuration is valid</strong><small>Ready to build your installer.</small></span>';
     $('compiler-status').textContent = 'All changes saved';
     if (!quiet) toast('Manifest validated.');
+    window.AppWrapStudio?.refreshGuide?.();
     return manifest;
   } catch (error) {
     state.manifest = null;
@@ -241,6 +242,7 @@ async function validateManifest(quiet = false) {
     $('preview-validation').className = 'validation-banner invalid';
     $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">!</span><span><strong>Configuration needs attention</strong><small>Review the package definition.</small></span>';
     $('compiler-status').textContent = 'Changes need review';
+    window.AppWrapStudio?.refreshGuide?.();
     throw error;
   }
 }
@@ -324,7 +326,7 @@ function compileRequest() {
     format: $('manifest-format').value,
     sourceRoot: $('source-root').value.trim(),
     output: $('output-path').value.trim(),
-    runtimeTemplate: $('runtime-template').value.trim() || null,
+    runtimeTemplate: $('runtime-template').value.trim(),
     signingKey: $('signing-key').value.trim(),
     keyId: $('key-id').value.trim() || 'release',
     hardwareId: $('hardware-id').value.trim() || null,
