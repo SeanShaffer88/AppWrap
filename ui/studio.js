@@ -21,6 +21,23 @@
   const stepTitles = { package: 'Package', configure: 'Configure', review: 'Review', build: 'Build' };
   const blockingSteps = ['package', 'configure', 'review'];
   const versionPattern = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+  const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+  // Rust dialogs return verbatim Windows paths (\\?\E:\… style prefixes).
+  // Strip the prefix for display when the normalized path stays reasonably short.
+  function displayPath(path) {
+    const text = String(path || '');
+    const PREFIX = '\\\\?\\';
+    if (!text.startsWith(PREFIX)) return text;
+    const rest = text.slice(PREFIX.length);
+    const UNC = 'UNC\\';
+    let normalized;
+    if (rest.toUpperCase().startsWith(UNC)) {
+      normalized = '\\\\' + rest.slice(UNC.length);
+    } else {
+      normalized = rest;
+    }
+    return normalized.length <= 240 ? normalized : text;
+  }
   function reviewReady() {
     const analysis = studio.analysis;
     return Boolean(analysis) && (analysis.errorCount ?? 1) === 0 && !(analysis.issues || []).some((item) => item.code === 'output-exists');
@@ -112,7 +129,7 @@
     });
     document.body.classList.remove('nav-open');
     $('sidebar-toggle').setAttribute('aria-expanded', 'true');
-    $('header-build-label').textContent = step === 'build' ? 'Build again' : 'Review & build';
+    $('header-build-label').textContent = step === 'build' ? (studio.currentReceipt ? 'Build again' : 'Build installer') : 'Review & build';
     if (options.scroll !== false) $('main-content').scrollTo({ top: 0, behavior: 'smooth' });
     if (step === 'review') refreshReview();
     if (step === 'configure') scanSource(true);
@@ -177,6 +194,7 @@
         toast(`Finish ${stepTitles[blockingSteps[blocked]]} first — ${missing.label}.`, true);
         return;
       }
+      if (studio.step === 'build') { build(); return; }
     }
     go('review');
     refreshReview();
@@ -361,10 +379,10 @@
     try {
       studio.sourceScan = await invoke('scan_source_folder', { sourceRoot: root });
       const count = studio.sourceScan.files.length;
-      $('source-summary').textContent = count ? `${count} files · ${bytes(studio.sourceScan.totalBytes)} found locally.` : 'This folder is empty. Add your app files before building.';
+      $('source-summary').textContent = count ? `${plural(count, 'file')} · ${bytes(studio.sourceScan.totalBytes)} found locally.` : 'This folder is empty. Add your app files before building.';
       $('include-files').disabled = !count;
       $('include-files').textContent = count ? `Include all files (${count})` : 'Include all files';
-      if (!quiet && count) toast(`Found ${count} files. Nothing has been added to the package yet.`);
+      if (!quiet && count) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
     } catch (error) {
       studio.sourceScan = null;
       $('source-summary').textContent = errorMessage(error);
@@ -409,26 +427,26 @@
   async function browseSource() {
     const path = await invoke('choose_directory');
     if (!path) return;
-    $('source-root').value = path;
+    $('source-root').value = displayPath(path);
     await scanSource();
   }
   async function browseOutput() {
     const folder = await invoke('choose_directory');
     if (!folder) return;
     const name = `${$('package-name').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp'}-Setup.exe`;
-    $('output-path').value = `${folder.replace(/[\\/]$/, '')}\\${name}`;
+    $('output-path').value = displayPath(`${folder.replace(/[\\/]$/, '')}\\${name}`);
     updatePreview();
   }
   async function browseKey() {
     const path = await invoke('choose_file', { filter: 'Signing keys (*.key)|*.key|All files (*.*)|*.*' });
-    if (path) { $('signing-key').value = path; updatePreview(); }
+    if (path) { $('signing-key').value = displayPath(path); updatePreview(); }
   }
   async function createKey() {
     try {
       const path = $('signing-key').value.trim() || studio.environment?.defaultSigningKey;
       if (!path) throw new Error('Choose where the local signing key should be stored.');
       const result = await invoke('create_signing_key', { path });
-      $('signing-key').value = result.path;
+      $('signing-key').value = displayPath(result.path);
       updatePreview();
       toast(result.created ? 'Signing key created locally. Keep a secure backup.' : 'This signing key is valid and ready to use.');
     } catch (error) { toast(errorMessage(error), true); }
@@ -512,7 +530,7 @@
     $('review-status').textContent = analysis.errorCount ? `${analysis.errorCount} blocking issue${analysis.errorCount === 1 ? '' : 's'} must be fixed. ${analysis.warningCount} warning${analysis.warningCount === 1 ? '' : 's'} to review.` : `Ready to build. ${analysis.warningCount} non-blocking warning${analysis.warningCount === 1 ? '' : 's'}.`;
     $('compatibility-badge').textContent = analysis.errorCount ? 'Action needed' : 'Compatible';
     $('compatibility-badge').className = `status-pill ${analysis.errorCount ? 'error' : 'good'}`;
-    $('compatibility-content').innerHTML = `<dl class="detail-list"><div><dt>Build machine</dt><dd>Windows ${escapeHtml(analysis.osVersion)} · ${escapeHtml(analysis.architecture)}</dd></div><div><dt>Package targets</dt><dd>${escapeHtml(analysis.architectures.join(', '))}</dd></div><div><dt>WebView2</dt><dd>${analysis.webview2Available ? 'Detected' : 'Not detected'}</dd></div><div><dt>Payload</dt><dd>${analysis.files.length} files · ${bytes(analysis.totalBytes)}</dd></div><div><dt>Network</dt><dd>${analysis.networkRequired ? 'May be required on the target PC' : 'No network requirement detected'}</dd></div></dl>`;
+    $('compatibility-content').innerHTML = `<dl class="detail-list"><div><dt>Build machine</dt><dd>Windows ${escapeHtml(analysis.osVersion)} · ${escapeHtml(analysis.architecture)}</dd></div><div><dt>Package targets</dt><dd>${escapeHtml(analysis.architectures.join(', '))}</dd></div><div><dt>WebView2</dt><dd>${analysis.webview2Available ? 'Detected' : 'Not detected'}</dd></div><div><dt>Payload</dt><dd>${plural(analysis.files.length, 'file')} · ${bytes(analysis.totalBytes)}</dd></div><div><dt>Network</dt><dd>${analysis.networkRequired ? 'May be required on the target PC' : 'No network requirement detected'}</dd></div></dl>`;
     $('install-plan').innerHTML = analysis.changes.length ? `<ul>${analysis.changes.map((change) => `<li><strong>${escapeHtml(change.action)}</strong> ${escapeHtml(change.target)}<br><span class="help">${escapeHtml(change.detail)}</span></li>`).join('')}</ul>` : '<p class="muted">No payload files are declared. Include files in Configure before building.</p>';
     $('recovery-plan').innerHTML = `<h3>Uninstall</h3><ul>${analysis.uninstallPlan.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><h3>Rollback</h3><ul>${analysis.rollbackPlan.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
     refreshGuide();
@@ -543,7 +561,7 @@
       ['welcome', 'Welcome', `<h3>Install ${escapeHtml(manifest.package.name)}</h3><p class="lede">${escapeHtml(manifest.package.description)}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher)}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml((manifest.install.architectures || ['x64']).join(', '))}</strong></div><div class="summary-item"><span>Install scope</span><strong>${manifest.install.default_scope === 'per_machine' ? 'All users' : 'Current user'}</strong></div></div><p class="help">Preview only — no files or Windows settings are changed.</p>`],
       ['components', 'Components', `<h3>Choose components</h3><p class="lede">Required components are selected automatically. Optional components appear only when their conditions match.</p>${(manifest.components || []).map((component) => `<div class="component-card"><input type="checkbox" ${component.default ? 'checked' : ''} ${component.required ? 'disabled' : ''} aria-label="${escapeHtml(component.name || component.id)}"><label><strong>${escapeHtml(component.name || component.id)}</strong><small>${component.required ? 'Required' : 'Optional'}${component.depends_on?.length ? ` · Requires ${escapeHtml(component.depends_on.join(', '))}` : ''}</small></label></div>`).join('') || '<p class="muted">This package has no optional components.</p>'}`],
       ['path', 'Location', `<h3>Installation location</h3><p class="lede">The installed app’s folder is separate from the build-machine source folder.</p><label class="field-label">Destination folder<input type="text" value="${escapeHtml(defaultInstallDirectory(manifest, manifest.install.default_scope))}" readonly></label><div class="scope-options"><label class="scope-card"><input type="radio" ${manifest.install.default_scope !== 'per_machine' ? 'checked' : ''} disabled> Current user</label><label class="scope-card"><input type="radio" ${manifest.install.default_scope === 'per_machine' ? 'checked' : ''} disabled> All users</label></div>`],
-      ['ready', 'Review', `<h3>Ready to install</h3><p class="lede">The final installer screen summarizes the planned changes before the user selects Install.</p><ul class="check-list"><li>${manifest.files?.length || 0} payload files</li><li>${manifest.components?.length || 0} components</li><li>${manifest.actions?.length || 0} custom actions</li><li>${manifest.prerequisites?.length || 0} prerequisites</li></ul>`],
+      ['ready', 'Review', `<h3>Ready to install</h3><p class="lede">The final installer screen summarizes the planned changes before the user selects Install.</p><ul class="check-list"><li>${plural(manifest.files?.length || 0, 'payload file')}</li><li>${plural(manifest.components?.length || 0, 'component')}</li><li>${plural(manifest.actions?.length || 0, 'custom action')}</li><li>${plural(manifest.prerequisites?.length || 0, 'prerequisite')}</li></ul>`],
       ['progress', 'Progress', '<h3>Installing</h3><p class="lede">The real installer reports the current stage, files completed, bytes written, and health events.</p><progress max="100" value="42" style="width:100%" aria-label="Example installation progress"></progress><p class="help">Example: Verifying archive · 42%</p>'],
       ['finish', 'Finish', '<h3>Installation complete</h3><div class="finish-hero"><span class="finish-check">✓</span><p class="lede">The real installer offers a launch option, finish actions, and a link to local logs.</p></div>'],
     ];
@@ -692,7 +710,7 @@
     if (!receipt) return;
     $('receipt-panel').hidden = false;
     ideRenderReceipts();
-    $('receipt-summary').innerHTML = `<dl class="detail-list"><div><dt>Build ID</dt><dd>${escapeHtml(receipt.buildId)}</dd></div><div><dt>Created</dt><dd>${escapeHtml(receipt.createdAt)}</dd></div><div><dt>Inputs</dt><dd>${receipt.inputs.inputFiles.length} files hashed · manifest ${escapeHtml(receipt.inputs.manifestSha256.slice(0, 16))}…</dd></div><div><dt>Toolchain</dt><dd>AppWrap ${escapeHtml(receipt.toolchain.appVersion || 'unknown')} · ${escapeHtml(receipt.toolchain.rustVersion || 'Rust')}</dd></div><div><dt>Output SHA-256</dt><dd>${escapeHtml(receipt.outputs.installerSha256)}</dd></div><div><dt>Receipt file</dt><dd>${escapeHtml(studio.receiptPath || 'Not saved')}</dd></div></dl>`;
+    $('receipt-summary').innerHTML = `<dl class="detail-list"><div><dt>Build ID</dt><dd>${escapeHtml(receipt.buildId)}</dd></div><div><dt>Created</dt><dd>${escapeHtml(receipt.createdAt)}</dd></div><div><dt>Inputs</dt><dd>${plural(receipt.inputs.inputFiles.length, 'file')} hashed · manifest ${escapeHtml(receipt.inputs.manifestSha256.slice(0, 16))}…</dd></div><div><dt>Toolchain</dt><dd>AppWrap ${escapeHtml(receipt.toolchain.appVersion || 'unknown')} · ${escapeHtml(receipt.toolchain.rustVersion || 'Rust')}</dd></div><div><dt>Output SHA-256</dt><dd>${escapeHtml(receipt.outputs.installerSha256)}</dd></div><div><dt>Receipt file</dt><dd>${escapeHtml(studio.receiptPath || 'Not saved')}</dd></div></dl>`;
   }
   async function build() {
     if (state.busy) return;
@@ -730,6 +748,8 @@
       if (!studio.log.some((line) => line.includes('Build complete'))) buildPhase('complete');
       const receipt = await makeReceipt(result);
       studio.currentReceipt = receipt;
+      const buildAgainLabel = $('header-build-label');
+      if (buildAgainLabel && studio.step === 'build') buildAgainLabel.textContent = 'Build again';
       rememberReceipt(receipt);
       try { studio.receiptPath = await invoke('save_build_receipt', { output: result.output, receipt: JSON.stringify(receipt, null, 2) }); }
       catch (error) { studio.receiptPath = ''; appendLog(`Receipt could not be saved beside the installer: ${errorMessage(error)}`); }
@@ -1122,7 +1142,7 @@
       const text = $('manifest-editor').value;
       const component = $('manifest-format').value === 'json' ? (JSON.parse(text).components?.[0]?.id || 'core') : (text.match(/\[\[components\]\]\s*\nid\s*=\s*"([^"]+)"/)?.[1] || 'core');
       replaceFiles(studio.sourceScan.files, component);
-      toast(`Added ${studio.sourceScan.files.length} files to the editable package definition.`);
+      toast(`Added ${plural(studio.sourceScan.files.length, 'file')} to the editable package definition.`);
     });
     $('copy-output-path').addEventListener('click', () => copyText($('output-path').value, 'Output path copied.'));
     $('install-scope').addEventListener('change', () => writeInstall('default_scope', $('install-scope').value));
@@ -1174,7 +1194,7 @@
     refreshGuide();
     invoke('studio_environment').then((environment) => {
       studio.environment = environment;
-      if (!$('signing-key').value) $('signing-key').placeholder = environment.defaultSigningKey;
+      if (!$('signing-key').value) $('signing-key').placeholder = displayPath(environment.defaultSigningKey);
       updateConfigureSummary();
     }).catch(() => {});
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
