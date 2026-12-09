@@ -82,7 +82,10 @@ fn join_continuations(lines: &[ProcessedLine]) -> Vec<ProcessedLine> {
             }
             None => line.text.clone(),
         };
-        let origin_line = pending.as_ref().map(|pending| pending.line).unwrap_or(line.line);
+        let origin_line = pending
+            .as_ref()
+            .map(|pending| pending.line)
+            .unwrap_or(line.line);
         let origin_file = pending
             .as_ref()
             .map(|pending| pending.file.clone())

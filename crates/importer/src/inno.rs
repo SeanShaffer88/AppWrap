@@ -167,10 +167,7 @@ fn join_arguments(args: &[String]) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        if arg.is_empty()
-            || arg.chars().any(char::is_whitespace)
-            || arg.contains('"')
-        {
+        if arg.is_empty() || arg.chars().any(char::is_whitespace) || arg.contains('"') {
             out.push('"');
             for ch in arg.chars() {
                 if ch == '"' {
