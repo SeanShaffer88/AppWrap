@@ -14,7 +14,7 @@ Last updated: 2026-12-09.
   - `AppWrap-v1.11.0-x64-Sample-Setup.exe` (10,710,459 bytes) `1f04c0d0b2be5cbf409e350c7b592a19b834aa2846616e245227ae071a5d93bd`
 - Read-only `verify-release.yml` dispatch on main (run `48416698037`, 2026-12-09): **success** — exactly the three expected assets present, all three SHA-256 hashes match.
 - Honest limits: unchanged from v1.10.0 — automation-verified only. No disposable Windows 10/11 end-to-end qualification yet (install/upgrade/rollback/uninstall lifecycle, Elevation, services/firewall, WebView2 rendering, PAF upgrade in the field). The v1.11.0 importer is an automation-verified preview; it is not a drop-in replacement for any installer compiler and unsupported behavior blocks rather than passes. Assets are published **unsigned** (no Authenticode certificate); the Setup and Sample overlays carry Ed25519 signatures.
-- The workflow's post-publish notes step could not push its record to protected `main` and could not open the fallback PR (missing `pull-requests: write` in the workflow permissions); the record was added manually in the follow-up PR and `pull-requests: write` was added to `release-v1.11.0.yml` there for future derivations.
+- The workflow's post-publish notes step pushed its auto-generated release record to protected `main` as designed (`00a36bc`, "docs: record v1.11.0 release in development notes [skip ci]"). This VERIFICATION.md entry was added in the follow-up PR.
 
 ## v1.10.0 release
 
