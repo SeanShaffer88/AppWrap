@@ -743,12 +743,9 @@ fn dispatch_tool(name: &str, args: &Value, log: &RunLog) -> Result<Value, Value>
             log,
         ),
         "check_environment" => execute_cli("environment", &[], 60, log),
-        "inspect_installer" => execute_cli(
-            "inspect",
-            &[required_string(args, "installer")?],
-            120,
-            log,
-        ),
+        "inspect_installer" => {
+            execute_cli("inspect", &[required_string(args, "installer")?], 120, log)
+        }
         "check_update" => {
             let mut arguments = vec![required_string(args, "installer")?];
             push_option(
@@ -993,10 +990,9 @@ fn dispatch_tool(name: &str, args: &Value, log: &RunLog) -> Result<Value, Value>
             execute_cli("telemetry", &arguments, 60, log)
         }
         "finish_action" => {
-            let index = optional_u64(args, "index")?
-                .ok_or_else(|| {
-                    json_rpc_error(-32602, "Missing unsigned integer argument: index", None)
-                })?;
+            let index = optional_u64(args, "index")?.ok_or_else(|| {
+                json_rpc_error(-32602, "Missing unsigned integer argument: index", None)
+            })?;
             let mut arguments = vec![required_string(args, "installer")?, index.to_string()];
             if flag(args, "allow_untrusted") {
                 arguments.push("--allow-untrusted".into());
