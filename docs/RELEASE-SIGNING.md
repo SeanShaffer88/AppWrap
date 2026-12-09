@@ -2,7 +2,7 @@
 
 This document describes how AppWrap release artifacts are signed and how anyone
 can verify a published release. v1.3.1 was published **without** Authenticode
-signatures; v1.4.0 is likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
+signatures; v1.4.0 and v1.5.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
 keys, hardware secrets, or passwords to this repository.
 
 ## Artifacts
@@ -66,6 +66,15 @@ jobs:
 
 ## Release status
 
+### v1.5.0
+
+- v1.5.0 assets are published unsigned for the same reason as v1.3.1 and
+  v1.4.0: no Authenticode certificate is available. This document does not claim one.
+- Their integrity can be verified against the SHA-256 hashes recorded in the
+  release notes (and mirrored in docs/VERIFICATION.md).
+- The Setup payload additionally verifies itself through the embedded Ed25519
+  signature before any staging or host mutation occurs.
+
 ### v1.4.0
 
 - v1.4.0 assets are published unsigned for the same reason as v1.3.1: no
@@ -97,9 +106,9 @@ jobs:
 From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
 
 ```powershell
-./scripts/verify-release-assets.ps1 -ReleaseTag v1.4.0 `
-  -ExpectedSetupSha256 4549e33d928590db253f0c4bd53694392cd831386c2ffbaa8d86f63594629149 `
-  -ExpectedPortableSha256 a7eb798987696abedb4a75a4144231e9bb0a272aa9a36fe98922ae30bf180b40
+./scripts/verify-release-assets.ps1 -ReleaseTag v1.5.0 `
+  -ExpectedSetupSha256 <setup SHA-256 from the release notes> `
+  -ExpectedPortableSha256 <portable SHA-256 from the release notes>
 ```
 
 Or without a local Windows machine, dispatch the read-only

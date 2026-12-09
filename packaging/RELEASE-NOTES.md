@@ -1,82 +1,68 @@
-# AppWrap v1.4.0
+# AppWrap v1.5.0
 
-Minor release focused on install-time security hardening, supply-chain and
-release-integrity controls, and interface polish. The release still contains
-exactly two assets.
+Minor release focused on the desktop studio's authoring experience: a guided
+path for first-time package authors and a docked IDE for experts. Both paths
+share the same validated package format, Rust compiler, and review safeguards.
+The release still contains exactly two assets.
 
 ## Included
 
-- `AppWrap-v1.4.0-x64-Setup.exe` — per-user Windows installer.
-- `AppWrap-v1.4.0-x64-Portable.paf.exe` — real PortableApps.com installer with the custom AppWrap left-pane banner; install it and run `AppWrapPortable.exe`.
+- `AppWrap-v1.5.0-x64-Setup.exe` — per-user Windows installer.
+- `AppWrap-v1.5.0-x64-Portable.paf.exe` — real PortableApps.com installer with the custom AppWrap left-pane banner; install it and run `AppWrapPortable.exe`.
 
 ## Added
 
-- **Install policy layer** (`crates/runtime/src/policy.rs`): authorization is
-  centralized into validated install receipts bound to app id and version, with
-  per-user/per-machine scope resolution and signer pinning. Install, finish,
-  update, and rollback all consume the same policy decisions.
-- **End-to-end license enforcement**: the runtime refuses to install a package
-  whose manifest requires license acceptance unless the user accepted in the UI
-  or the caller passed `--accept-license`; acceptance is persisted in the
-  receipt and carried forward into updates. The Studio UI surfaces acceptance
-  through the canonical `licenseAccepted` field.
-- **Release-integrity tooling**: dispatchable `verify-release.yml` workflow
-  (exactly-two-assets, SHA-256, optional Authenticode) and
-  `scripts/verify-release-assets.ps1`; secret-gated `sign-release.yml`
-  Authenticode workflow for future signed releases; dispatchable
-  `inspect-paf.yml` PAF inspection.
-- **DPAPI-protected signing keys** on Windows for locally stored signing keys.
-- **CI accessibility and contrast gates** (`scripts/test-ui-a11y.mjs`,
-  `scripts/test-ui-contrast.mjs`) covering the UI.
-- **Finish-action validation**: finish targets are validated at compile time
-  (token-rooted roots only) and re-validated at execution; URLs are restricted
-  to credential-free http(s). Install-root tokens (`{localappdata}`,
-  `{programfiles}`, `{programdata}`, `{app.id}`, `{version}`) are expanded
-  instead of creating literal folders.
-- **LED dot-matrix progress bars**: the install hero, Studio build, and health
-  dashboard progress bars share a new glowing dot-matrix fill with a sheen
-  animation (disabled under `prefers-reduced-motion`) and forced-colors
-  support.
-
-## Changed
-
-- Runtime hard limits: bounded process output with capped readers, process-tree
-  termination on timeout (`System32` `taskkill /T /F`), ZIP extraction caps
-  (entries/bytes/ratio), capped UI asset reads, and one cached verified archive
-  reader per loaded package.
-- Studio analysis commands run off the UI thread; helper executables resolve
-  from the system directory; signing-key ACLs are restricted on Windows.
-- All GitHub Actions are pinned to immutable commit SHAs.
-- Atomic file writes are centralized (`journal::atomic_write_bytes`): a unique
-  `create_new` temporary beside the destination, fsync before rename, and
-  unlink on failure. The install journal, service atomic writes, and staged
-  payload copies all use it; stranded temporary files are removed on failure
-  and staging directories are deleted on rollback.
-
-## Fixed
-
-- License UI field is now the canonical `licenseAccepted` end to end.
-- Assorted CI-stability fixes across format gates, the finish-target test
-  fixtures, and the Tauri `app.state()` import in the Studio backend.
-- Removed tracked .NET build output from the repository and ignored `bin/obj`.
+- **Basic-mode guided wizard**: plain-language steps with per-step checklists,
+  a live "n of m" counter, and hard gating — Continue stays disabled and
+  later steps stay locked until the required items pass. A first-run chooser
+  explains the two working modes.
+- **Basic/Expert switch**: a header toggle (persisted) flips the studio
+  between the guided wizard and Expert at any time. Both modes run locally;
+  neither requires an account or a network service.
+- **Maximized window**: the studio starts maximized on first launch.
+- **Expert IDE workspace** (Phase 1): docked layout inside the Expert view —
+  - left: package explorer with live metadata (name, version, publisher,
+    format, source, output, signing state) and the virtual filesystem preview;
+  - center: tabbed documents — Manifest (visual/TOML), Build settings (Files,
+    output & signing), Receipt (result card + reproducible receipt);
+  - right: Properties & Diagnostics inspector — installer preview, diagnostics
+    from `analyze_package` with an errors/warnings count pill, build summary,
+    and local recommendations;
+  - bottom: Output/Receipts console — mirrored build log with an All/Errors
+    filter, stage line, clear button, and a receipts history view.
+  - Panes resize via pointer or keyboard splitters (Shift for larger steps,
+    Home/End for the limits) and collapse via Ctrl+B (explorer), Ctrl+J
+    (console), Ctrl+Alt+B (inspector). Ctrl+1/2/3 switch documents (arrow
+    keys supported), Ctrl+Shift+B builds. Layout, splitter sizes, collapsed
+    state, and the active tab persist locally.
+- **Build safeguards in the IDE**: diagnostics block the build until
+  `analyze_package` reports no errors; "Go to setting" jumps to the Manifest
+  or Build settings document and focuses the offending field; a clean Expert
+  build auto-activates the Receipt document and lists the fresh receipt in
+  the console Receipts view.
+- **Sidebar mapping in Expert mode**: Package → Manifest, Configure → Build
+  settings, Build → Receipt, Review → Diagnostics flash — the wizard chrome
+  stays consistent with the IDE.
 
 ## Engineering safeguards
 
-- Overlay presence probing remains explicitly non-authenticating; package
-  loading continues to verify the runtime hash, archive hash, manifest hash,
-  and embedded Ed25519 signature before use.
+- All GitHub Actions remain pinned to immutable commit SHAs; the
+  tag-guarded release workflow rebuilds both assets, verifies the Setup
+  overlay and PAF structure/banner, uploads only the two allowed files, and
+  appends SHA-256 hashes to these notes at publish time.
 - v1.3.0 and v1.3.1 release assets are immutable and remain unsigned; v1.4.0
-  is likewise published **without** Authenticode (no certificate is
-  available), and the Setup overlay uses Ed25519.
-- The portable launcher, official PortableApps.com Installer 3.9.26 pin,
-  compiled-banner hash check, and exactly-two-asset publication set are
-  unchanged; all workflows pin actions to immutable commits.
+  and v1.5.0 are likewise published **without** Authenticode (no certificate
+  is available), and the Setup overlay uses Ed25519.
+- Exactly-two-asset publication set and the official PortableApps.com
+  Installer pin are unchanged.
 
 ## Verification
 
-- Linux and Windows Rust checks cover formatting, core/compiler/runtime/service/
-  CLI tests, Clippy, MSVC release builds, CLI/MCP stdio, the portable-launcher
-  lifecycle, the a11y and contrast gates, and the packaging test suite.
+- Basic wizard and Expert IDE are covered by dedicated linkedom harnesses
+  running the real UI sources (checklist gating, panel relocation round-trip,
+  diagnostics rendering, splitter persistence, build gating, mode switch) in
+  addition to the Linux/Windows Rust suites, CLI/MCP stdio tests, portable
+  launcher lifecycle, a11y/contrast gates, and packaging tests.
 - The tag-driven Windows release workflow rebuilds both assets, verifies the
   Setup overlay and payload, verifies the PAF structure and compiled custom
   banner, uploads only the two allowed files, appends SHA-256 hashes, and
