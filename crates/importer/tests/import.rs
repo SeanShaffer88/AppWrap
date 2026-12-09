@@ -64,9 +64,14 @@ fn udesktopmascot_converts_cleanly() {
     assert_eq!(
         report.outcome,
         ImportOutcome::Ready,
-        "expected ready, got {:?} with findings: {:#?}",
+        "expected ready, got {:?} with codes={}",
         report.outcome,
-        report.findings
+        report
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
     );
     assert!(report.manifest_valid);
     let manifest = report.manifest.expect("manifest produced");
@@ -193,8 +198,13 @@ fn synthetic_include_is_resolved_and_extends_defines() {
     assert_eq!(
         report.outcome,
         ImportOutcome::Ready,
-        "findings: {:#?}",
-        report.findings
+        "codes={}",
+        report
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
     );
     assert_eq!(report.identity.as_ref().unwrap().version, "1.2.3");
 }
