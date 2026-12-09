@@ -1461,7 +1461,7 @@ fn split_icon_name(raw: &str) -> Option<(ShortcutLocation, String)> {
         ),
         None => return None,
     };
-    let location = match folder.trim_matches('{').trim_end_matches('}').as_str() {
+    let location = match folder.trim_matches('{').trim_end_matches('}') {
         "autoprograms" | "userprograms" | "commonprograms" | "group" => ShortcutLocation::StartMenu,
         "autodesktop" | "userdesktop" | "commondesktop" => ShortcutLocation::Desktop,
         "autostartup" | "userstartup" | "commonstartup" => ShortcutLocation::Startup,

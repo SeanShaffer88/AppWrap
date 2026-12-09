@@ -22,8 +22,14 @@ jobs:
           CARGO_TERM_COLOR: never
         run: |
           set -o pipefail
-          cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher -p appwrap-importer 2>&1 | tee linux-test-output.txt
-          testExit=${PIPESTATUS[0]}
+          # GitHub's bash runs with -eo pipefail: a failing pipeline would
+          # abort the script before the failure dump below. An `if` condition
+          # is exempt from -e, so capture the exit code here instead.
+          if cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher -p appwrap-importer 2>&1 | tee linux-test-output.txt; then
+            testExit=0
+          else
+            testExit=$?
+          fi
           if [ "$testExit" -ne 0 ]; then
             clean=$(sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' linux-test-output.txt)
             printf '%s\n' "$clean" | grep -Ei 'error|failed|panicked|not found|could not compile' | sort -u | head -12 | while IFS= read -r line; do
