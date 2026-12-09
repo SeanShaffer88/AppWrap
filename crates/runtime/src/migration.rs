@@ -19,11 +19,15 @@
 //!    integrations), exactly as if it were an upgrade of an AppWrap install.
 //! 3. **Finalize.** Only after the AppWrap receipt and Apps & Features
 //!    entry are registered and verified does the migration drop the
-//!    CrimsonInstall entry, rename the now-stale `install.json` and
-//!    `Uninstall.exe` (kept, never deleted), and remove the legacy
-//!    "Uninstall <name>" Start Menu shortcut whose target no longer
-//!    exists. A failed migration rolls back to the pre-migration backup;
-//!    the old copy and its uninstaller stay usable.
+//!    CrimsonInstall entry, rename the now-stale `Uninstall.exe` (kept,
+//!    never deleted), and remove the legacy "Uninstall <name>" Start Menu
+//!    shortcut whose target no longer exists. `install.json` is kept in
+//!    place untouched; a verbatim copy is kept in the migration audit
+//!    record. A failed migration compensates in reverse order inside
+//!    `finalize_adoption` (uninstaller renamed back, shortcut restored,
+//!    uninstall key values rewritten from the audit record) and then rolls
+//!    back to the pre-migration backup; the old copy and its uninstaller
+//!    stay usable.
 //!
 //! Unknown folders with no AppWrap receipt are never adopted and never
 //! overwritten: the receipt check in the installer is not bypassed for
@@ -254,7 +258,6 @@ struct HiveCandidate {
     hive: RegistryHive,
     hive_label: &'static str,
     scope_label: &'static str,
-    display_name: String,
     install_location: String,
     uninstall_string: String,
     display_icon: Option<String>,
@@ -310,7 +313,6 @@ pub fn probe_crimson_install(
             hive,
             hive_label,
             scope_label,
-            display_name,
             install_location,
             uninstall_string,
             display_icon: read_string(executor, hive, &key, "DisplayIcon"),
@@ -380,6 +382,19 @@ pub fn probe_crimson_install(
             reasons.push(format!(
                 "the registered DisplayIcon '{icon}' points outside the install folder"
             ));
+        }
+    }
+    if let Some(expected) = &adoption.publisher {
+        if let Some(registered) = candidate
+            .publisher
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            if !registered.eq_ignore_ascii_case(expected) {
+                reasons.push(format!(
+                    "the registered Publisher '{registered}' does not match declared publisher '{expected}'"
+                ));
+            }
         }
     }
 
@@ -485,24 +500,35 @@ pub fn probe_crimson_install(
 }
 
 /// Audit file written to the AppWrap state directory before anything is
-/// renamed, so the pre-migration CrimsonInstall registration can be
-/// inspected (or manually restored) afterwards.
+/// changed, so the pre-migration CrimsonInstall registration can be
+/// inspected (or fully restored) afterwards — by a person, or by
+/// `finalize_adoption` itself when it compensates a failed migration.
 #[derive(Debug, Clone, Serialize)]
 pub struct MigrationBackup {
     pub taken_at: u64,
     pub install_dir: PathBuf,
     pub scope: String,
     pub uninstall_key: String,
+    /// String registry values captured with their original names. Values
+    /// whose types are not strings (e.g. DWORD) are intentionally not
+    /// captured: they cannot be rewritten faithfully from a string.
     pub uninstall_key_values: BTreeMap<String, String>,
+    /// The pre-migration install.json, verbatim (it is kept in place; the
+    /// copy exists so a person can recover or diff it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_json: Option<String>,
 }
 
 /// Finalize adoption after the AppWrap receipt and Apps & Features entry
-/// are in place. Every step is ordered so that a failure keeps exactly one
-/// usable entry and a restorable folder: the CrimsonInstall key is deleted
-/// first (rollback restores the folder and re-registers an AppWrap entry),
-/// then the stale files are renamed aside, then the dead legacy shortcut
-/// is removed. Never deletes install.json or Uninstall.exe data — both are
-/// renamed aside and kept.
+/// are in place. Steps run from least to most destructive — audit record,
+/// rename the stale uninstaller aside (kept, never deleted), back up and
+/// remove the dead legacy shortcut, then delete the CrimsonInstall Apps &
+/// Features entry — and every failure after the audit record is written
+/// compensates in reverse order: the uninstaller is renamed back, the
+/// legacy shortcut is restored from its binary copy, and the uninstall
+/// key values captured in the audit record are written back. Compensation
+/// failures are reported explicitly, never silently. `install.json` is
+/// never renamed or modified; a verbatim copy is kept in the audit record.
 pub fn finalize_adoption(
     executor: &dyn InstallerExecutor,
     candidate: &CrimsonInstallCandidate,
@@ -514,13 +540,13 @@ pub fn finalize_adoption(
         .unwrap_or_default()
         .as_secs();
     // 1. Audit record of the CrimsonInstall registration.
-    let mut values = BTreeMap::new();
     let scope = candidate.scope();
     let hive = if scope == InstallScope::PerMachine {
         RegistryHive::Hklm
     } else {
         RegistryHive::Hkcu
     };
+    let mut values = BTreeMap::new();
     for name in [
         "DisplayName",
         "DisplayVersion",
@@ -536,56 +562,131 @@ pub fn finalize_adoption(
             values.insert(name.to_string(), value);
         }
     }
+    // install.json is kept in place; capture a verbatim copy so the
+    // pre-migration record survives even if the folder is replaced later.
+    let install_json = std::fs::read(candidate.install_dir.join("install.json"))
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let backup = MigrationBackup {
         taken_at: now,
         install_dir: candidate.install_dir.clone(),
         scope: candidate.scope_label.clone(),
         uninstall_key: candidate.uninstall_key.clone(),
         uninstall_key_values: values,
+        install_json,
     };
     let backup_path = state.join("crimson-migration-backup.json");
     let bytes = serde_json::to_vec_pretty(&backup).map_err(Error::from)?;
     executor.write_bytes(&backup_path, &bytes)?;
 
-    // 2. Drop the CrimsonInstall Apps & Features entry; the AppWrap entry
-    //    (already registered) replaces it. Missing is fine.
-    let key_name = candidate
-        .uninstall_key
-        .rsplit('\\')
-        .next()
-        .unwrap_or(&candidate.program_name)
-        .to_string();
-    executor.delete_uninstall_key(&key_name, scope)?;
-
-    // 3. Rename the stale CrimsonInstall bookkeeping aside (kept for audit).
-    let install_json = candidate.install_dir.join("install.json");
-    if install_json.is_file() {
-        executor.rename(
-            &install_json,
-            &candidate
-                .install_dir
-                .join(format!("install.json.crimsoninstall-migrated-{now}")),
-        )?;
-    }
-    let uninstaller = candidate.install_dir.join("Uninstall.exe");
-    if uninstaller.is_file() {
-        executor.rename(
-            &uninstaller,
-            &candidate
-                .install_dir
-                .join(format!("Uninstall.exe.crimsoninstall-migrated-{now}")),
-        )?;
-    }
-
-    // 4. Remove the legacy Start Menu uninstaller shortcut whose target
-    //    just moved. Main-program shortcuts keep working and stay put.
-    if let Ok(programs) = platform::start_menu_directory(scope) {
-        let legacy = programs
+    // The legacy shortcut's binary form is copied into state before it is
+    // removed, so compensation restores the exact original, not an
+    // approximation.
+    let legacy_shortcut = platform::start_menu_directory(scope).ok().map(|programs| {
+        programs
             .join(&candidate.program_name)
-            .join(format!("Uninstall {}.lnk", candidate.program_name));
-        if legacy.is_file() {
-            executor.remove_file(&legacy)?;
+            .join(format!("Uninstall {}.lnk", candidate.program_name))
+    });
+    let legacy_shortcut_backup = state.join("crimson-legacy-uninstall-shortcut.lnk");
+
+    let mut uninstaller_aside: Option<PathBuf> = None;
+    let mut legacy_shortcut_removed = false;
+    let mut crimson_key_deleted = false;
+
+    let outcome = (|| -> Result<()> {
+        // 2. Rename the stale CrimsonInstall uninstaller aside (kept for audit).
+        let uninstaller = candidate.install_dir.join("Uninstall.exe");
+        if uninstaller.is_file() {
+            let aside = candidate
+                .install_dir
+                .join(format!("Uninstall.exe.crimsoninstall-migrated-{now}"));
+            executor.rename(&uninstaller, &aside)?;
+            uninstaller_aside = Some(aside);
         }
+
+        // 3. Back up, then remove the legacy Start Menu uninstaller shortcut
+        //    whose target just moved. Main-program shortcuts keep working.
+        if let Some(legacy) = &legacy_shortcut {
+            if legacy.is_file() {
+                executor.copy_file(legacy, &legacy_shortcut_backup)?;
+                executor.remove_file(legacy)?;
+                legacy_shortcut_removed = true;
+            }
+        }
+
+        // 4. Drop the CrimsonInstall Apps & Features entry; the AppWrap entry
+        //    (already registered) replaces it. Missing is fine. Done last so
+        //    that every compensable step has already succeeded or undone.
+        let key_name = candidate
+            .uninstall_key
+            .rsplit('\\')
+            .next()
+            .unwrap_or(&candidate.program_name)
+            .to_string();
+        executor.delete_uninstall_key(&key_name, scope)?;
+        crimson_key_deleted = true;
+        Ok(())
+    })();
+
+    if let Err(error) = outcome {
+        // Compensate in reverse order of what happened. Every step here is
+        // best effort; whatever could not be undone is listed explicitly.
+        let mut undone = Vec::new();
+        let mut failed = Vec::new();
+        if crimson_key_deleted {
+            if backup.uninstall_key_values.is_empty() {
+                failed.push(
+                    "restore the CrimsonInstall uninstall key: the audit record captured no string values to restore (the key was deleted); re-create it with the CrimsonInstall installer or from an export".to_string(),
+                );
+            }
+            for (name, value) in &backup.uninstall_key_values {
+                match executor.write_registry(
+                    hive,
+                    &candidate.uninstall_key,
+                    name,
+                    &appwrap_core::manifest::RegistryValue::String(value.clone()),
+                ) {
+                    Ok(()) => {}
+                    Err(err) => failed.push(format!(
+                        "restore the CrimsonInstall uninstall value '{name}': {err}"
+                    )),
+                }
+            }
+            if failed.is_empty() && !backup.uninstall_key_values.is_empty() {
+                undone.push("the CrimsonInstall Apps & Features entry");
+            }
+        }
+        if legacy_shortcut_removed {
+            if let Some(legacy) = &legacy_shortcut {
+                match executor.copy_file(&legacy_shortcut_backup, legacy) {
+                    Ok(()) => undone.push("the legacy Start Menu shortcut"),
+                    Err(err) => {
+                        failed.push(format!("restore the legacy Start Menu shortcut: {err}"))
+                    }
+                }
+            }
+        }
+        if let Some(aside) = &uninstaller_aside {
+            match executor.rename(aside, &candidate.install_dir.join("Uninstall.exe")) {
+                Ok(()) => undone.push("Uninstall.exe"),
+                Err(err) => failed.push(format!("restore Uninstall.exe: {err}")),
+            }
+        }
+        let mut message = format!("finalizing the CrimsonInstall migration failed: {error}");
+        if !undone.is_empty() {
+            message.push_str(&format!("; restored: {}", undone.join(", ")));
+        }
+        if !failed.is_empty() {
+            message.push_str(&format!(
+                "; could not restore:\n- {}",
+                failed.join("\n- ")
+            ));
+        }
+        message.push_str(&format!(
+            ". The pre-migration registration is preserved at {}",
+            backup_path.display()
+        ));
+        return Err(Error::message(message));
     }
 
     sink.emit(crate::model::InstallEvent::Log {
@@ -602,8 +703,9 @@ pub fn finalize_adoption(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::NullSink;
+    use crate::model::{NullSink, PlannedAction};
     use crate::sink::{from_mode, ExecutionMode};
+    use appwrap_core::manifest::RegistryValue;
 
     fn test_candidate() -> CrimsonInstallCandidate {
         CrimsonInstallCandidate {
@@ -735,12 +837,9 @@ mod tests {
             "the crimson Apps & Features entry is planned for removal: {operations:?}"
         );
         assert_eq!(
-            operations
-                .iter()
-                .filter(|operation| **operation == "rename")
-                .count(),
-            2,
-            "install.json and Uninstall.exe are renamed aside: {operations:?}"
+            operations.iter().filter(|operation| **operation == "rename").count(),
+            1,
+            "only the stale Uninstall.exe is renamed aside; install.json stays: {operations:?}"
         );
         assert!(actions
             .iter()
@@ -749,6 +848,325 @@ mod tests {
             .target
             .contains("Uninstall.exe.crimsoninstall-migrated-")));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const USER_UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TrayNote";
+    const MACHINE_UNINSTALL: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TrayNote";
+
+    fn probe_label(probe: &CrimsonInstallProbe) -> String {
+        match probe {
+            CrimsonInstallProbe::NotFound => "NotFound".to_string(),
+            CrimsonInstallProbe::Present(_) => "Present".to_string(),
+            CrimsonInstallProbe::Rejected { reasons } => format!("Rejected({reasons:?})"),
+        }
+    }
+
+    fn write_install_json(install_dir: &Path, scope: &str, publisher: &str, version: &str) {
+        let record = serde_json::json!({
+            "program_name": "TrayNote",
+            "exe_name": "TrayNote.exe",
+            "install_dir": install_dir.to_string_lossy(),
+            "scope": scope,
+            "publisher": publisher,
+            "version": version,
+            "files": ["TrayNote.exe", "Uninstall.exe"],
+            "associations": [{"extension": ".traynote", "prog_id": "TrayNote.Document"}],
+            "desktop_shortcut": true,
+            "start_menu_shortcut": true,
+            "autostart": false,
+        });
+        let bytes = serde_json::to_vec_pretty(&record).expect("install.json serializes");
+        std::fs::write(install_dir.join("install.json"), bytes).expect("install.json written");
+    }
+
+    fn write_crimson_fixture(label: &str) -> (PathBuf, PathBuf) {
+        let root = unique_temp_dir(label);
+        let install_dir = root.join("TrayNote");
+        std::fs::create_dir_all(&install_dir).expect("install dir");
+        std::fs::write(install_dir.join("TrayNote.exe"), b"traynote").expect("main executable");
+        std::fs::write(install_dir.join("Uninstall.exe"), b"uninstaller").expect("uninstaller");
+        write_install_json(&install_dir, "user", "ProTechSean", "1.2.3");
+        (install_dir, root)
+    }
+
+    fn script_entry(
+        executor: &crate::sink::DryRunExecutor,
+        hive: RegistryHive,
+        key: &str,
+        install_dir: &Path,
+        uninstall_string: Option<String>,
+        publisher: Option<String>,
+    ) {
+        let dir = install_dir.to_string_lossy().into_owned();
+        let value = RegistryValue::String;
+        let set = |name: &str, value: RegistryValue| {
+            executor.script_read(hive, key, name, Some(value));
+        };
+        set("DisplayName", value("TrayNote".to_string()));
+        set("InstallLocation", value(dir.clone()));
+        set(
+            "UninstallString",
+            value(uninstall_string.unwrap_or_else(|| format!("\"{dir}\\Uninstall.exe\""))),
+        );
+        set("DisplayIcon", value(format!("{dir}\\TrayNote.exe")));
+        set("DisplayVersion", value("1.2.3".to_string()));
+        if let Some(publisher) = publisher {
+            set("Publisher", value(publisher));
+        }
+    }
+
+    fn script_hkcu_entry(executor: &crate::sink::DryRunExecutor, install_dir: &Path) {
+        script_entry(
+            executor,
+            RegistryHive::Hkcu,
+            USER_UNINSTALL,
+            install_dir,
+            None,
+            Some("ProTechSean".to_string()),
+        );
+    }
+
+    fn declaration(publisher: Option<&str>) -> CrimsonInstallAdoption {
+        CrimsonInstallAdoption {
+            program_name: "TrayNote".into(),
+            exe_name: "TrayNote.exe".into(),
+            publisher: publisher.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn probe_present_for_verified_same_app_install() {
+        let (install_dir, root) = write_crimson_fixture("present");
+        let executor = crate::sink::dry_run_tracer();
+        script_hkcu_entry(&executor, &install_dir);
+
+        match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
+            CrimsonInstallProbe::Present(candidate) => {
+                assert_eq!(candidate.scope_label, "per-user");
+                assert_eq!(candidate.registry_hive, "HKCU");
+                assert_eq!(candidate.install_dir, install_dir);
+                assert_eq!(candidate.version_string, "1.2.3");
+                assert_eq!(candidate.publisher, "ProTechSean");
+                assert_eq!(candidate.uninstall_key, USER_UNINSTALL);
+                assert_eq!(candidate.file_count, 2);
+                assert_eq!(candidate.association_count, 1);
+                assert!(candidate.desktop_shortcut);
+                assert!(candidate.start_menu_shortcut);
+                assert!(!candidate.autostart);
+            }
+            other => panic!("expected a verified candidate, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_declared_publisher_mismatch() {
+        let (install_dir, root) = write_crimson_fixture("publisher-mismatch");
+        let executor = crate::sink::dry_run_tracer();
+        script_hkcu_entry(&executor, &install_dir);
+
+        match probe_crimson_install(&executor, &declaration(Some("OtherCorp"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(joined.contains("publisher"), "reasons: {joined}");
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_registry_publisher_mismatch() {
+        // The install.json publisher is rewritten to agree with the
+        // declaration, so only the registry entry mismatches.
+        let (install_dir, root) = write_crimson_fixture("registry-publisher");
+        write_install_json(&install_dir, "user", "OtherCorp", "1.2.3");
+        let executor = crate::sink::dry_run_tracer();
+        script_entry(
+            &executor,
+            RegistryHive::Hkcu,
+            USER_UNINSTALL,
+            &install_dir,
+            None,
+            Some("ProTechSean".to_string()),
+        );
+
+        match probe_crimson_install(&executor, &declaration(Some("OtherCorp"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(
+                    joined.contains("registered Publisher"),
+                    "reasons: {joined}"
+                );
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_missing_uninstaller() {
+        let (install_dir, root) = write_crimson_fixture("missing-uninstaller");
+        std::fs::remove_file(install_dir.join("Uninstall.exe")).expect("remove uninstaller");
+        let executor = crate::sink::dry_run_tracer();
+        script_hkcu_entry(&executor, &install_dir);
+
+        match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(joined.contains("uninstaller"), "reasons: {joined}");
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_dual_hive_installs() {
+        let (install_dir, root) = write_crimson_fixture("dual-hive");
+        let executor = crate::sink::dry_run_tracer();
+        script_hkcu_entry(&executor, &install_dir);
+        script_entry(
+            &executor,
+            RegistryHive::Hklm,
+            MACHINE_UNINSTALL,
+            &install_dir,
+            None,
+            Some("ProTechSean".to_string()),
+        );
+
+        match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(
+                    joined.contains("per-user and a per-machine"),
+                    "reasons: {joined}"
+                );
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_scope_mismatch() {
+        let (install_dir, root) = write_crimson_fixture("scope-mismatch");
+        // The HKCU entry belongs to a per-user install; install.json claims system.
+        write_install_json(&install_dir, "system", "ProTechSean", "1.2.3");
+        let executor = crate::sink::dry_run_tracer();
+        script_hkcu_entry(&executor, &install_dir);
+
+        match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(joined.contains("scope"), "reasons: {joined}");
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_missing_install_json() {
+        let (install_dir, root) = write_crimson_fixture("missing-install-json");
+        std::fs::remove_file(install_dir.join("install.json")).expect("remove install.json");
+        let executor = crate::sink::dry_run_tracer();
+        script_hkcu_entry(&executor, &install_dir);
+
+        match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(joined.contains("install.json"), "reasons: {joined}");
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_rejects_uninstall_string_outside_the_install_folder() {
+        let (install_dir, root) = write_crimson_fixture("outside-folder");
+        let executor = crate::sink::dry_run_tracer();
+        script_entry(
+            &executor,
+            RegistryHive::Hkcu,
+            USER_UNINSTALL,
+            &install_dir,
+            Some("C:\\elsewhere\\Uninstall.exe".to_string()),
+            Some("ProTechSean".to_string()),
+        );
+
+        match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
+            CrimsonInstallProbe::Rejected { reasons } => {
+                let joined = reasons.join("\n");
+                assert!(
+                    joined.contains("UninstallString"),
+                    "reasons: {joined}"
+                );
+            }
+            other => panic!("expected a rejection, got {}", probe_label(&other)),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finalize_orders_audit_rename_and_key_deletion() {
+        let (install_dir, root) = write_crimson_fixture("finalize-order");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).expect("state dir");
+        let mut candidate = test_candidate();
+        candidate.install_dir = install_dir.clone();
+        let executor = crate::sink::dry_run_tracer();
+
+        finalize_adoption(&executor, &candidate, &state, &NullSink).expect("finalize");
+        let actions = executor.planned_actions();
+        let position = |operation: &str| {
+            actions
+                .iter()
+                .position(|action| action.operation == operation)
+                .unwrap_or_else(|| panic!("{operation} planned: {actions:?}"))
+        };
+        let write = position("write_file");
+        let rename = position("rename");
+        let delete = position("delete_uninstall_key");
+        assert!(
+            write < rename && rename < delete,
+            "audit record must be written first, the uninstaller renamed second, and the crimson key deleted last: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finalize_compensates_when_the_key_deletion_fails() {
+        let (install_dir, root) = write_crimson_fixture("finalize-compensation");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).expect("state dir");
+        let mut candidate = test_candidate();
+        candidate.install_dir = install_dir.clone();
+        let executor = crate::sink::dry_run_tracer();
+        executor.fail_operation("delete_uninstall_key");
+
+        let error = finalize_adoption(&executor, &candidate, &state, &NullSink)
+            .expect_err("finalize must surface the failure");
+        let text = error.to_string();
+        assert!(
+            text.contains("finalizing the CrimsonInstall migration failed"),
+            "{text}"
+        );
+        assert!(text.contains("restored"), "{text}");
+
+        let actions = executor.planned_actions();
+        let renames: Vec<&PlannedAction> = actions
+            .iter()
+            .filter(|action| action.operation == "rename")
+            .collect();
+        assert_eq!(renames.len(), 2, "the aside rename and the rename-back: {actions:?}");
+        assert_eq!(
+            renames[1].target,
+            install_dir.join("Uninstall.exe").to_string_lossy(),
+            "compensation renames the stale uninstaller back: {actions:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

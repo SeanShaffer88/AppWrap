@@ -178,3 +178,28 @@ mode = "dark"
 ```
 
 Built-in UI themes are Nord, Dracula, Catppuccin, and Light. Custom themes may be imported as validated JSON; custom CSS is applied only in the current UI session.
+
+## Migration
+
+A package may declare that it is the same application as an existing CrimsonInstall installation, so updates installed through CrimsonInstall are adopted in place instead of duplicated:
+
+```toml
+[migration.crimson_install]
+program_name = "TrayNote"        # the CrimsonInstall package id / folder name
+exe_name = "TrayNote.exe"        # the main executable CrimsonInstall installed
+publisher = "Example Publisher"  # optional; must match install.json and the registry entry
+```
+
+`[migration.crimson_install]` is an assertion, not a hint. Before anything is changed the runtime verifies, and refuses adoption unless every check passes:
+
+- The Apps & Features (uninstall) entry exists for `program_name` in exactly one hive — per-user (`HKCU`) or per-machine (`HKLM`). Finding both is a rejection.
+- `DisplayName` matches `program_name`; `InstallLocation` names the install folder; `UninstallString` points at the `Uninstall.exe` inside that folder; a registered `DisplayIcon`, when present, stays inside it.
+- The folder exists and contains the `install.json` CrimsonInstall wrote, the `exe_name`, and `Uninstall.exe`.
+- `install.json` parses and agrees on `program_name`, `exe_name`, `install_dir`, and `scope` (the `HKCU`/`HKLM` hive it was found in), and — when declared — `publisher`.
+- When `publisher` is declared, it must also match a non-empty registered `Publisher`.
+
+Anything missing, mismatched, or ambiguous is rejected with every reason listed, and the folder is never adopted or overwritten — the unknown-folder receipt check is not relaxed. A rejected migration behaves exactly like a fresh install of the package.
+
+On a verified match the existing folder becomes the install root: scope, user-chosen location, data, associations, Run entries, and shortcuts are kept; the payload is upgraded in place with a full pre-install backup; and only after the AppWrap receipt and Apps & Features entry are registered does the migration retire the CrimsonInstall entry. `Uninstall.exe` is renamed aside (never deleted) and `install.json` is left untouched — a verbatim copy is kept in the `crimson-migration-backup.json` audit record in the state directory, along with the captured registry values, so the pre-migration registration can be inspected or restored. The legacy Start Menu "Uninstall <name>" shortcut (whose target moved) is removed; main-program shortcuts stay.
+
+A failure before finalize rolls the whole adoption back to the pre-migration backup; a failure inside finalize compensates in reverse order (uninstaller renamed back, shortcut restored from its saved binary copy, uninstall key values rewritten from the audit record) and reports whatever it could not restore explicitly. The CrimsonInstall Apps & Features entry is deleted only after everything else in finalize has succeeded. Use `appwrap --cli migrate <installer.exe>` to preview the verification without installing.

@@ -514,7 +514,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
         // The AppWrap entry is now registered and the receipt written. Only
         // now may the superseded CrimsonInstall entry be retired and the
-        // stale install.json / Uninstall.exe be renamed aside. A failure
+        // stale Uninstall.exe be renamed aside. A failure
         // here rolls the whole adoption back to the pre-migration backup;
         // the old copy and its uninstaller stay usable.
         if let Some(candidate) = &migration_adoption {

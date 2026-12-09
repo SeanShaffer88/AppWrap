@@ -120,6 +120,16 @@ appwrap --cli rollback to Sample-Setup.exe 1.0.0
 
 Updates are discovered from signed local feeds. Rollback never selects a version newer than the installed version.
 
+## Same-app migration from CrimsonInstall
+
+A package that declares `[migration.crimson_install]` (see the manifest reference) can adopt an existing CrimsonInstall installation of the same application in place instead of installing a duplicate:
+
+```powershell
+appwrap --cli migrate Sample-Setup.exe [--json] [--trusted-key hex] [--allow-untrusted]
+```
+
+`migrate` is read-only: it verifies the package, then probes the machine for the declared installation and reports whether it would be adopted — with the verified install folder, scope, and a keep/replace/remove summary in `--json` mode, or every verification failure listed if the installation cannot be adopted. It never modifies registry, files, or the install folder. The actual adoption happens during `install`: the existing folder (including the user's scope, custom location, data, associations, and shortcuts) is upgraded in place, and only after the AppWrap receipt and Apps & Features entry are registered does the installer retire the CrimsonInstall entry. If verification fails, the install proceeds exactly as if the package declared nothing — the unknown-folder receipt check is not relaxed. If the adoption fails part way through, the migration restores the previous installation from its pre-install backup; the old copy and its uninstaller stay usable.
+
 ## Delta and signing
 
 ```powershell

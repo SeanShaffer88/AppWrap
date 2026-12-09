@@ -54,7 +54,8 @@ pub struct CrimsonInstallAdoption {
     /// The main executable file name, verified against install.json and
     /// the install directory before adoption.
     pub exe_name: String,
-    /// Optional publisher check; must match install.json when set.
+    /// Optional publisher check; must match install.json and a non-empty
+    /// registered `Publisher` when set.
     #[serde(default)]
     pub publisher: Option<String>,
 }

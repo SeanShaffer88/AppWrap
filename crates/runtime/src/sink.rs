@@ -21,6 +21,8 @@
 //!   path traverses outside its root is rejected outright.
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -589,6 +591,13 @@ pub struct DryRunExecutor {
     current_step: RefCell<String>,
     /// Cap on cumulative per-entry sleep so large payloads stay fast.
     pacing_spent: RefCell<Duration>,
+    /// Test-only scripted registry reads: `key` is `hive\u{1f}path\u{1f}name`.
+    #[cfg(test)]
+    scripted_reads: RefCell<BTreeMap<String, Option<RegistryValue>>>,
+    /// Test-only injected failures: any `record()` whose operation is in this
+    /// list returns an error instead of a simulated success.
+    #[cfg(test)]
+    fail_operations: RefCell<Vec<String>>,
 }
 
 impl DryRunExecutor {
@@ -611,7 +620,43 @@ impl DryRunExecutor {
             actions: RefCell::new(Vec::new()),
             current_step: RefCell::new("preflight".to_owned()),
             pacing_spent: RefCell::new(Duration::ZERO),
+            #[cfg(test)]
+            scripted_reads: RefCell::new(BTreeMap::new()),
+            #[cfg(test)]
+            fail_operations: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Scripts the value returned by every subsequent read of one registry
+    /// value. Pass `None` to simulate a value that does not exist (the same
+    /// result as an unscripted read).
+    #[cfg(test)]
+    pub fn script_read(
+        &self,
+        hive: RegistryHive,
+        path: &str,
+        name: &str,
+        value: Option<RegistryValue>,
+    ) {
+        let key = format!("{}\u{1f}{}\u{1f}{}", hive.label(), path, name);
+        self.scripted_reads.borrow_mut().insert(key, value);
+    }
+
+    /// Makes every subsequent `record()` for `operation` fail with an
+    /// injected error, so tests can exercise failure and compensation paths.
+    #[cfg(test)]
+    pub fn fail_operation(&self, operation: &str) {
+        self.fail_operations.borrow_mut().push(operation.to_owned());
+    }
+
+    /// Test helper: a dry-run executor as a concrete value, for tests that
+    /// need to script reads or inject failures.
+    #[cfg(test)]
+    pub(crate) fn dry_run_tracer() -> DryRunExecutor {
+        DryRunExecutor::new(ExecutionMode::DryRun {
+            label: "test".to_owned(),
+            record_trace: true,
+        })
     }
 
     /// Path of the scratch buffer. Nothing is ever placed inside it; it
@@ -632,6 +677,19 @@ impl DryRunExecutor {
         bytes: Option<u64>,
         pacing: Duration,
     ) -> Result<()> {
+        #[cfg(test)]
+        {
+            if self
+                .fail_operations
+                .borrow()
+                .iter()
+                .any(|injected| injected == operation)
+            {
+                return Err(Error::message(format!(
+                    "injected test failure in {operation}"
+                )));
+            }
+        }
         if self.mode.wants_trace() {
             self.actions.borrow_mut().push(PlannedAction {
                 step: self.step(),
@@ -861,6 +919,13 @@ impl InstallerExecutor for DryRunExecutor {
         path: &str,
         name: &str,
     ) -> Result<Option<RegistryValue>> {
+        #[cfg(test)]
+        {
+            let key = format!("{}\u{1f}{}\u{1f}{}", hive.label(), path, name);
+            if let Some(value) = self.scripted_reads.borrow().get(&key) {
+                return Ok(value.clone());
+            }
+        }
         self.record(
             "read_registry_value",
             format!("{}\\{}!{}", hive.label(), path, name),
