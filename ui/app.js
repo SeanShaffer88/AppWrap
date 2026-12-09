@@ -12,6 +12,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
 const bytes = (value = 0) => value >= 1073741824 ? `${(value / 1073741824).toFixed(2)} GiB` : value >= 1048576 ? `${(value / 1048576).toFixed(2)} MiB` : value >= 1024 ? `${(value / 1024).toFixed(1)} KiB` : `${value} B`;
 const formatDuration = (seconds) => seconds < 60 ? `${Math.floor(seconds)} s` : `${Math.floor(seconds / 60)} m ${Math.floor(seconds % 60)} s`;
+const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
 function toast(message, error = false) {
   const node = $('toast');
@@ -228,9 +229,9 @@ async function validateManifest(quiet = false) {
     await renderRecommendations(manifest, text, format);
     const node = $('validation-result');
     node.className = 'validation-result';
-    node.textContent = `${manifest.package.name} ${manifest.package.version} · ${manifest.files.length} files · ${manifest.components.length} components · ${manifest.actions.length} actions`;
+    node.textContent = `${manifest.package.name} ${manifest.package.version} · ${plural(manifest.files.length, 'file')} · ${plural(manifest.components.length, 'component')} · ${plural(manifest.actions.length, 'action')}`;
     $('preview-validation').className = 'validation-banner';
-    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Configuration is valid</strong><small>Ready to build your installer.</small></span>';
+    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files and signing are verified against this machine before the build starts.</small></span>';
     $('compiler-status').textContent = 'All changes saved';
     if (!quiet) toast('Manifest validated.');
     window.AppWrapStudio?.refreshGuide?.();
@@ -305,7 +306,7 @@ function renderPreview() {
     rows.push(`<li role="treeitem" aria-level="${item.depth + 1}"><div class="tree-row"><span class="tree-icon" aria-hidden="true">${item.type === 'directory' ? '▸' : '·'}</span><span>${escapeHtml(item.name)}</span>${item.size != null ? `<span class="tree-size">${bytes(item.size)}</span>` : ''}</div></li>`);
   }
   $('preview-tree').innerHTML = `<ul role="group">${rows.join('') || '<li class="empty-state">No payload files declared.</li>'}</ul>`;
-  $('preview-summary').textContent = `${preview.files.length} files · ${Object.keys(preview.directories).length} folders`;
+  $('preview-summary').textContent = `${plural(preview.files.length, 'file')} · ${plural(Object.keys(preview.directories).length, 'folder')}`;
 }
 
 async function renderRecommendations(manifest, text, format) {
