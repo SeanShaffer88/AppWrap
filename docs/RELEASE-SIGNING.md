@@ -2,7 +2,7 @@
 
 This document describes how AppWrap release artifacts are signed and how anyone
 can verify a published release. v1.3.1 was published **without** Authenticode
-signatures; v1.4.0, v1.5.0, v1.6.0, v1.7.0, v1.8.0, v1.9.0 and v1.10.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
+signatures; v1.4.0, v1.5.0, v1.6.0, v1.7.0, v1.8.0, v1.9.0, v1.10.0 and v1.11.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
 keys, hardware secrets, or passwords to this repository.
 
 ## Artifacts
@@ -79,6 +79,20 @@ jobs:
 - v1.10.0 is the first release with three assets; the Sample installer is
   inert (four small text files, no executables, no shortcuts, no actions)
   and is built, signed, and verified by the same pipeline as the Setup.
+
+### v1.11.0
+
+- v1.11.0 assets are published unsigned for the same reason as v1.3.1
+  through v1.10.0: no Authenticode certificate is available. This document
+  does not claim one.
+- Their integrity can be verified against the SHA-256 hashes recorded in the
+  release notes (and mirrored in docs/VERIFICATION.md).
+- The Setup and Sample payloads additionally verify themselves through the
+  embedded Ed25519 signature before any staging or host mutation occurs.
+- v1.11.0 carries the read-only Inno Setup importer (Migration Assistant
+  CLI) as an automation-verified preview; it is not a drop-in replacement
+  for any installer compiler and is not yet qualified end-to-end on a live
+  Windows host. See docs/VERIFICATION.md.
 
 ### v1.9.0
 
@@ -168,7 +182,7 @@ jobs:
 From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
 
 ```powershell
-./scripts/verify-release-assets.ps1 -ReleaseTag v1.10.0 `
+./scripts/verify-release-assets.ps1 -ReleaseTag v1.11.0 `
   -ExpectedSetupSha256 <setup-sha256> `
   -ExpectedPortableSha256 <portable-sha256> `
   -ExpectedSampleSha256 <sample-sha256>
