@@ -27,7 +27,7 @@ class PortablePackagingTests(unittest.TestCase):
         appinfo = read_ini(ROOT / "packaging/AppWrap-Portable-AppInfo.ini")
         self.assertEqual(appinfo["Format"]["Type"], "PortableApps.comFormat")
         self.assertEqual(appinfo["Format"]["Version"], "3.9")
-        self.assertEqual(appinfo["Details"]["AppID"], "AppWrapPortable-SeanShaffer88")
+        self.assertEqual(appinfo["Details"]["AppID"], "AppWrapPortable")
         self.assertEqual(appinfo["Details"]["Category"], "Development")
         self.assertEqual(appinfo["Control"]["Start"], "AppWrapPortable.exe")
         self.assertEqual(appinfo["Control"]["BaseAppID"], "NOT-NEEDED")

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ZIP_TIMESTAMP = (2026, 12, 7, 0, 0, 0)
 PAF_INSTALLER_VERSION = "3.9.26"
 PAF_INSTALLER_SHA256 = "819cf1edd6203255804125849ef2444e431624c42d9d44daff2cb135ba3f26aa"
-PORTABLE_APP_ID = "AppWrapPortable-SeanShaffer88"
+PORTABLE_APP_ID = "AppWrapPortable"
 
 
 def sha256(path: Path) -> str:

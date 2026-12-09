@@ -46,6 +46,7 @@
 
     <div class="workspace">
       <aside id="sidebar" class="sidebar" aria-label="Studio navigation">
+        <p class="sidebar-section">Workflow</p>
         <nav class="primary-nav" aria-label="Primary navigation">
           <button class="nav-item active" type="button" data-target="package-section" data-guide="package" aria-current="page">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3V7Z" /><path d="M3 7V5h7l2 2h7v2" /></svg>
@@ -65,7 +66,16 @@
           </button>
         </nav>
         <div class="sidebar-footer">
-          <details class="preferences">
+          <div class="sidebar-card">
+            <div class="sidebar-card-identity">
+              <img src="icons/32x32.png" alt="" width="36" height="36" />
+              <div class="sidebar-card-copy">
+                <strong>AppWrap Studio</strong>
+                <span><span class="status-dot" aria-hidden="true"></span>Offline · Windows x64</span>
+              </div>
+            </div>
+            <div class="sidebar-card-divider" aria-hidden="true"></div>
+            <details class="preferences">
             <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16" /><circle cx="9" cy="7" r="2" /><circle cx="15" cy="17" r="2" /></svg><span>Preferences</span></summary>
             <div class="preference-controls">
               <label for="language">Language
@@ -84,8 +94,8 @@
               <button id="open-run-log" class="button ghost small full-width" type="button">Open local run.log…</button>
               <p class="help">Timestamped diagnostics stay on this computer. Secrets are redacted; the file opens automatically only after an interactive desktop crash.</p>
             </div>
-          </details>
-          <div class="offline-badge"><span class="status-dot" aria-hidden="true"></span>Offline · Windows x64</div>
+            </details>
+          </div>
         </div>
       </aside>
 
