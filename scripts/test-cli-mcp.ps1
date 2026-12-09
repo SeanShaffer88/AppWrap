@@ -52,7 +52,7 @@ try {
     $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 2; method = 'tools/list' } | ConvertTo-Json -Compress))
     $tools = Read-Response $process 2
     $names = @($tools.result.tools | ForEach-Object { $_.name })
-    foreach ($required in @('appwrap_command', 'analyze_package', 'compile_package', 'preview_install', 'verify_receipt', 'read_run_log')) {
+    foreach ($required in @('appwrap_command', 'appwrap_help', 'validate_package', 'analyze_package', 'scan_source_folder', 'compile_package', 'preview_install', 'verify_installer', 'verify_receipt', 'read_run_log', 'check_environment', 'inspect_installer', 'check_update', 'list_plugins', 'rollback_list', 'rollback_to', 'recommend_package', 'template_list', 'template_export', 'template_import', 'telemetry_status', 'telemetry_set', 'install_app', 'uninstall_app', 'apply_update', 'self_update', 'keygen', 'sign_authenticode', 'create_delta', 'apply_delta', 'save_receipt', 'finish_action')) {
         if ($names -notcontains $required) { throw "MCP tool list is missing $required." }
     }
 
@@ -88,10 +88,26 @@ try {
     $receiptCheck = Read-Response $process 8
     if ($receiptCheck.result.isError -or -not $receiptCheck.result.structuredContent.valid) { throw 'MCP could not verify the build receipt output hash.' }
 
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 9; method = 'tools/call'; params = @{ name = 'check_environment'; arguments = @{} } } | ConvertTo-Json -Depth 8 -Compress))
+    $environment = Read-Response $process 9
+    if ($environment.result.isError) { throw "MCP check_environment failed: $($environment.result.content[0].text)" }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 10; method = 'tools/call'; params = @{ name = 'inspect_installer'; arguments = @{ installer = $installer } } } | ConvertTo-Json -Depth 8 -Compress))
+    $inspect = Read-Response $process 10
+    if ($inspect.result.isError) { throw "MCP inspect_installer failed: $($inspect.result.content[0].text)" }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 11; method = 'tools/call'; params = @{ name = 'telemetry_status'; arguments = @{} } } | ConvertTo-Json -Depth 8 -Compress))
+    $telemetry = Read-Response $process 11
+    if ($telemetry.result.isError) { throw "MCP telemetry_status failed: $($telemetry.result.content[0].text)" }
+
+    $process.StandardInput.WriteLine((@{ jsonrpc = '2.0'; id = 12; method = 'tools/call'; params = @{ name = 'install_app'; arguments = @{ installer = $installer; dry_run = $true; no_launch = $true; trusted_key = $trustedKey } } } | ConvertTo-Json -Depth 8 -Compress))
+    $dryRun = Read-Response $process 12
+    if ($dryRun.result.isError) { throw "MCP install_app dry_run failed: $($dryRun.result.content[0].text)" }
+
     $process.StandardInput.Close()
     if (-not $process.WaitForExit(15000)) { throw 'MCP server did not stop on EOF.' }
     if ($process.ExitCode -ne 0) { throw "MCP exited with $($process.ExitCode)." }
-    Write-Host 'MCP initialize, discovery, scan, structured error, key generation, compile, signer/receipt verification, and EOF shutdown passed.'
+    Write-Host 'MCP initialize, discovery, scan, structured error, key generation, compile, signer/receipt verification, diagnostics, dry-run install, and EOF shutdown passed.'
 }
 finally {
     if ($null -ne $process -and -not $process.HasExited) {

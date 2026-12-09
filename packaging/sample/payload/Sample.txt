@@ -1,0 +1,16 @@
+AppWrap Sample
+==============
+
+Congratulations — this file was installed by the AppWrap Sample installer.
+
+This is a tiny, inert demonstration package. It exists to show what a
+generated AppWrap installer looks like: the welcome, license, components,
+install location, progress, and finish pages are all real. Nothing in this
+package modifies your system beyond the files listed in the installer.
+
+To remove the sample completely, run the uninstaller from Settings > Apps
+("AppWrap Sample"), or uninstall it from the AppWrap CLI:
+
+  AppWrap.exe --cli uninstall --app-id appwrap-sample
+
+Project: https://github.com/SeanShaffer88/AppWrap

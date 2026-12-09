@@ -6,6 +6,7 @@ from __future__ import annotations
 import configparser
 import hashlib
 import struct
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -89,11 +90,52 @@ class PortablePackagingTests(unittest.TestCase):
         self.assertIn("Version 2", license_text)
 
     def test_release_workflow_publishes_paf_instead_of_zip(self) -> None:
-        workflow = (ROOT / ".github/workflows/release-v1.9.0.yml").read_text()
-        self.assertIn("AppWrap-v1.9.0-x64-Portable.paf.exe", workflow)
-        self.assertNotIn("AppWrap-v1.9.0-x64-Portable.zip", workflow)
+        workflow = (ROOT / ".github/workflows/release-v1.10.0.yml").read_text()
+        self.assertIn("AppWrap-v1.10.0-x64-Portable.paf.exe", workflow)
+        self.assertNotIn("AppWrap-v1.10.0-x64-Portable.zip", workflow)
         self.assertIn("--paf-tool", workflow)
         self.assertIn("test-portable-launcher.ps1", workflow)
+
+    def test_release_workflow_publishes_three_assets_including_sample(self) -> None:
+        workflow = (ROOT / ".github/workflows/release-v1.10.0.yml").read_text()
+        for name in (
+            "AppWrap-v1.10.0-x64-Setup.exe",
+            "AppWrap-v1.10.0-x64-Portable.paf.exe",
+            "AppWrap-v1.10.0-x64-Sample-Setup.exe",
+        ):
+            self.assertIn(name, workflow)
+        self.assertIn("Publish exactly three assets", workflow)
+        self.assertIn("sample-installer-inspection.json", workflow)
+
+    def test_sample_demonstration_installer_manifest_is_inert_and_valid(self) -> None:
+        manifest_path = ROOT / "packaging/sample/AppWrap-Sample-Installer.toml"
+        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["package"]["id"], "appwrap-sample")
+        self.assertTrue(manifest["package"]["license"]["require_acceptance"])
+        self.assertEqual(manifest["package"]["license"]["file"], "LICENSE.txt")
+        components = {component["id"]: component for component in manifest["components"]}
+        self.assertEqual(set(components), {"core", "extras"})
+        self.assertTrue(components["core"]["required"])
+        self.assertFalse(components["extras"]["required"])
+        self.assertEqual(components["extras"]["depends_on"], ["core"])
+        finish_types = [action["type"] for action in manifest["install"]["finish"]]
+        self.assertIn("open_folder", finish_types)
+        self.assertIn("open_url", finish_types)
+        # The sample must be inert: text-only payload, no executables, no actions.
+        for entry in manifest["files"]:
+            self.assertFalse(entry.get("executable", False))
+            self.assertTrue((ROOT / "packaging/sample/payload" / entry["source"]).is_file())
+        self.assertNotIn("actions", manifest)
+        self.assertNotIn("shortcuts", manifest.get("install", {}))
+        self.assertNotIn("plugins", manifest)
+
+    def test_packager_builds_signs_and_verifies_sample(self) -> None:
+        packager = (ROOT / "scripts/package_release.py").read_text()
+        self.assertIn("sample-installer-inspection.json", packager)
+        self.assertIn("AppWrap-v{version}-x64-Sample-Setup.exe", packager)
+        self.assertIn("packaging/sample/AppWrap-Sample-Installer.toml", packager)
+        self.assertIn('sample_inspection.get("trusted")', packager)
+        self.assertIn('sample_inspection["runtime_hash"] != sha256(runtime)', packager)
 
     def test_packager_places_metadata_under_app_appinfo(self) -> None:
         packager = (ROOT / "scripts/package_release.py").read_text()

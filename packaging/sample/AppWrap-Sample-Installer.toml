@@ -1,0 +1,90 @@
+# AppWrap Sample demonstration installer.
+#
+# Inert by design: installing it copies four text files and writes an uninstall
+# entry. It exists to demonstrate the generated installer UI (welcome, license,
+# components, location, progress, finish) with real, verifiable artifacts.
+# Built by scripts/package_release.py with the release signing key.
+
+schema_version = 1
+
+[package]
+id = "appwrap-sample"
+name = "AppWrap Sample"
+version = "1.0.0"
+publisher = "AppWrap"
+description = "An inert demonstration package that shows the AppWrap installer experience."
+homepage = "https://github.com/SeanShaffer88/AppWrap"
+copyright = "Copyright (c) 2026 the AppWrap authors"
+
+[package.license]
+name = "MIT"
+file = "LICENSE.txt"
+require_acceptance = true
+
+[install]
+default_scope = "per_user"
+default_dir = '{localappdata}\Programs\AppWrap Sample'
+allow_path_edit = true
+launch_after_install = false
+architectures = ["x64"]
+
+[compression]
+algorithm = "zstd"
+chunk_size = 1048576
+level = 9
+parallel = true
+
+[branding]
+icon = "assets/icon.png"
+
+[[components]]
+id = "core"
+name = "Sample files"
+description = "Sample.txt, README.txt, and LICENSE.txt. Required."
+required = true
+default = true
+features = ["sample"]
+
+[[components]]
+id = "extras"
+name = "Extras"
+description = "An optional extra file that demonstrates component selection."
+required = false
+default = true
+depends_on = ["core"]
+size_hint = 260
+features = ["sample", "extras"]
+
+[[files]]
+source = "Sample.txt"
+destination = "{app}/Sample.txt"
+component = "core"
+executable = false
+
+[[files]]
+source = "README.txt"
+destination = "{app}/README.txt"
+component = "core"
+executable = false
+
+[[files]]
+source = "LICENSE.txt"
+destination = "{app}/LICENSE.txt"
+component = "core"
+executable = false
+
+[[files]]
+source = "Extras.txt"
+destination = "{app}/Extras.txt"
+component = "extras"
+executable = false
+
+[[install.finish]]
+type = "open_folder"
+path = "{app}"
+description = "Open the install folder"
+
+[[install.finish]]
+type = "open_url"
+url = "https://github.com/SeanShaffer88/AppWrap"
+description = "Visit the AppWrap project on GitHub"

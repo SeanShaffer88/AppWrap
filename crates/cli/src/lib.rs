@@ -46,6 +46,8 @@ Commands:
   inspect <installer.exe> [--json]
   verify <installer.exe> [--trusted-key <hex>] [--json]
   preview <installer.exe> [--dir <folder>] [--scope user|machine] [--component <id>] [--json]
+  sandbox <installer.exe> [--dir <folder>] [--scope user|machine] [--component <id>] [--json]
+          (alias of preview; simulated install, host is never changed)
   install <installer.exe> [--silent|--quiet|--silent-update] [--dir <folder>]
           [--scope user|machine] [--component <id>] [--shortcut <name>=on|off]
           [--resume] [--simulate|--dry-run] [--launch|--no-launch] [--verbose]

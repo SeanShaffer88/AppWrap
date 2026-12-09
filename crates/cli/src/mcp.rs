@@ -321,6 +321,268 @@ fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }),
         ),
+        // ---- Read-only diagnostics ----
+        tool(
+            "check_environment",
+            "Report the host environment AppWrap detects (OS, WebView2, elevation, runtime paths).",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        tool(
+            "inspect_installer",
+            "Read an installer's embedded metadata, payload file table, and overlay signature without installing.",
+            path_schema("installer"),
+        ),
+        tool(
+            "check_update",
+            "Check a signed installer or feed for available updates without applying them.",
+            installer_key_schema(),
+        ),
+        tool(
+            "list_plugins",
+            "List the plugin definitions embedded in an installer.",
+            path_schema("installer"),
+        ),
+        tool(
+            "rollback_list",
+            "List the installed versions available for rollback.",
+            installer_key_schema(),
+        ),
+        tool(
+            "recommend_package",
+            "Suggest packaging improvements from a manifest using offline heuristics.",
+            path_schema("manifest"),
+        ),
+        tool(
+            "template_list",
+            "List the bundled starter templates.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        tool(
+            "telemetry_status",
+            "Show the local-only telemetry preference (nothing is uploaded).",
+            json!({
+                "type": "object",
+                "properties": { "directory": { "type": "string" } },
+                "additionalProperties": false
+            }),
+        ),
+        // ---- Mutating tools (change the machine or write files) ----
+        tool(
+            "install_app",
+            "Install an installer. Mutates Windows unless dry_run is true; requires license acceptance for license-required packages.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "installer": { "type": "string" },
+                    "directory": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["user", "machine"], "default": "user" },
+                    "components": { "type": "array", "items": { "type": "string" } },
+                    "silent": { "type": "boolean", "default": false },
+                    "quiet": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "no_launch": { "type": "boolean", "default": false },
+                    "resume": { "type": "boolean", "default": false },
+                    "accept_license": { "type": "boolean", "default": false },
+                    "allow_untrusted": { "type": "boolean", "default": false },
+                    "approve_action": { "type": "array", "items": { "type": "string" }, "description": "Approve privileged custom action ids" },
+                    "approve_plugin": { "type": "array", "items": { "type": "string" }, "description": "Approve plugin ids" },
+                    "shortcut": { "type": "array", "items": { "type": "string" }, "description": "Shortcut overrides in name=on|off form" },
+                    "passthrough": { "type": "array", "items": { "type": "string" }, "description": "Arguments forwarded to the installed application" },
+                    "trusted_key": { "type": "string" }
+                },
+                "required": ["installer"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "uninstall_app",
+            "Uninstall an installed app by id. Mutates Windows unless dry_run is true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "app_id": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["user", "machine"], "default": "user" },
+                    "silent": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false }
+                },
+                "required": ["app_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "apply_update",
+            "Apply a signed update. Mutates Windows unless dry_run is true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "installer": { "type": "string" },
+                    "silent": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "trusted_key": { "type": "string" }
+                },
+                "required": ["installer"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "self_update",
+            "Apply a signed self-update of AppWrap. Mutates Windows unless dry_run is true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "installer": { "type": "string" },
+                    "silent": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "trusted_key": { "type": "string" }
+                },
+                "required": ["installer"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "rollback_to",
+            "Roll back an installed app to a previous version. Mutates Windows unless dry_run is true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "installer": { "type": "string" },
+                    "version": { "type": "string" },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "trusted_key": { "type": "string" }
+                },
+                "required": ["installer", "version"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "keygen",
+            "Generate an Ed25519 signing key pair. Writes the private key to private_key; refuses to overwrite unless overwrite is true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "private_key": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["private_key"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "sign_authenticode",
+            "Authenticode-sign an installer with an external signtool. Requires a certificate; no certificate workflow is embedded.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "installer": { "type": "string" },
+                    "signtool": { "type": "string" },
+                    "certificate": { "type": "string" },
+                    "password_env": { "type": "string" },
+                    "timestamp_url": { "type": "string" }
+                },
+                "required": ["installer", "signtool", "certificate"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "create_delta",
+            "Create a binary delta patch between two installers.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "base": { "type": "string" },
+                    "target": { "type": "string" },
+                    "patch": { "type": "string" }
+                },
+                "required": ["base", "target", "patch"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "apply_delta",
+            "Apply a delta patch to a base installer, writing the patched output.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "base": { "type": "string" },
+                    "patch": { "type": "string" },
+                    "output": { "type": "string" }
+                },
+                "required": ["base", "patch", "output"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "save_receipt",
+            "Save a build receipt for a compiled installer.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "output": { "type": "string" },
+                    "receipt": { "type": "string" }
+                },
+                "required": ["output", "receipt"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "template_export",
+            "Export a manifest as a reusable template JSON.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "manifest": { "type": "string" },
+                    "template": { "type": "string" },
+                    "name": { "type": "string" },
+                    "template_version": { "type": "string" }
+                },
+                "required": ["manifest", "template"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "template_import",
+            "Import a template JSON as a TOML or JSON manifest.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "template": { "type": "string" },
+                    "output": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["template", "output"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "telemetry_set",
+            "Set the local-only telemetry preference: enable, disable, or clear local telemetry storage.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["enable", "disable", "clear"] },
+                    "directory": { "type": "string" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "finish_action",
+            "Run a finish action embedded in an installer. Mutates state unless dry_run is true.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "installer": { "type": "string" },
+                    "index": { "type": "integer", "minimum": 0 },
+                    "arguments": { "type": "array", "items": { "type": "string" } },
+                    "allow_untrusted": { "type": "boolean", "default": false },
+                    "dry_run": { "type": "boolean", "default": false },
+                    "trusted_key": { "type": "string" }
+                },
+                "required": ["installer", "index"],
+                "additionalProperties": false
+            }),
+        ),
     ]
 }
 
@@ -330,6 +592,22 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
         "description": description,
         "inputSchema": input_schema
     })
+}
+
+fn installer_key_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "installer": { "type": "string" },
+            "trusted_key": { "type": "string" }
+        },
+        "required": ["installer"],
+        "additionalProperties": false
+    })
+}
+
+fn flag(args: &Value, name: &str) -> bool {
+    args.get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn path_schema(name: &str) -> Value {
@@ -464,6 +742,280 @@ fn dispatch_tool(name: &str, args: &Value, log: &RunLog) -> Result<Value, Value>
             120,
             log,
         ),
+        "check_environment" => execute_cli("environment", &[], 60, log),
+        "inspect_installer" => execute_cli(
+            "inspect",
+            &[required_string(args, "installer")?],
+            120,
+            log,
+        ),
+        "check_update" => {
+            let mut arguments = vec![required_string(args, "installer")?];
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            execute_cli("check-update", &arguments, 120, log)
+        }
+        "list_plugins" => execute_cli("plugins", &[required_string(args, "installer")?], 120, log),
+        "rollback_list" => {
+            let mut arguments = vec!["list".into(), required_string(args, "installer")?];
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            execute_cli("rollback", &arguments, 120, log)
+        }
+        "recommend_package" => {
+            execute_cli("recommend", &[required_string(args, "manifest")?], 60, log)
+        }
+        "template_list" => execute_cli("template", &["list".into()], 60, log),
+        "telemetry_status" => {
+            let mut arguments = vec!["status".into()];
+            push_option(
+                &mut arguments,
+                "--directory",
+                optional_string(args, "directory")?,
+            );
+            execute_cli("telemetry", &arguments, 60, log)
+        }
+        "install_app" => {
+            let mut arguments = vec![required_string(args, "installer")?];
+            push_option(&mut arguments, "--dir", optional_string(args, "directory")?);
+            push_option(&mut arguments, "--scope", optional_string(args, "scope")?);
+            for component in string_array(args, "components")? {
+                arguments.push("--component".into());
+                arguments.push(component);
+            }
+            if flag(args, "silent") {
+                arguments.push("--silent".into());
+            }
+            if flag(args, "quiet") {
+                arguments.push("--quiet".into());
+            }
+            if flag(args, "dry_run") {
+                arguments.push("--dry-run".into());
+            }
+            if flag(args, "no_launch") {
+                arguments.push("--no-launch".into());
+            }
+            if flag(args, "resume") {
+                arguments.push("--resume".into());
+            }
+            if flag(args, "accept_license") {
+                arguments.push("--accept-license".into());
+            }
+            for action in string_array(args, "approve_action")? {
+                arguments.push("--approve-action".into());
+                arguments.push(action);
+            }
+            for plugin in string_array(args, "approve_plugin")? {
+                arguments.push("--approve-plugin".into());
+                arguments.push(plugin);
+            }
+            for shortcut in string_array(args, "shortcut")? {
+                arguments.push("--shortcut".into());
+                arguments.push(shortcut);
+            }
+            if flag(args, "allow_untrusted") {
+                arguments.push("--allow-untrusted".into());
+            }
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            let passthrough = string_array(args, "passthrough")?;
+            if !passthrough.is_empty() {
+                arguments.push("--".into());
+                arguments.extend(passthrough);
+            }
+            execute_cli("install", &arguments, 1800, log)
+        }
+        "uninstall_app" => {
+            let mut arguments = vec!["--app-id".into(), required_string(args, "app_id")?];
+            push_option(&mut arguments, "--scope", optional_string(args, "scope")?);
+            if flag(args, "silent") {
+                arguments.push("--silent".into());
+            }
+            if flag(args, "dry_run") {
+                arguments.push("--dry-run".into());
+            }
+            execute_cli("uninstall", &arguments, 1800, log)
+        }
+        "apply_update" => {
+            let mut arguments = vec![required_string(args, "installer")?];
+            if flag(args, "silent") {
+                arguments.push("--silent".into());
+            }
+            if flag(args, "dry_run") {
+                arguments.push("--dry-run".into());
+            }
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            execute_cli("update", &arguments, 1800, log)
+        }
+        "self_update" => {
+            let mut arguments = vec![required_string(args, "installer")?];
+            if flag(args, "silent") {
+                arguments.push("--silent".into());
+            }
+            if flag(args, "dry_run") {
+                arguments.push("--dry-run".into());
+            }
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            execute_cli("self-update", &arguments, 1800, log)
+        }
+        "rollback_to" => {
+            let mut arguments = vec![
+                "to".into(),
+                required_string(args, "installer")?,
+                required_string(args, "version")?,
+            ];
+            if flag(args, "dry_run") {
+                arguments.push("--dry-run".into());
+            }
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            execute_cli("rollback", &arguments, 1800, log)
+        }
+        "keygen" => {
+            let mut arguments = vec![required_string(args, "private_key")?];
+            if flag(args, "overwrite") {
+                arguments.push("--overwrite".into());
+            }
+            execute_cli("keygen", &arguments, 120, log)
+        }
+        "sign_authenticode" => {
+            let mut arguments = vec![
+                required_string(args, "installer")?,
+                "--signtool".into(),
+                required_string(args, "signtool")?,
+                "--certificate".into(),
+                required_string(args, "certificate")?,
+            ];
+            push_option(
+                &mut arguments,
+                "--password-env",
+                optional_string(args, "password_env")?,
+            );
+            push_option(
+                &mut arguments,
+                "--timestamp-url",
+                optional_string(args, "timestamp_url")?,
+            );
+            execute_cli("sign", &arguments, 1800, log)
+        }
+        "create_delta" => execute_cli(
+            "delta",
+            &[
+                "create".into(),
+                required_string(args, "base")?,
+                required_string(args, "target")?,
+                required_string(args, "patch")?,
+            ],
+            1800,
+            log,
+        ),
+        "apply_delta" => execute_cli(
+            "delta",
+            &[
+                "apply".into(),
+                required_string(args, "base")?,
+                required_string(args, "patch")?,
+                required_string(args, "output")?,
+            ],
+            1800,
+            log,
+        ),
+        "save_receipt" => execute_cli(
+            "receipt",
+            &[
+                "save".into(),
+                required_string(args, "output")?,
+                required_string(args, "receipt")?,
+            ],
+            120,
+            log,
+        ),
+        "template_export" => {
+            let mut arguments = vec![
+                "export".into(),
+                required_string(args, "manifest")?,
+                required_string(args, "template")?,
+            ];
+            push_option(&mut arguments, "--name", optional_string(args, "name")?);
+            push_option(
+                &mut arguments,
+                "--template-version",
+                optional_string(args, "template_version")?,
+            );
+            execute_cli("template", &arguments, 120, log)
+        }
+        "template_import" => {
+            let mut arguments = vec![
+                "import".into(),
+                required_string(args, "template")?,
+                required_string(args, "output")?,
+            ];
+            if flag(args, "overwrite") {
+                arguments.push("--overwrite".into());
+            }
+            execute_cli("template", &arguments, 120, log)
+        }
+        "telemetry_set" => {
+            let action = required_string(args, "action")?;
+            if !["enable", "disable", "clear"].contains(&action.as_str()) {
+                return Err(json_rpc_error(
+                    -32602,
+                    "action must be one of enable, disable, clear",
+                    None,
+                ));
+            }
+            let mut arguments = vec![action];
+            push_option(
+                &mut arguments,
+                "--directory",
+                optional_string(args, "directory")?,
+            );
+            execute_cli("telemetry", &arguments, 60, log)
+        }
+        "finish_action" => {
+            let index = optional_u64(args, "index")?
+                .ok_or_else(|| {
+                    json_rpc_error(-32602, "Missing unsigned integer argument: index", None)
+                })?;
+            let mut arguments = vec![required_string(args, "installer")?, index.to_string()];
+            if flag(args, "allow_untrusted") {
+                arguments.push("--allow-untrusted".into());
+            }
+            if flag(args, "dry_run") {
+                arguments.push("--dry-run".into());
+            }
+            push_option(
+                &mut arguments,
+                "--trusted-key",
+                optional_string(args, "trusted_key")?,
+            );
+            let passthrough = string_array(args, "arguments")?;
+            if !passthrough.is_empty() {
+                arguments.push("--".into());
+                arguments.extend(passthrough);
+            }
+            execute_cli("finish", &arguments, 1800, log)
+        }
         "read_run_log" => {
             let lines = optional_u64(args, "lines")?.unwrap_or(100).clamp(1, 1000) as usize;
             let log = RunLog::default();
@@ -726,6 +1278,52 @@ mod tests {
         assert_eq!(response["error"]["code"], -32600);
         let response = handle_request(&json!([]), &log).unwrap();
         assert_eq!(response["error"]["code"], -32600);
+    }
+
+    #[test]
+    fn tool_names_are_unique_with_object_schemas() {
+        let tools = tool_definitions();
+        let mut names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "duplicate tool names");
+        for tool in &tools {
+            assert_eq!(
+                tool["inputSchema"]["type"], "object",
+                "tool {} lacks an object inputSchema",
+                tool["name"]
+            );
+        }
+        for required in [
+            "install_app",
+            "uninstall_app",
+            "apply_update",
+            "self_update",
+            "rollback_list",
+            "rollback_to",
+            "create_delta",
+            "apply_delta",
+            "sign_authenticode",
+            "keygen",
+            "save_receipt",
+            "template_list",
+            "template_export",
+            "template_import",
+            "telemetry_status",
+            "telemetry_set",
+            "check_environment",
+            "inspect_installer",
+            "check_update",
+            "list_plugins",
+            "recommend_package",
+            "finish_action",
+        ] {
+            assert!(names.contains(&required), "missing tool {required}");
+        }
     }
 
     #[test]

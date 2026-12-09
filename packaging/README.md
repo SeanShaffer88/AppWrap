@@ -1,9 +1,17 @@
 # Release packaging
 
-The v1.9.0 release pipeline publishes exactly two GitHub assets:
+The v1.10.0 release pipeline publishes exactly three GitHub assets:
 
 - `AppWrap-v<version>-x64-Setup.exe`
 - `AppWrap-v<version>-x64-Portable.paf.exe`
+- `AppWrap-v<version>-x64-Sample-Setup.exe`
+
+The Sample installer is an inert demonstration of the generated installer UI
+(welcome, MIT license with required acceptance, required core and optional
+extras components, install-location, progress, and finish pages). It installs
+four small text files under `{localappdata}\Programs\AppWrap Sample` and
+nothing else. Its manifest and payload live in `packaging/sample/`; the packaging
+script builds, signs, and verifies it exactly like the Setup.
 
 The installer is an AppWrap `AWRAPKG1` overlay around the optimized `appwrap.exe`
 runtime. The portable deliverable is a **real PortableApps.com installer** built
@@ -73,7 +81,7 @@ cargo build --locked --release -p appwrap -p appwrap-portable-launcher
 cargo build --locked -p appwrap-compiler `
   --example build_release_installer --example verify_release_installer
 ./scripts/prepare_paf_installer.ps1 -Destination "$env:RUNNER_TEMP/paf-tool"
-python scripts/package_release.py --version 1.9.0 `
+python scripts/package_release.py --version 1.10.0 `
   --runtime target/release/appwrap.exe `
   --launcher target/release/AppWrapPortable.exe `
   --webview2-loader target/release/WebView2Loader.dll `
@@ -93,10 +101,10 @@ supply a reviewed key path. Pass `--seven-zip` if 7-Zip is not on `PATH`. The
 script refuses to replace an existing output directory unless `--overwrite` is
 passed.
 
-The `Publish v1.9.0 assets` GitHub Actions workflow performs the Windows MSVC
+The `Publish v1.10.0 assets` GitHub Actions workflow performs the Windows MSVC
 build, runs CLI/MCP and portable-launcher lifecycle tests, prepares the official
-installer, runs this packaging script, and publishes exactly the two release
-assets. It only runs from the `v1.9.0` tag.
+installer, runs this packaging script, and publishes exactly the three release
+assets. It only runs from the `v1.10.0` tag.
 
 ## Local evidence
 
@@ -105,6 +113,8 @@ The output directory also contains:
 - `AppWrap-v<version>-x64-Portable.zip`, a deterministic local inspection copy;
 - `AppWrap-v<version>-x64-Release.zip`, a combined local convenience archive;
 - setup build record, inspection JSON, public key, release notes, and checksums;
+- `sample-installer-inspection.json` and the sample build record
+  (`*-Sample-Setup.build.json`);
 - `portable-inspection.json`, `portable-paf-build.log`, and
   `portable-paf-compiler.log`.
 
@@ -114,6 +124,8 @@ These files must not be uploaded as additional GitHub release assets.
 
 - Requested version matches `Cargo.toml` and `tauri.conf.json`.
 - Setup overlay signature matches the compiler-produced release public key.
+- Sample installer overlay signature, runtime hash, and archive hash match the
+  compiler record (the packaging script aborts the release otherwise).
 - Runtime hash matches the reviewed `appwrap.exe` and archived application payload.
 - Archive hash matches the compiler record and every archive chunk verifies.
 - Official PortableApps.com Installer receipt matches version 3.9.26 and its

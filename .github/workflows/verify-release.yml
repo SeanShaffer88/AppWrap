@@ -1,17 +1,19 @@
 name: Verify published release
 
-# Read-only verification of a published GitHub release: exactly the two
-# expected assets, SHA-256 hashes, and (optionally) Authenticode status and
+# Read-only verification of a published GitHub release: exactly the expected
+# assets (two before v1.10.0, three from v1.10.0), SHA-256 hashes, and
+# (optionally) Authenticode status and
 # signer subject. Dispatch it instead of trusting release notes:
-#   gh workflow run verify-release.yml -f release_tag=v1.9.0 \
-#     -f expected_setup_sha256=... -f expected_portable_sha256=...
+#   gh workflow run verify-release.yml -f release_tag=v1.10.0 \
+#     -f expected_setup_sha256=... -f expected_portable_sha256=... \
+#     -f expected_sample_sha256=...
 # Nothing in the release is modified; this workflow only downloads and checks.
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag of the release to verify (for example v1.9.0)'
+        description: 'Tag of the release to verify (for example v1.10.0)'
         required: true
         type: string
       expected_setup_sha256:
@@ -22,8 +24,13 @@ on:
         description: 'Expected SHA-256 of AppWrap-<version>-x64-Portable.paf.exe (lowercase hex)'
         required: true
         type: string
+      expected_sample_sha256:
+        description: 'Expected SHA-256 of AppWrap-<version>-x64-Sample-Setup.exe (lowercase hex); required for v1.10.0+'
+        required: false
+        default: ''
+        type: string
       require_authenticode:
-        description: 'Fail unless both assets carry a valid Authenticode signature'
+        description: 'Fail unless all assets carry a valid Authenticode signature'
         required: false
         default: false
         type: boolean
@@ -48,6 +55,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           SETUP_SHA: ${{ inputs.expected_setup_sha256 }}
           PORTABLE_SHA: ${{ inputs.expected_portable_sha256 }}
+          SAMPLE_SHA: ${{ inputs.expected_sample_sha256 }}
           REQUIRE_AUTHENTICODE: ${{ inputs.require_authenticode }}
           EXPECTED_SUBJECT: ${{ inputs.expected_subject }}
         run: |
@@ -56,6 +64,9 @@ jobs:
             ReleaseTag = $env:RELEASE_TAG
             ExpectedSetupSha256 = $env:SETUP_SHA
             ExpectedPortableSha256 = $env:PORTABLE_SHA
+          }
+          if ($env:SAMPLE_SHA) {
+            $params.ExpectedSampleSha256 = $env:SAMPLE_SHA
           }
           if ($env:REQUIRE_AUTHENTICODE -eq 'true') {
             $params.RequireAuthenticode = $true
