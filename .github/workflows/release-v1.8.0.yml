@@ -1,0 +1,177 @@
+name: Publish v1.8.0 assets
+
+on:
+  push:
+    tags:
+      - v1.8.0
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-v1.8.0
+  cancel-in-progress: false
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Verify tagged source
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne "refs/tags/v1.8.0") {
+            throw "Release assets must be built from tag v1.8.0."
+          }
+          $tagCommit = git rev-list -n 1 v1.8.0
+          if ($tagCommit -ne $env:GITHUB_SHA) {
+            throw "Tag v1.8.0 does not match the checked-out commit."
+          }
+
+      - name: Verify embedded frontend feature
+        shell: pwsh
+        run: |
+          $features = cargo tree --locked -e features -i tauri | Out-String
+          if ($features -notmatch 'custom-protocol') {
+            throw "Tauri custom-protocol must be enabled so release builds embed the UI."
+          }
+
+      - name: Verify Tauri capabilities
+        shell: pwsh
+        run: |
+          $capability = Get-Content src-tauri/capabilities/appwrap.json -Raw | ConvertFrom-Json
+          $required = @(
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-close",
+            "core:window:allow-set-size",
+            "core:window:allow-set-min-size",
+            "core:window:allow-scale-factor",
+            "core:window:allow-inner-size"
+          )
+          foreach ($permission in $required) {
+            if ($capability.permissions -notcontains $permission) {
+              throw "Missing Tauri permission: $permission"
+            }
+          }
+
+      - name: Build Windows x64 release
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p appwrap -p appwrap-portable-launcher 2>&1 | Tee-Object -FilePath release-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify CLI and MCP stdio workflow
+        shell: pwsh
+        run: ./scripts/test-cli-mcp.ps1 -Executable ./target/release/appwrap.exe
+
+      - name: Build portable job fixture
+        shell: pwsh
+        run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
+
+      - name: Verify portable launcher lifecycle
+        shell: pwsh
+        run: ./scripts/test-portable-launcher.ps1 -Launcher ./target/release/AppWrapPortable.exe -Application ./target/release/appwrap.exe -JobFixture "$env:RUNNER_TEMP/portable-job-fixture.exe"
+
+      - name: Prepare official PortableApps.com Installer
+        shell: pwsh
+        run: ./scripts/prepare_paf_installer.ps1 -Destination "$env:RUNNER_TEMP/paf-tool" -Force
+
+      - name: Build release tools
+        run: cargo build --locked -p appwrap-compiler --example build_release_installer --example verify_release_installer
+
+      - name: Stage WebView2 loader
+        shell: pwsh
+        run: |
+          $loader = "target/release/WebView2Loader.dll"
+          if (-not (Test-Path $loader)) {
+            $package = Join-Path $env:RUNNER_TEMP "Microsoft.Web.WebView2.1.0.2903.40.nupkg"
+            $archive = "$package.zip"
+            $extract = Join-Path $env:RUNNER_TEMP "webview2-loader"
+            Invoke-WebRequest `
+              -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" `
+              -OutFile $package
+            Copy-Item $package $archive -Force
+            Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+            Copy-Item "$extract/build/native/x64/WebView2Loader.dll" $loader -Force
+          }
+          if (-not (Test-Path $loader)) {
+            throw "WebView2Loader.dll is missing."
+          }
+          $signature = Get-AuthenticodeSignature $loader
+          if ($signature.Status -ne "Valid") {
+            throw "WebView2Loader.dll has an invalid Authenticode signature: $($signature.Status)"
+          }
+
+      - name: Package release
+        shell: pwsh
+        run: |
+          python scripts/package_release.py --version 1.8.0 `
+            --runtime target/release/appwrap.exe `
+            --launcher target/release/AppWrapPortable.exe `
+            --webview2-loader target/release/WebView2Loader.dll `
+            --installer-compiler target/debug/examples/build_release_installer.exe `
+            --installer-verifier target/debug/examples/verify_release_installer.exe `
+            --paf-tool "$env:RUNNER_TEMP/paf-tool" `
+            --overwrite
+          $inspection = Get-Content artifacts/release/v1.8.0/installer-inspection.json -Raw | ConvertFrom-Json
+          if (-not $inspection.trusted) {
+            throw "Installer overlay verification failed."
+          }
+          $portable = Get-Content artifacts/release/v1.8.0/portable-inspection.json -Raw | ConvertFrom-Json
+          if ($portable.custom_left_pane_banner.embedded_sha256 -ne $portable.custom_left_pane_banner.sha256) {
+            throw "Portable installer banner verification failed."
+          }
+          $paf = Get-Item artifacts/release/v1.8.0/AppWrap-v1.8.0-x64-Portable.paf.exe
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($paf.FullName)
+          if ($version.ProductName -ne 'AppWrap Portable') {
+            throw "Portable installer product identity is invalid: $($version.ProductName)"
+          }
+
+      - name: Publish exactly two assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $setup = "artifacts/release/v1.8.0/AppWrap-v1.8.0-x64-Setup.exe"
+          $portable = "artifacts/release/v1.8.0/AppWrap-v1.8.0-x64-Portable.paf.exe"
+          $allowed = @(
+            "AppWrap-v1.8.0-x64-Setup.exe",
+            "AppWrap-v1.8.0-x64-Portable.paf.exe"
+          )
+          $release = gh release view v1.8.0 --json assets | ConvertFrom-Json
+          foreach ($asset in $release.assets) {
+            if ($allowed -notcontains $asset.name) {
+              gh release delete-asset v1.8.0 $asset.name
+            }
+          }
+          gh release upload v1.8.0 $setup $portable --clobber
+          $release = gh release view v1.8.0 --json assets | ConvertFrom-Json
+          $expected = @($allowed | Sort-Object)
+          $actual = @($release.assets | ForEach-Object { $_.name } | Sort-Object)
+          if (Compare-Object $expected $actual) {
+            throw "Release assets do not match the required two-file set."
+          }
+          $setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $portableHash = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = (Get-Content packaging/RELEASE-NOTES.md -Raw).TrimEnd()
+          $notes += "`n`n## SHA-256`n`n"
+          $notes += "- ``AppWrap-v1.8.0-x64-Setup.exe``: ``$setupHash``" + [Environment]::NewLine
+          $notes += "- ``AppWrap-v1.8.0-x64-Portable.paf.exe``: ``$portableHash``" + [Environment]::NewLine
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
+          gh release edit v1.8.0 --draft=false --latest --notes-file $notesPath
+          Write-Host "Published AppWrap-v1.8.0-x64-Setup.exe $setupHash"
+          Write-Host "Published AppWrap-v1.8.0-x64-Portable.paf.exe $portableHash"

@@ -2,7 +2,7 @@
 
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
-> **Status:** v1.7.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation and complete CLI support—as a per-user installer and a real PortableApps.com `.paf.exe` portable installer. This release restyles the studio to a darker, deeper-navy enterprise design (panels with hairline borders and an inset top highlight, gradient primary buttons with a soft glow, an identity card in the sidebar footer, filled-disc status checks, a solid active navigation pill), and fixes the portable package to install into `AppWrapPortable/` instead of `AppWrapPortable-SeanShaffer88`. The v1.6.0 readability overhaul (larger type, larger touch targets, honest build states, plain Windows verbatim paths, pluralized counts) remains in place. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results must be confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
+> **Status:** v1.8.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation and complete CLI support—as a per-user installer and a real PortableApps.com `.paf.exe` portable installer. This release adds a **dry-run execution mode**: every host-touching operation in the installer pipeline (filesystem writes, archive extraction, registry mutation, shortcuts, markers, rollback, updates, finish actions) flows through a single side-effect boundary, so `--dry-run` (alias `--simulate`) installs, uninstalls, updates, rollbacks and finish actions validate and record a structured `PlannedAction` trace instead of touching the host; the Studio summary reports the simulated plan behind a "Simulation Mode — No Host Changes" banner. See [docs/DRY-RUN.md](docs/DRY-RUN.md). The studio also gains a **workspace layout gallery** at launch (and from Preferences → Workspace layout…): Studio (default), Wide Canvas, Two-Pane Split, and Focus Mode, with live preview and per-computer persistence. The v1.7.0 darker, deeper-navy enterprise design (panels with hairline borders and an inset top highlight, gradient primary buttons with a soft glow, an identity card in the sidebar footer, filled-disc status checks, a solid active navigation pill) and the `AppWrapPortable/` install-folder fix remain in place, as does the v1.6.0 readability overhaul (larger type, larger touch targets, honest build states, plain Windows verbatim paths, pluralized counts). Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results must be confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11; see [verification](docs/VERIFICATION.md).
 
 ## Workspace
 
@@ -116,10 +116,10 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The v1.7.0 release contains exactly two assets:
+The v1.8.0 release contains exactly two assets:
 
-- `AppWrap-v1.7.0-x64-Setup.exe`
-- `AppWrap-v1.7.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
+- `AppWrap-v1.8.0-x64-Setup.exe`
+- `AppWrap-v1.8.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
 
 The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
 and `Data` directories and includes a custom AppWrap left-pane banner. Its
