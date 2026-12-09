@@ -633,6 +633,12 @@ body[data-mode="compiler"][data-mode-level="expert"] #ide-view { display: block;
 .ide-props-slot .app-preview-card { grid-template-columns: 40px minmax(0, 1fr); padding: .55rem; }
 .ide-props-slot .app-preview-card img { width: 40px; height: 40px; }
 .ide-props-slot .preview-details { padding: .4rem .55rem; }
+.ide-props-slot .preview-row { padding: .5rem .1rem; gap: .55rem; }
+.ide-props-slot .preview-row-icon { width: 28px; height: 28px; border-radius: 7px; }
+.ide-props-slot .preview-row strong { font-size: .84rem; }
+.ide-props-slot .preview-row > div > span { font-size: .79rem; }
+.ide-right .validation-banner { align-items: flex-start; }
+.ide-right .validation-banner .note-check { margin-top: .1rem; }
 .ide-rec-slot .recommendations { max-height: 220px; overflow: auto; }
 .ide-splitter { border: 0; padding: 0; background: transparent; cursor: col-resize; border-radius: 6px; align-self: stretch; justify-self: stretch; margin: 0 1px; transition: background .12s ease; }
 .ide-splitter:hover, .ide-splitter:focus-visible, .ide-splitter.dragging { background: color-mix(in srgb, var(--accent) 35%, transparent); }

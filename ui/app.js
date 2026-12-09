@@ -231,7 +231,7 @@ async function validateManifest(quiet = false) {
     node.className = 'validation-result';
     node.textContent = `${manifest.package.name} ${manifest.package.version} · ${plural(manifest.files.length, 'file')} · ${plural(manifest.components.length, 'component')} · ${plural(manifest.actions.length, 'action')}`;
     $('preview-validation').className = 'validation-banner';
-    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files and signing are verified against this machine before the build starts.</small></span>';
+    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files &amp; signing are verified before building.</small></span>';
     $('compiler-status').textContent = 'All changes saved';
     if (!quiet) toast('Manifest validated.');
     window.AppWrapStudio?.refreshGuide?.();
