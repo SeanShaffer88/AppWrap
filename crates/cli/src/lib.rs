@@ -61,6 +61,11 @@ Commands:
   self-update <installer.exe> [--silent] [--dry-run]
   rollback list <installer.exe> [--json]
   rollback to <installer.exe> <version> [--dry-run]
+  migrate <installer.exe> [--json] [--trusted-key <hex>] [--allow-untrusted]
+          Read-only: verifies the package and probes the machine for a
+          verified same-app CrimsonInstall installation; prints whether
+          an install through this package would adopt it in place.
+          Changes nothing.
   delta create <base> <target> <patch.awdelta>
   delta apply <base> <patch.awdelta> <output>
   sign <installer.exe> --signtool <signtool.exe> --certificate <cert.pfx>
@@ -450,6 +455,73 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                     );
                 }
                 _ => return Err(Error::message("rollback requires 'list' or 'to'")),
+            }
+        }
+        "migrate" => {
+            // Read-only preview: verifies the package (it is loaded like any
+            // other install) and probes the machine for a verified same-app
+            // CrimsonInstall installation. Changes nothing on disk or in
+            // the registry; a live install through this same package adopts
+            // automatically when the verification passes.
+            let installer_path = positional(parsed, 0)?;
+            let loaded = load_installer(installer_path, &trusted_keys(parsed)?)?;
+            let declaration = loaded
+                .manifest
+                .migration
+                .crimson_install
+                .clone()
+                .ok_or_else(|| {
+                    Error::Validation(
+                        "this package does not declare [migration.crimson_install]".into(),
+                    )
+                })?;
+            let executor =
+                appwrap_runtime::sink::from_mode(appwrap_runtime::sink::ExecutionMode::Live);
+            match appwrap_runtime::migration::probe_crimson_install(
+                executor.as_ref(),
+                &declaration,
+            ) {
+                appwrap_runtime::migration::CrimsonInstallProbe::NotFound => {
+                    print_output(
+                        parsed,
+                        &serde_json::json!({ "outcome": "not_found", "adoptable": false }),
+                        &format!(
+                            "No CrimsonInstall installation of '{}' was found; a fresh install would proceed.\n",
+                            declaration.program_name
+                        ),
+                    );
+                }
+                appwrap_runtime::migration::CrimsonInstallProbe::Present(candidate) => {
+                    let preview = candidate.preview();
+                    print_output(
+                        parsed,
+                        &serde_json::json!({
+                            "outcome": "adoptable",
+                            "adoptable": true,
+                            "preview": preview,
+                        }),
+                        &format!(
+                            "Verified CrimsonInstall installation of {} found at {}; it would be adopted in place (data, scope, and shortcuts kept).\n",
+                            declaration.program_name,
+                            candidate.install_dir.display()
+                        ),
+                    );
+                }
+                appwrap_runtime::migration::CrimsonInstallProbe::Rejected { reasons } => {
+                    print_output(
+                        parsed,
+                        &serde_json::json!({
+                            "outcome": "rejected",
+                            "adoptable": false,
+                            "reasons": reasons,
+                        }),
+                        &format!(
+                            "A CrimsonInstall installation of '{}' was found but failed verification; it would NOT be adopted or overwritten:\n- {}\n",
+                            declaration.program_name,
+                            reasons.join("\n- ")
+                        ),
+                    );
+                }
             }
         }
         "delta" => {

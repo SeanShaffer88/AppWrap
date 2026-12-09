@@ -1178,6 +1178,7 @@ mod tests {
             actions: vec![],
             plugins: vec![],
             finish: vec![],
+            migration: Default::default(),
         }
     }
 

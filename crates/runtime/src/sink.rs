@@ -219,6 +219,10 @@ pub trait InstallerExecutor {
     fn remove_shortcut(&self, path: &Path) -> Result<()>;
     fn register_arp(&self, receipt: &InstallReceipt) -> Result<()>;
     fn remove_arp(&self, app_id: &str, scope: InstallScope) -> Result<()>;
+    /// Deletes an Apps & Features uninstall key wherever it lives; a
+    /// missing key is not an error. Used to retire a superseded entry
+    /// during a same-app migration, never for user data.
+    fn delete_uninstall_key(&self, key_name: &str, scope: InstallScope) -> Result<()>;
 
     // -- processes / shell ----------------------------------------------------
     fn run_powershell(
@@ -488,6 +492,21 @@ impl InstallerExecutor for SystemExecutor {
 
     fn remove_arp(&self, app_id: &str, scope: InstallScope) -> Result<()> {
         platform::remove_arp(app_id, scope)
+    }
+
+    fn delete_uninstall_key(&self, key_name: &str, scope: InstallScope) -> Result<()> {
+        let (hive, base) = if scope == InstallScope::PerMachine {
+            (
+                appwrap_core::condition::RegistryHive::Hklm,
+                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+            )
+        } else {
+            (
+                appwrap_core::condition::RegistryHive::Hkcu,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+            )
+        };
+        platform::delete_registry_key(hive, &format!("{base}\\{key_name}"))
     }
 
     fn run_powershell(
@@ -1030,6 +1049,23 @@ impl InstallerExecutor for DryRunExecutor {
         self.record(
             "remove_arp",
             format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{app_id}"),
+            None,
+            None,
+            PACING_PER_ACTION,
+        )
+    }
+
+    fn delete_uninstall_key(&self, key_name: &str, scope: InstallScope) -> Result<()> {
+        let hive = if scope == InstallScope::PerMachine {
+            "HKLM"
+        } else {
+            "HKCU"
+        };
+        self.record(
+            "delete_uninstall_key",
+            format!(
+                "{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{key_name}"
+            ),
             None,
             None,
             PACING_PER_ACTION,

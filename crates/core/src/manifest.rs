@@ -39,6 +39,33 @@ fn default_chunk_size() -> u32 {
     1024 * 1024
 }
 
+/// `[migration.crimson_install]` — opt-in declaration that this package
+/// is the same application as an installation produced by CrimsonInstall.
+/// When declared, the installer verifies the CrimsonInstall footprint
+/// (uninstall registry entry + install.json + on-disk layout) and, only
+/// if every identity check passes, adopts it in place instead of
+/// installing a duplicate copy. Never used by default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrimsonInstallAdoption {
+    /// The `program_name` the CrimsonInstall package was built with; also
+    /// the Apps & Features uninstall key and the on-disk folder name.
+    pub program_name: String,
+    /// The main executable file name, verified against install.json and
+    /// the install directory before adoption.
+    pub exe_name: String,
+    /// Optional publisher check; must match install.json when set.
+    #[serde(default)]
+    pub publisher: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrationSection {
+    #[serde(default)]
+    pub crimson_install: Option<CrimsonInstallAdoption>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageManifest {
@@ -80,6 +107,8 @@ pub struct PackageManifest {
     pub plugins: Vec<PluginDefinition>,
     #[serde(default)]
     pub finish: Vec<FinishAction>,
+    #[serde(default)]
+    pub migration: MigrationSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -960,6 +989,7 @@ impl PackageManifest {
         }
         validate_finish_actions(&self.finish, &action_ids, "finish")?;
         validate_finish_actions(&self.install.finish, &action_ids, "install.finish")?;
+        validate_migration(&self.migration)?;
         let plugin_ids = unique_ids(self.plugins.iter().map(|p| p.id.as_str()), "plugin")?;
         for plugin in &self.plugins {
             validate_id(&plugin.id, "plugin.id")?;
@@ -1169,6 +1199,36 @@ impl ManifestFormat {
 
 pub const fn appwrap_plugin_abi_version() -> u32 {
     1
+}
+
+fn validate_migration(migration: &MigrationSection) -> Result<()> {
+    let Some(adoption) = &migration.crimson_install else {
+        return Ok(());
+    };
+    validate_text(
+        &adoption.program_name,
+        "migration.crimson_install.program_name",
+        1,
+        120,
+    )?;
+    if adoption.program_name.contains('\\') || adoption.program_name.contains('/') {
+        return Err(Error::Validation(
+            "migration.crimson_install.program_name must be a registry-safe folder name".into(),
+        ));
+    }
+    validate_relative(
+        Path::new(&adoption.exe_name),
+        "migration.crimson_install.exe_name",
+    )?;
+    if let Some(publisher) = &adoption.publisher {
+        validate_text(
+            publisher,
+            "migration.crimson_install.publisher",
+            1,
+            120,
+        )?;
+    }
+    Ok(())
 }
 
 fn validate_finish_actions(

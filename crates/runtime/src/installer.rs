@@ -26,6 +26,7 @@ use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::update::{check_local_feed, scan_local_feed, UpdateCheckResult};
 use appwrap_core::{error::IoContext, Error, Result, Version};
 
+use crate::migration;
 use crate::model::{
     EventSink, InstallEvent, InstallRequest, InstallSummary, LoadedInstaller, RuntimeContext,
     DRY_RUN_BANNER,
@@ -150,6 +151,84 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         .unwrap_or(loaded.manifest.install.default_scope);
     let mut request = request;
     request.scope = Some(scope);
+
+    // --- Same-app CrimsonInstall adoption (explicit and verified) ----------
+    // A package that declares [migration.crimson_install] may be the same
+    // application as an existing CrimsonInstall installation. In that case
+    // the existing folder is adopted in place (scope, custom location,
+    // data, associations and shortcuts are kept) instead of installing a
+    // duplicate copy elsewhere. Nothing about the unknown-folder receipt
+    // check is relaxed: rejected or absent candidates change nothing here.
+    let mut migration_adoption: Option<migration::CrimsonInstallCandidate> = None;
+    if let Some(declaration) = &loaded.manifest.migration.crimson_install {
+        if dry_run {
+            sink.emit(InstallEvent::Log {
+                level: "info".into(),
+                message: format!(
+                    "This package can adopt an existing CrimsonInstall installation of '{}'. Adoption is detected during a live install; a dry-run cannot read the live registry or files.",
+                    declaration.program_name
+                ),
+            });
+        } else {
+            match migration::probe_crimson_install(executor.as_ref(), declaration) {
+                migration::CrimsonInstallProbe::NotFound => {}
+                migration::CrimsonInstallProbe::Present(candidate) => {
+                    if let Some(requested) = &request.install_root {
+                        if platform::normalize_image_path(requested)
+                            != platform::normalize_image_path(&candidate.install_dir)
+                        {
+                            return Err(Error::Validation(format!(
+                                "this machine already has a CrimsonInstall installation of {} at {}. Re-run with --install-root {} to adopt it, or uninstall it first.",
+                                declaration.program_name,
+                                candidate.install_dir.display(),
+                                candidate.install_dir.display()
+                            )));
+                        }
+                    }
+                    let install_dir = candidate.install_dir.display().to_string();
+                    request.install_root = Some(candidate.install_dir.clone());
+                    // Adoption upgrades the existing copy in place.
+                    request.update = true;
+                    let preview = candidate.preview();
+                    sink.emit(InstallEvent::Log {
+                        level: "warning".into(),
+                        message: format!(
+                            "Adopting the existing CrimsonInstall installation of {} at {install_dir} — it will be upgraded in place; nothing is copied to a new location.",
+                            declaration.program_name
+                        ),
+                    });
+                    for item in &preview.keeps {
+                        sink.emit(InstallEvent::Log {
+                            level: "info".into(),
+                            message: format!("  keeps: {item}"),
+                        });
+                    }
+                    for item in &preview.removes {
+                        sink.emit(InstallEvent::Log {
+                            level: "info".into(),
+                            message: format!("  removes: {item}"),
+                        });
+                    }
+                    sink.emit(InstallEvent::Log {
+                        level: "info".into(),
+                        message: format!("  rollback: {}", preview.rollback),
+                    });
+                    migration_adoption = Some(*candidate);
+                }
+                migration::CrimsonInstallProbe::Rejected { reasons } => {
+                    sink.emit(InstallEvent::Log {
+                        level: "warning".into(),
+                        message: format!(
+                            "A CrimsonInstall installation of '{}' was found but could not be verified; it will NOT be adopted or overwritten:\n- {}",
+                            declaration.program_name,
+                            reasons.join("\n- ")
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
     request.install_root = Some(
         request
             .install_root
@@ -226,8 +305,15 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     };
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
 
-    let previous_receipt =
-        policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?;
+    let previous_receipt = match &migration_adoption {
+        // A verified CrimsonInstall installation is the "previous
+        // installation" to upgrade: the folder is backed up before any
+        // payload is written, exactly like an AppWrap-to-AppWrap upgrade.
+        Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
+        None => {
+            policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?
+        }
+    };
     let root_existed = paths.root.exists();
     let mut root_backup = None;
     if root_existed {
@@ -426,6 +512,14 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         };
         executor.register_arp(&receipt)?;
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
+        // The AppWrap entry is now registered and the receipt written. Only
+        // now may the superseded CrimsonInstall entry be retired and the
+        // stale install.json / Uninstall.exe be renamed aside. A failure
+        // here rolls the whole adoption back to the pre-migration backup;
+        // the old copy and its uninstaller stay usable.
+        if let Some(candidate) = &migration_adoption {
+            migration::finalize_adoption(executor.as_ref(), candidate, &paths.state, sink)?;
+        }
         journal.stage = JournalStage::Complete;
         journal.profile_path = Some(paths.state.join("profile.json"));
         write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
@@ -516,7 +610,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             sink,
             executor.as_ref(),
         )
-        .map_err(|recovery| Error::message(format!("{error}; recovery incomplete: {recovery}")))?;
+        .map_err(|recovery| {
+            Error::message(format!("{error}; recovery incomplete: {recovery}"))
+        })?;
         return Err(error);
     }
 
