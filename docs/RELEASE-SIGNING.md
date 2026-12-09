@@ -71,7 +71,11 @@ jobs:
 - v1.7.0 assets are published unsigned for the same reason as v1.3.1,
   v1.4.0, v1.5.0 and v1.6.0: no Authenticode certificate is available. This document does not claim one.
 - Their integrity can be verified against the SHA-256 hashes recorded in the
-  release notes (and mirrored in docs/VERIFICATION.md).
+  release notes (and mirrored in docs/VERIFICATION.md):
+
+  - `AppWrap-v1.7.0-x64-Setup.exe` `f67c5654676cb9cf35510cbc703e8967f44afad7e73e35132827a7fd668debc2`
+  - `AppWrap-v1.7.0-x64-Portable.paf.exe` `483c5484288aede5fa67bc1417defea0a5064cc52d84bb599121e92c4805f309`
+
 - The Setup payload additionally verifies itself through the embedded Ed25519
   signature before any staging or host mutation occurs.
 
@@ -133,8 +137,8 @@ From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
 
 ```powershell
 ./scripts/verify-release-assets.ps1 -ReleaseTag v1.7.0 `
-  -ExpectedSetupSha256 <setup SHA-256 from the release notes> `
-  -ExpectedPortableSha256 <portable SHA-256 from the release notes>
+  -ExpectedSetupSha256 f67c5654676cb9cf35510cbc703e8967f44afad7e73e35132827a7fd668debc2 `
+  -ExpectedPortableSha256 483c5484288aede5fa67bc1417defea0a5064cc52d84bb599121e92c4805f309
 ```
 
 Or without a local Windows machine, dispatch the read-only
