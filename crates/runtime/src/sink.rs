@@ -251,7 +251,7 @@ pub trait InstallerExecutor {
     ) -> Result<()>;
     fn open_url(&self, url: &str) -> Result<()>;
     fn open_folder(&self, path: &Path) -> Result<()>;
-    fn stop_application_processes(&self, executable: &str) -> Result<()>;
+    fn stop_application_processes(&self, executable: &str, install_root: &Path) -> Result<()>;
 }
 
 /// Serializes `value` and routes the bytes through the executor, so journal
@@ -539,8 +539,8 @@ impl InstallerExecutor for SystemExecutor {
         platform::open_folder(path)
     }
 
-    fn stop_application_processes(&self, executable: &str) -> Result<()> {
-        platform::stop_application_processes(executable)
+    fn stop_application_processes(&self, executable: &str, install_root: &Path) -> Result<()> {
+        platform::stop_application_processes(executable, install_root)
     }
 }
 
@@ -1129,11 +1129,12 @@ impl InstallerExecutor for DryRunExecutor {
         )
     }
 
-    fn stop_application_processes(&self, executable: &str) -> Result<()> {
+    fn stop_application_processes(&self, executable: &str, install_root: &Path) -> Result<()> {
         self.check_text("executable", executable)?;
+        let target = plan_path(&install_root.join(executable))?;
         self.record(
             "stop_processes",
-            executable.to_owned(),
+            display(&target),
             None,
             None,
             PACING_PER_ACTION,
