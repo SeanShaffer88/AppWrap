@@ -5,9 +5,9 @@
     time, and (optionally) that they carry a valid Authenticode signature.
 
 .EXAMPLE
-    ./scripts/verify-release-assets.ps1 -ReleaseTag v1.7.0 `
-      -ExpectedSetupSha256 f67c5654676cb9cf35510cbc703e8967f44afad7e73e35132827a7fd668debc2 `
-      -ExpectedPortableSha256 483c5484288aede5fa67bc1417defea0a5064cc52d84bb599121e92c4805f309
+    ./scripts/verify-release-assets.ps1 -ReleaseTag v1.8.0 `
+      -ExpectedSetupSha256 696a668c5c2ce91fc391560c37d2e837f2284bc774723310d52bd63a47799d7b `
+      -ExpectedPortableSha256 19d8243d24fe348a859afa32b4898d283291b90e805b4989ea47a498a03d2a33
 
 .EXAMPLE
     # Fail unless both assets are validly Authenticode-signed with the expected subject.

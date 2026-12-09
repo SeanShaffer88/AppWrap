@@ -2,7 +2,7 @@
 
 This document describes how AppWrap release artifacts are signed and how anyone
 can verify a published release. v1.3.1 was published **without** Authenticode
-signatures; v1.4.0, v1.5.0, v1.6.0, v1.7.0 and v1.8.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
+signatures; v1.4.0, v1.5.0, v1.6.0, v1.7.0, v1.8.0 and v1.9.0 are likewise unsigned; see "Release status" below. Do not add `.pfx`/`.p12` files, signing
 keys, hardware secrets, or passwords to this repository.
 
 ## Artifacts
@@ -65,6 +65,15 @@ jobs:
   expires; always use `/tr ... /td SHA256`.
 
 ## Release status
+
+### v1.9.0
+
+- v1.9.0 assets are published unsigned for the same reason as v1.3.1,
+  v1.4.0, v1.5.0, v1.6.0, v1.7.0 and v1.8.0: no Authenticode certificate is available. This document does not claim one.
+- Their integrity can be verified against the SHA-256 hashes recorded in the
+  release notes (and mirrored in docs/VERIFICATION.md).
+- The Setup payload additionally verifies itself through the embedded Ed25519
+  signature before any staging or host mutation occurs.
 
 ### v1.8.0
 
@@ -145,9 +154,9 @@ jobs:
 From any Windows machine with [GitHub CLI](https://cli.github.com/) installed:
 
 ```powershell
-./scripts/verify-release-assets.ps1 -ReleaseTag v1.7.0 `
-  -ExpectedSetupSha256 f67c5654676cb9cf35510cbc703e8967f44afad7e73e35132827a7fd668debc2 `
-  -ExpectedPortableSha256 483c5484288aede5fa67bc1417defea0a5064cc52d84bb599121e92c4805f309
+./scripts/verify-release-assets.ps1 -ReleaseTag v1.8.0 `
+  -ExpectedSetupSha256 696a668c5c2ce91fc391560c37d2e837f2284bc774723310d52bd63a47799d7b `
+  -ExpectedPortableSha256 19d8243d24fe348a859afa32b4898d283291b90e805b4989ea47a498a03d2a33
 ```
 
 Or without a local Windows machine, dispatch the read-only

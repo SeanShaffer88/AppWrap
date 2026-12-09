@@ -1,6 +1,6 @@
 # MCP server reference
 
-AppWrap 1.8.0 embeds an MCP server in the existing Windows `AppWrap.exe`.
+AppWrap 1.9.0 embeds an MCP server in the existing Windows `AppWrap.exe`.
 There is no second server executable, icon set, installer asset, or runtime to
 install. MCP and CLI mode start without WebView2 and do not display desktop UI.
 
