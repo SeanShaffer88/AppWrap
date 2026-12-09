@@ -4,7 +4,7 @@ name: Verify published release
 # assets (two before v1.10.0, three from v1.10.0), SHA-256 hashes, and
 # (optionally) Authenticode status and
 # signer subject. Dispatch it instead of trusting release notes:
-#   gh workflow run verify-release.yml -f release_tag=v1.10.0 \
+#   gh workflow run verify-release.yml -f release_tag=v1.11.0 \
 #     -f expected_setup_sha256=... -f expected_portable_sha256=... \
 #     -f expected_sample_sha256=...
 # Nothing in the release is modified; this workflow only downloads and checks.
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag of the release to verify (for example v1.10.0)'
+        description: 'Tag of the release to verify (for example v1.11.0)'
         required: true
         type: string
       expected_setup_sha256:
