@@ -2,6 +2,20 @@
 
 Last updated: 2026-12-09.
 
+## v1.11.0 release
+
+- Workspace bumped to 1.11.0 (`Cargo.toml`, `Cargo.lock`, `src-tauri/tauri.conf.json`). CI green on the branch head was required before tagging (fmt, clippy, Linux tests, Windows workspace: MSVC build, CLI/MCP stdio, portable-launcher lifecycle).
+- PR #65 (`arena/325b62c6-appwrap`) merged at `6c44ce0` — Migration Assistant (Inno Setup importer), CrimsonInstall→AppWrap adoption hardening, CI failure diagnostics, development-notes enforcement in the release workflow. PR #66 merged the release prep at `edf82d2`.
+- Annotated tag `v1.11.0` pushed 2026-12-09 on the merge commit. Draft release pre-created before the tag-driven workflow reached its publish step (no repeat of the v1.10.0 missing-draft failure).
+- `Publish v1.11.0 assets` run `48415602598` (windows-release) succeeded: tag-guard checks, development-notes gate (file mentions 1.11.0), embedded-frontend and Tauri capability asserts, MSVC release build, CLI/MCP stdio smoke, portable-launcher lifecycle, pinned PortableApps.com Installer 3.9.26, WebView2Loader.dll staged (Authenticode-valid, pinned NuGet 1.0.2903.40), `package_release.py --version 1.11.0` with in-pipeline overlay verification for Setup and Sample and PAF banner verification, exactly-three-assets publish, SHA-256 appended to the release notes, marked Latest.
+- Assets (uploaded 2026-12-09; release published 2026-12-09T22:06:51Z):
+  - `AppWrap-v1.11.0-x64-Setup.exe` (14,492,633 bytes) `a4485c4f8641cc4af3fc634f456c764355a02f28609e42fe16c2c6a6bf5a99b4`
+  - `AppWrap-v1.11.0-x64-Portable.paf.exe` (3,444,664 bytes) `7c19d53181b505ecd7ae8de842c70752cd17414050b7b3197d5fd4be9c606435`
+  - `AppWrap-v1.11.0-x64-Sample-Setup.exe` (10,710,459 bytes) `1f04c0d0b2be5cbf409e350c7b592a19b834aa2846616e245227ae071a5d93bd`
+- Read-only `verify-release.yml` dispatch on main (run `48416698037`, 2026-12-09): **success** — exactly the three expected assets present, all three SHA-256 hashes match.
+- Honest limits: unchanged from v1.10.0 — automation-verified only. No disposable Windows 10/11 end-to-end qualification yet (install/upgrade/rollback/uninstall lifecycle, Elevation, services/firewall, WebView2 rendering, PAF upgrade in the field). The v1.11.0 importer is an automation-verified preview; it is not a drop-in replacement for any installer compiler and unsupported behavior blocks rather than passes. Assets are published **unsigned** (no Authenticode certificate); the Setup and Sample overlays carry Ed25519 signatures.
+- The workflow's post-publish notes step pushed its auto-generated release record to protected `main` as designed (`00a36bc`, "docs: record v1.11.0 release in development notes [skip ci]"). This VERIFICATION.md entry was added in the follow-up PR.
+
 ## v1.10.0 release
 
 - Workspace bumped to 1.10.0 (`Cargo.toml`, `src-tauri/tauri.conf.json`,
