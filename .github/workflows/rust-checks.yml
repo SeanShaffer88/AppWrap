@@ -18,16 +18,26 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Core, compiler, and portable launcher tests
         shell: bash
+        env:
+          CARGO_TERM_COLOR: never
         run: |
           set -o pipefail
           cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher -p appwrap-importer 2>&1 | tee linux-test-output.txt
           testExit=${PIPESTATUS[0]}
           if [ "$testExit" -ne 0 ]; then
-            grep -Ei 'error|failed|panicked|not found|could not compile' linux-test-output.txt | sort -u | head -12 | while IFS= read -r line; do
+            clean=$(sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' linux-test-output.txt)
+            printf '%s\n' "$clean" | grep -Ei 'error|failed|panicked|not found|could not compile' | sort -u | head -12 | while IFS= read -r line; do
               line=${line//'%'/'%25'}
               line=${line//$'\r'/'%0D'}
               line=${line//$'\n'/'%0A'}
               echo "::error::$line"
+            done
+            printf '%s\n' "$clean" | tail -n 25 | while IFS= read -r line; do
+              if [ -n "$line" ]; then
+                line=${line//'%'/'%25'}
+                line=${line//$'\r'/'%0D'}
+                echo "::error::$line"
+              fi
             done
             exit "$testExit"
           fi
@@ -83,6 +93,8 @@ jobs:
           }
       - name: Library tests
         shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
         run: |
           cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-importer -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
           $testExit = $LASTEXITCODE
@@ -90,14 +102,17 @@ jobs:
           if ($testExit -ne 0) {
             # Emit one ::error:: per whole rustc diagnostic block so the
             # annotations carry the file name, line, and source text instead
-            # of scattered matching lines.
-            $content = Get-Content windows-test-output.txt -Raw
-            $blocks = [regex]::Matches($content, '(?ms)^error(?:\[|[^\n])[^\n]*(?:\n(?!\n)[^\n]*)*') |
+            # of scattered matching lines. Strip ANSI escapes first or the
+            # blocks never match.
+            $content = (Get-Content windows-test-output.txt -Raw) -replace "`e\[[0-9;]*[A-Za-z]", ""
+            $blocks = [regex]::Matches($content, '(?ms)^error[^\n]*(?:\n(?!\n)[^\n]*)*') |
               ForEach-Object { $_.Value.Trim() } |
               Select-Object -Unique
-            $selected = if ($blocks) { $blocks | Select-Object -First 8 } else { Get-Content windows-test-output.txt -Tail 8 }
+            $selected = if ($blocks) { $blocks | Select-Object -First 8 } else {
+              ($content -split "\n") | Where-Object { $_.Trim() } | Select-Object -Last 30
+            }
             $selected | ForEach-Object {
-              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              $message = $_ -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
               "::error::$message"
             }
             exit $testExit
