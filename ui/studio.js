@@ -18,6 +18,44 @@
     templates: [], log: [], unlistenBuild: null, quality: null, initialized: false,
   };
 
+  const stepTitles = { package: 'Package', configure: 'Configure', review: 'Review', build: 'Build' };
+  const blockingSteps = ['package', 'configure', 'review'];
+  const versionPattern = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+  function reviewReady() {
+    const analysis = studio.analysis;
+    return Boolean(analysis) && (analysis.errorCount ?? 1) === 0 && !(analysis.issues || []).some((item) => item.code === 'output-exists');
+  }
+  const requirementDefs = {
+    package: [
+      { id: 'app-name', label: 'fill in the app name', test: () => $('package-name').value.trim().length > 0 },
+      { id: 'version', label: 'enter a version like 1.0.0', test: () => versionPattern.test($('package-version').value.trim()) },
+      { id: 'description', label: 'add a short description', test: () => $('package-description').value.trim().length > 0 },
+      { id: 'publisher', label: 'add a publisher', test: () => $('package-publisher').value.trim().length > 0 },
+      { id: 'valid', label: 'make the package pass validation', test: () => Boolean(state.manifest) },
+    ],
+    configure: [
+      { id: 'source', label: 'choose and scan your app files folder', test: () => Boolean($('source-root').value.trim()) && Boolean(studio.sourceScan?.files?.length) },
+      { id: 'output', label: 'choose the output installer path', test: () => Boolean($('output-path').value.trim()) },
+      { id: 'signing-key', label: 'choose or create a signing key', test: () => Boolean($('signing-key').value.trim()) },
+    ],
+    review: [
+      { id: 'review-valid', label: 'make the package definition valid', test: () => Boolean(state.manifest) },
+      { id: 'review-ready', label: 'clear the blocking issues in review', test: reviewReady },
+    ],
+  };
+  function stepStatus(name) {
+    const reqs = requirementDefs[name].map((req) => ({ ...req, ok: req.test() }));
+    const missing = reqs.filter((req) => !req.ok);
+    return { reqs, missing, complete: missing.length === 0 };
+  }
+  // Index of the first incomplete blocking step, or -1 when everything passes.
+  function earliestIncompleteIndex() {
+    for (let index = 0; index < blockingSteps.length; index += 1) {
+      if (!stepStatus(blockingSteps[index]).complete) return index;
+    }
+    return -1;
+  }
+
   function storageGet(key, fallback = null) {
     try { const value = localStorage.getItem(key); return value ? JSON.parse(value) : fallback; }
     catch { return fallback; }
@@ -31,6 +69,16 @@
   }
   function go(step, options = {}) {
     if (!steps.includes(step)) return;
+    if (studio.mode === 'basic') {
+      const current = steps.indexOf(studio.step);
+      const target = steps.indexOf(step);
+      const blocked = earliestIncompleteIndex();
+      if (target > current && blocked !== -1 && target > blocked) {
+        const missing = stepStatus(blockingSteps[blocked]).missing[0];
+        toast(`Finish ${stepTitles[blockingSteps[blocked]]} first — ${missing.label}.`, true);
+        return;
+      }
+    }
     studio.step = step;
     state.studioStep = step;
     for (const name of steps) {
@@ -42,6 +90,7 @@
       button?.classList.toggle('complete', index < steps.indexOf(step));
     }
     $('files-grid').hidden = step !== 'package';
+    refreshGuide();
     document.querySelectorAll('.nav-item').forEach((node) => {
       const active = node.dataset.guide === step;
       node.classList.toggle('active', active);
@@ -54,22 +103,85 @@
     if (step === 'review') refreshReview();
     if (step === 'configure') scanSource(true);
   }
+  // Live Basic-mode hand-holding: checklists, gated Continue buttons, locked future steps.
+  function refreshGuide() {
+    const basic = studio.mode === 'basic';
+    const earliest = earliestIncompleteIndex();
+    document.querySelectorAll('.step-guide[data-guide-panel]').forEach((panel) => {
+      const name = panel.dataset.guidePanel;
+      const items = panel.querySelectorAll('[data-req]');
+      if (!items.length) return; // build step carries notes, not gating requirements
+      const status = stepStatus(name);
+      let done = 0;
+      items.forEach((item) => {
+        const req = status.reqs.find((candidate) => candidate.id === item.dataset.req);
+        const ok = Boolean(req?.ok);
+        if (ok) done += 1;
+        item.classList.toggle('done', ok);
+        const icon = item.querySelector('.req-icon');
+        if (icon) icon.textContent = ok ? '✓' : '';
+      });
+      const count = panel.querySelector('[data-guide-count]');
+      if (count) count.textContent = `${done} of ${items.length}`;
+      const blocked = panel.querySelector('[data-guide-blocked]');
+      if (blocked) blocked.hidden = status.complete;
+    });
+    const packageContinue = document.querySelector('.guide-pane#package-step .step-actions [data-guide="configure"]');
+    const configureContinue = document.querySelector('.guide-pane#configure-step .step-actions [data-guide="review"]');
+    const continueButtons = [
+      { node: packageContinue, gate: () => stepStatus('package').complete },
+      { node: configureContinue, gate: () => stepStatus('configure').complete && stepStatus('package').complete },
+    ];
+    for (const { node, gate } of continueButtons) {
+      if (!node) continue;
+      node.disabled = basic ? !gate() : false;
+      if (node.disabled) node.title = 'Finish the checklist above first'; else node.removeAttribute('title');
+    }
+    const buildButton = $('start-build');
+    if (buildButton) {
+      buildButton.disabled = !reviewReady();
+      if (buildButton.disabled) buildButton.title = 'Run review and clear the blocking issues first'; else buildButton.removeAttribute('title');
+    }
+    const lockedTargets = new Set();
+    if (basic && earliest !== -1) {
+      blockingSteps.forEach((name, index) => { if (index > earliest) lockedTargets.add(name); });
+      lockedTargets.add('build');
+    }
+    document.querySelectorAll('.nav-item[data-guide], .guide-step[data-guide]').forEach((node) => {
+      const locked = lockedTargets.has(node.dataset.guide);
+      node.classList.toggle('locked', locked);
+      if (locked) node.setAttribute('aria-disabled', 'true'); else node.removeAttribute('aria-disabled');
+    });
+  }
   function requestBuild() {
+    if (studio.mode === 'basic') {
+      const blocked = earliestIncompleteIndex();
+      if (blocked !== -1 && blockingSteps[blocked] !== 'review') {
+        const missing = stepStatus(blockingSteps[blocked]).missing[0];
+        go(blockingSteps[blocked]);
+        toast(`Finish ${stepTitles[blockingSteps[blocked]]} first — ${missing.label}.`, true);
+        return;
+      }
+    }
     go('review');
     refreshReview();
   }
   function setMode(mode, persist = true) {
     studio.mode = mode === 'expert' ? 'expert' : 'basic';
+    const expert = studio.mode === 'expert';
     document.body.dataset.modeLevel = studio.mode;
-    $('studio-mode').value = studio.mode;
-    $('studio-lede').textContent = studio.mode === 'expert'
+    $('studio-mode-toggle').setAttribute('aria-checked', String(expert));
+    $('mode-toggle-basic').classList.toggle('active', !expert);
+    $('mode-toggle-expert').classList.toggle('active', expert);
+    $('studio-lede').textContent = expert
       ? 'Full manifest control with the same guided review, diagnostics, and build safeguards.'
-      : 'Four clear steps. We’ll check the details and explain anything that needs attention.';
-    $('mode-note').textContent = studio.mode === 'expert'
-      ? 'Expert mode: every manifest setting stays editable.' : 'Standard mode guides the routine choices.';
-    document.querySelectorAll('.expert-only').forEach((node) => { node.open = studio.mode === 'expert'; });
-    if (studio.mode === 'expert' && studio.step === 'package') setEditorMode('code');
+      : 'Basic mode holds your hand through every step — describe the app, point at your files, sign, review, build. The checklist guides each screen.';
+    $('mode-note').textContent = expert
+      ? 'Expert mode: every manifest setting stays editable.' : 'Basic mode guides you through every step.';
+    document.querySelectorAll('.expert-only').forEach((node) => { node.open = expert; });
+    if (expert && studio.step === 'package') setEditorMode('code');
     if (persist) storageSet('appwrap.studioMode', studio.mode);
+    refreshGuide();
   }
   function firstRun() {
     if (storageGet('appwrap.studioMode')) return;
@@ -78,7 +190,7 @@
       <div class="first-run-header"><img src="icons/128x128.png" alt="" width="52" height="52" /><div><p class="eyebrow">Welcome to AppWrap</p><h2 id="first-run-title">How would you like to work?</h2></div></div>
       <p id="first-run-description">Both modes build locally and use the same validated package format. You can switch at any time.</p>
       <div class="mode-cards">
-        <label class="mode-card"><input type="radio" name="first-mode" value="basic" checked /><strong>Standard</strong><span>Guided steps, plain-language help, starter templates, and safe defaults. Best for your first installer.</span><small>Recommended</small></label>
+        <label class="mode-card"><input type="radio" name="first-mode" value="basic" checked /><strong>Basic</strong><span>Guided steps, plain-language help, starter templates, and a checklist that walks you through every step. Best for your first installer.</span><small>Recommended</small></label>
         <label class="mode-card"><input type="radio" name="first-mode" value="expert" /><strong>Expert</strong><span>Complete TOML/JSON control with advanced signing, conditions, and diagnostics always visible.</span><small>For experienced package authors</small></label>
       </div>
       <div class="callout"><strong>Your first build stays on this computer.</strong><p>AppWrap scans the selected folder, creates a signed installer, and writes a receipt. It never uploads your files.</p></div>
@@ -89,7 +201,7 @@
       setMode(selected());
       root.innerHTML = '';
       $('package-name').focus();
-      toast('Standard mode is ready. Start with a description or a template.');
+      toast('Basic mode is ready. Start with a description or a template.');
     });
     root.querySelector('input[name="first-mode"]')?.focus();
     root.onkeydown = (event) => {
@@ -243,6 +355,7 @@
       $('include-files').disabled = true;
     }
     updateConfigureSummary();
+    refreshGuide();
   }
   function saveTemplate() {
     const manifest = state.manifest;
@@ -351,6 +464,7 @@
       studio.analysis = await invoke('analyze_package', { request: compileRequest() });
       renderReview();
       updateConfigureSummary();
+      refreshGuide();
     } catch (error) {
       studio.analysis = null;
       const detail = errorMessage(error);
@@ -362,7 +476,7 @@
       $('compatibility-badge').className = 'status-pill error';
       $('compatibility-content').innerHTML = '<p class="muted">Compatibility could not be checked until the package definition is valid.</p>';
       $('install-plan').innerHTML = '<p class="muted">The install plan will appear after validation succeeds.</p>';
-      $('start-build').disabled = true;
+      refreshGuide();
     }
   }
   function renderReview() {
@@ -370,12 +484,12 @@
     if (!analysis) return;
     $('review-issues').innerHTML = analysis.issues.length ? analysis.issues.map(issueHtml).join('') : '<div class="validation-banner"><span class="note-check">✓</span><span><strong>No blocking issues found</strong><small>Review the plan below, then build.</small></span></div>';
     $('review-status').textContent = analysis.errorCount ? `${analysis.errorCount} blocking issue${analysis.errorCount === 1 ? '' : 's'} must be fixed. ${analysis.warningCount} warning${analysis.warningCount === 1 ? '' : 's'} to review.` : `Ready to build. ${analysis.warningCount} non-blocking warning${analysis.warningCount === 1 ? '' : 's'}.`;
-    $('start-build').disabled = analysis.errorCount > 0 || analysis.issues.some((item) => item.code === 'output-exists');
     $('compatibility-badge').textContent = analysis.errorCount ? 'Action needed' : 'Compatible';
     $('compatibility-badge').className = `status-pill ${analysis.errorCount ? 'error' : 'good'}`;
     $('compatibility-content').innerHTML = `<dl class="detail-list"><div><dt>Build machine</dt><dd>Windows ${escapeHtml(analysis.osVersion)} · ${escapeHtml(analysis.architecture)}</dd></div><div><dt>Package targets</dt><dd>${escapeHtml(analysis.architectures.join(', '))}</dd></div><div><dt>WebView2</dt><dd>${analysis.webview2Available ? 'Detected' : 'Not detected'}</dd></div><div><dt>Payload</dt><dd>${analysis.files.length} files · ${bytes(analysis.totalBytes)}</dd></div><div><dt>Network</dt><dd>${analysis.networkRequired ? 'May be required on the target PC' : 'No network requirement detected'}</dd></div></dl>`;
     $('install-plan').innerHTML = analysis.changes.length ? `<ul>${analysis.changes.map((change) => `<li><strong>${escapeHtml(change.action)}</strong> ${escapeHtml(change.target)}<br><span class="help">${escapeHtml(change.detail)}</span></li>`).join('')}</ul>` : '<p class="muted">No payload files are declared. Include files in Configure before building.</p>';
     $('recovery-plan').innerHTML = `<h3>Uninstall</h3><ul>${analysis.uninstallPlan.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><h3>Rollback</h3><ul>${analysis.rollbackPlan.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
+    refreshGuide();
   }
   function openModal(title, body, className = '') {
     const root = $('modal-root');
@@ -633,7 +747,14 @@
   }
   function wire() {
     document.querySelectorAll('[data-guide]').forEach((node) => node.addEventListener('click', () => go(node.dataset.guide)));
-    $('studio-mode').addEventListener('change', () => setMode($('studio-mode').value));
+    $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
+    $('mode-toggle-basic').addEventListener('click', () => setMode('basic'));
+    $('mode-toggle-expert').addEventListener('click', () => setMode('expert'));
+    let guideTimer = null;
+    const queueGuideRefresh = () => { clearTimeout(guideTimer); guideTimer = setTimeout(refreshGuide, 120); };
+    document.addEventListener('input', queueGuideRefresh);
+    document.addEventListener('change', queueGuideRefresh);
+    $('source-root').addEventListener('change', () => { if (studio.mode === 'basic') scanSource(true); });
     $('generate-package').addEventListener('click', generateFromLanguage);
     $('save-template').addEventListener('click', saveTemplate);
     $('template-file').addEventListener('change', () => { const file = $('template-file').files?.[0]; if (file) importTemplate(file); });
@@ -695,6 +816,7 @@
     firstRun();
     syncInstallFields();
     updateConfigureSummary();
+    refreshGuide();
     invoke('studio_environment').then((environment) => {
       studio.environment = environment;
       if (!$('signing-key').value) $('signing-key').placeholder = environment.defaultSigningKey;
@@ -703,7 +825,7 @@
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
   }
   window.AppWrapStudio = {
-    init, go, requestBuild, build, refreshReview, setupPreview,
+    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview,
     onPreviewUpdate: updateConfigureSummary,
     onIdle: updateConfigureSummary,
     get analysis() { return studio.analysis; },
