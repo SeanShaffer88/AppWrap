@@ -39,7 +39,9 @@ The browser preview can display the studio, but compiler/installer commands requ
 
 ## Guided studio
 
-The desktop studio now starts with a **Standard / Expert** choice and a four-step workflow: **Package → Configure → Review → Build**. Standard mode is the recommended first-run path; Expert mode exposes the same complete TOML/JSON configuration.
+The desktop studio now starts with a **Standard / Expert** choice and a four-step workflow: **Package → Configure → Review → Build**. Standard mode is the recommended first-run path; Expert mode replaces the wizard with an IDE-style workspace while the Basic path stays untouched.
+
+Expert mode is a true IDE layout inside the same window: a package explorer with live metadata and the virtual filesystem preview on the left, a tabbed document area (Manifest, Build settings, Receipt) in the center, a Properties & Diagnostics inspector on the right, and an Output/Receipts console at the bottom. Panes are resizable with splitters (drag, or arrow keys with Shift for larger steps and Home/End for the limits), collapsible (Ctrl+B explorer, Ctrl+J console, Ctrl+Alt+B inspector), and the layout, splitters, and active tab persist locally. Ctrl+1/2/3 switches documents and Ctrl+Shift+B builds. The sidebar steps map onto the IDE (Package → Manifest, Configure → Build settings, Build → Receipt, Review → Diagnostics). Basic mode keeps the guided checklist and never blocks Expert; both modes share the same validated package format and safeguards.
 
 1. Describe the app in everyday language or choose a starter template.
 2. Select the app files folder **on the build machine** and choose **Include all files**. AppWrap generates editable package entries.

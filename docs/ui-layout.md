@@ -78,3 +78,33 @@ These browser tests mock only the Tauri IPC bridge. Native Rust compilation and
 Windows execution still require the release build environment; see
 [ROADMAP.md](../ROADMAP.md) for the remaining disposable-VM and Windows
 qualification work.
+
+## Expert IDE verification (linkedom, no browser)
+
+The Expert mode shell was verified with a linkedom harness that runs the real
+`ui/studio.js` and `ui/app.js` against the real `index.html`:
+
+- Entering Expert relocates the live panels (Manifest definition, Files /
+  output & signing, build result and receipt, virtual filesystem, installer
+  preview, build summary, recommendations) into the docked IDE panes;
+  returning to Standard restores every panel to its original wizard position,
+  including build-result-before-receipt ordering.
+- Package explorer rows track the form; diagnostics dock renders
+  `analyze_package` issues with an errors/warnings count pill; build logs are
+  mirrored into the Output console with an All/Errors filter.
+- Tabs (Manifest / Build settings / Receipt) activate by click, Ctrl+1/2/3,
+  or arrow keys; sidebar steps map onto the same tabs (Package → Manifest,
+  Configure → Build settings, Build → Receipt, Review → Diagnostics flash).
+- Splitters resize by pointer drag and by keyboard (Arrows, Shift for larger
+  steps, Home/End to clamp), collapse via Ctrl+B / Ctrl+J / Ctrl+Alt+B, and
+  the layout, splitters, collapsed state, and active tab persist across
+  restarts via localStorage.
+- A blocked build never reaches the compiler; a clean Expert build runs
+  `compile_package`, renders the result card and receipt in the Receipt tab,
+  auto-activates it, and lists the fresh receipt in the console Receipts view.
+- Standard mode behavior is unchanged: all prior guided-wizard assertions
+  still pass after the round-trip.
+
+Visual layout at 1440×900 and compact widths still needs a human pass in the
+desktop app; the playwright/Chromium suites could not run in the current
+Linux sandbox (missing system libraries), so no screenshots are attached.

@@ -323,6 +323,76 @@
           </div>
         </section>
 
+        <section id="ide-view" class="ide-view" hidden aria-label="Installer Studio IDE">
+          <div class="ide-grid" id="ide-grid">
+            <aside class="ide-explorer" aria-label="Project explorer">
+              <div class="ide-pane-header"><span>Explorer</span><button class="icon-button ide-collapse-button" id="ide-collapse-explorer" type="button" aria-label="Collapse explorer" aria-expanded="true" title="Collapse explorer (Ctrl+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg></button></div>
+              <div class="ide-explorer-body">
+                <h3 class="ide-section-title">Package</h3>
+                <dl class="ide-package-rows" id="ide-package-rows">
+                  <div><dt>Name</dt><dd id="ide-row-name">—</dd></div>
+                  <div><dt>Version</dt><dd id="ide-row-version">—</dd></div>
+                  <div><dt>Publisher</dt><dd id="ide-row-publisher">—</dd></div>
+                  <div><dt>Format</dt><dd id="ide-row-format">—</dd></div>
+                  <div><dt>Source folder</dt><dd id="ide-row-source" class="wrap">—</dd></div>
+                  <div><dt>Output</dt><dd id="ide-row-output" class="wrap">—</dd></div>
+                  <div><dt>Signing</dt><dd id="ide-row-signing">—</dd></div>
+                </dl>
+                <h3 class="ide-section-title">Install preview</h3>
+                <div class="ide-files-slot" id="ide-files-slot"><!-- virtual filesystem panel moved here in Expert mode --></div>
+              </div>
+            </aside>
+            <div class="ide-splitter" id="split-explorer" role="separator" aria-orientation="vertical" aria-label="Resize explorer" aria-valuemin="160" aria-valuemax="480" aria-valuenow="250" tabindex="0"></div>
+            <div class="ide-center" id="ide-center">
+              <div class="ide-tabs" role="tablist" aria-label="Documents">
+                <button class="ide-tab active" role="tab" type="button" id="ide-tab-manifest" data-ide-tab="manifest" aria-selected="true" aria-controls="ide-doc-manifest">Manifest</button>
+                <button class="ide-tab" role="tab" type="button" id="ide-tab-build" data-ide-tab="build" aria-selected="false" aria-controls="ide-doc-build">Build settings</button>
+                <button class="ide-tab" role="tab" type="button" id="ide-tab-receipt" data-ide-tab="receipt" aria-selected="false" aria-controls="ide-doc-receipt">Receipt</button>
+                <span class="ide-tabs-spacer"></span>
+                <button id="ide-run-checks" class="button secondary small" type="button">Run checks</button>
+                <button id="ide-build" class="button primary small" type="button">Build installer</button>
+              </div>
+              <div class="ide-docs">
+                <div class="ide-doc active" id="ide-doc-manifest" role="tabpanel" aria-labelledby="ide-tab-manifest"></div>
+                <div class="ide-doc" id="ide-doc-build" role="tabpanel" aria-labelledby="ide-tab-build" hidden></div>
+                <div class="ide-doc" id="ide-doc-receipt" role="tabpanel" aria-labelledby="ide-tab-receipt" hidden></div>
+              </div>
+            </div>
+            <div class="ide-splitter" id="split-right" role="separator" aria-orientation="vertical" aria-label="Resize inspector" aria-valuemin="240" aria-valuemax="560" aria-valuenow="310" tabindex="0"></div>
+            <aside class="ide-right" aria-label="Properties and diagnostics">
+              <div class="ide-pane-header"><span>Inspector</span><button class="icon-button ide-collapse-button" id="ide-collapse-right" type="button" aria-label="Collapse inspector" aria-expanded="true" title="Collapse inspector (Ctrl+Alt+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></div>
+              <div class="ide-right-body">
+                <h3 class="ide-section-title">Properties</h3>
+                <div class="ide-props-slot" id="ide-props-slot"><!-- installer preview panel moved here in Expert mode --></div>
+                <h3 class="ide-section-title">Diagnostics <span id="ide-diag-count" class="status-pill">—</span></h3>
+                <div id="ide-diagnostics" class="issue-list" aria-live="polite"><p class="muted">Run checks to analyze the package on this machine.</p></div>
+                <h3 class="ide-section-title">Build summary</h3>
+                <div class="ide-summary-slot" id="ide-summary-slot"><!-- build summary panel moved here in Expert mode --></div>
+                <h3 class="ide-section-title">Local recommendations</h3>
+                <div class="ide-rec-slot" id="ide-rec-slot"><!-- recommendations panel moved here in Expert mode --></div>
+              </div>
+            </aside>
+            <div class="ide-splitter ide-splitter-h" id="split-console" role="separator" aria-orientation="horizontal" aria-label="Resize output console" aria-valuemin="80" aria-valuemax="420" aria-valuenow="170" tabindex="0"></div>
+            <section class="ide-console" id="ide-console" aria-label="Build output">
+              <div class="ide-console-head">
+                <div class="ide-console-tabs" role="tablist" aria-label="Output views">
+                  <button class="ide-chip active" role="tab" type="button" data-ide-console="output" aria-selected="true">Output</button>
+                  <button class="ide-chip" role="tab" type="button" data-ide-console="receipts" aria-selected="false">Receipts</button>
+                </div>
+                <span id="ide-stage" class="ide-stage">Idle</span>
+                <div class="ide-console-actions">
+                  <button class="ide-chip" type="button" data-ide-filter="all" aria-pressed="true">All</button>
+                  <button class="ide-chip" type="button" data-ide-filter="errors" aria-pressed="false">Errors</button>
+                  <button id="ide-clear-log" class="ide-chip" type="button">Clear</button>
+                  <button class="icon-button ide-collapse-button" id="ide-collapse-console" type="button" aria-label="Collapse output console" aria-expanded="true" title="Collapse output console (Ctrl+J)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>
+                </div>
+              </div>
+              <pre id="ide-log" tabindex="0" aria-label="Build output log">No build has run in this session.</pre>
+              <div id="ide-console-receipts" class="ide-console-receipts" role="tabpanel" hidden><p class="muted">No builds recorded on this machine yet.</p></div>
+            </section>
+          </div>
+        </section>
+
         <section id="installer-view" class="installer-view" hidden aria-labelledby="installer-title">
           <h1 id="installer-title" class="sr-only">Installer</h1>
           <aside class="installer-sidebar" aria-label="Installation steps">

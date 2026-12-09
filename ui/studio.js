@@ -81,6 +81,20 @@
     }
     studio.step = step;
     state.studioStep = step;
+    if (document.body.dataset.modeLevel === 'expert') {
+      if (step === 'package') ideActivateTab('manifest');
+      else if (step === 'configure') ideActivateTab('build');
+      else if (step === 'build') ideActivateTab('receipt');
+      else if (step === 'review') {
+        renderIdeDiagnostics();
+        const dock = $('ide-diagnostics');
+        if (dock) {
+          dock.scrollIntoView({ block: 'nearest' });
+          dock.classList.add('ide-diagnostics-flash');
+          setTimeout(() => dock.classList.remove('ide-diagnostics-flash'), 1400);
+        }
+      }
+    }
     for (const name of steps) {
       $(`${name}-step`).hidden = name !== step;
       const button = document.querySelector(`.guide-step[data-guide="${name}"]`);
@@ -137,6 +151,7 @@
       node.disabled = basic ? !gate() : false;
       if (node.disabled) node.title = 'Finish the checklist above first'; else node.removeAttribute('title');
     }
+    if (document.body.dataset.modeLevel === 'expert') renderIdeDiagnostics();
     const buildButton = $('start-build');
     if (buildButton) {
       buildButton.disabled = !reviewReady();
@@ -170,6 +185,7 @@
     studio.mode = mode === 'expert' ? 'expert' : 'basic';
     const expert = studio.mode === 'expert';
     document.body.dataset.modeLevel = studio.mode;
+    ideApplyMode(expert);
     $('studio-mode-toggle').setAttribute('aria-checked', String(expert));
     $('mode-toggle-basic').classList.toggle('active', !expert);
     $('mode-toggle-expert').classList.toggle('active', expert);
@@ -448,6 +464,16 @@
   }
   function fixSetting(setting) {
     const target = settingTarget(setting);
+    if (document.body.dataset.modeLevel === 'expert') {
+      ideActivateTab(target.step === 'configure' ? 'build' : 'manifest');
+      setTimeout(() => {
+        if (target.code) setEditorMode('toml');
+        const node = target.id ? $(target.id) : $('manifest-editor');
+        node?.focus();
+        node?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }, 60);
+      return;
+    }
     go(target.step);
     if (target.code) setEditorMode('toml');
     setTimeout(() => { $(target.id)?.focus(); $(target.id)?.scrollIntoView({ block: 'center', inline: 'nearest' }); }, 80);
@@ -456,7 +482,7 @@
     return `<article class="issue ${escapeHtml(item.severity)}"><span class="issue-icon" aria-hidden="true">${item.severity === 'error' ? '!' : item.severity === 'warning' ? '!' : 'i'}</span><div><strong>${escapeHtml(item.message)}</strong><p>${escapeHtml(item.fix)}</p><span class="setting-path">${escapeHtml(item.setting)}</span></div><button class="button ghost small" type="button" data-fix-setting="${escapeHtml(item.setting)}">Go to setting</button></article>`;
   }
   async function refreshReview() {
-    if (studio.step !== 'review') return;
+    if (studio.step !== 'review' && document.body.dataset.modeLevel !== 'expert') return;
     $('review-status').textContent = 'Checking the package, build machine, and install plan…';
     $('compatibility-badge').textContent = 'Checking';
     try {
@@ -597,6 +623,7 @@
     studio.log.push(line);
     $('build-log').textContent = studio.log.join('\n');
     $('build-log').scrollTop = $('build-log').scrollHeight;
+    ideRenderLog();
   }
   function buildPhase(stage) {
     const index = phaseOrder.indexOf(stage);
@@ -615,6 +642,7 @@
       node.classList.toggle('active', node.dataset.phase === stage);
       node.classList.toggle('complete', stage === 'complete' || (index >= 0 && nodeIndex < index));
     });
+    ideSetStage($('build-stage').textContent);
     appendLog(phaseLabels[stage] || stage);
   }
   function diagnostics(error) {
@@ -663,6 +691,7 @@
     const receipt = studio.currentReceipt;
     if (!receipt) return;
     $('receipt-panel').hidden = false;
+    ideRenderReceipts();
     $('receipt-summary').innerHTML = `<dl class="detail-list"><div><dt>Build ID</dt><dd>${escapeHtml(receipt.buildId)}</dd></div><div><dt>Created</dt><dd>${escapeHtml(receipt.createdAt)}</dd></div><div><dt>Inputs</dt><dd>${receipt.inputs.inputFiles.length} files hashed · manifest ${escapeHtml(receipt.inputs.manifestSha256.slice(0, 16))}…</dd></div><div><dt>Toolchain</dt><dd>AppWrap ${escapeHtml(receipt.toolchain.appVersion || 'unknown')} · ${escapeHtml(receipt.toolchain.rustVersion || 'Rust')}</dd></div><div><dt>Output SHA-256</dt><dd>${escapeHtml(receipt.outputs.installerSha256)}</dd></div><div><dt>Receipt file</dt><dd>${escapeHtml(studio.receiptPath || 'Not saved')}</dd></div></dl>`;
   }
   async function build() {
@@ -674,13 +703,16 @@
     $('build-result').innerHTML = '<div class="empty-state"><h2>Checking the package…</h2><p>AppWrap validates the definition and build machine before compilation.</p></div>';
     setBusy(true, 'Checking build…');
     try {
+      ideSetStage('Checking the package…');
       await validateManifest(true);
       studio.analysis = await invoke('analyze_package', { request: compileRequest() });
       const blocking = studio.analysis.issues.filter((item) => item.severity === 'error' || item.code === 'output-exists');
       if (blocking.length) {
         renderReview();
-        go('review');
+        renderIdeDiagnostics();
+        if (document.body.dataset.modeLevel !== 'expert') go('review');
         setBusy(false);
+        ideSetStage('Blocked by diagnostics — fix the issues and build again.');
         toast('Fix the blocking review items before building.', true);
         return;
       }
@@ -691,6 +723,7 @@
       $('build-state').className = 'status-pill warning';
       $('build-progress').removeAttribute('value');
       $('build-stage').textContent = 'Starting the Rust compiler…';
+      ideSetStage('Starting the Rust compiler…');
       const listen = globalThis.__TAURI__?.event?.listen;
       if (listen) studio.unlistenBuild = await listen('build://progress', (event) => buildPhase(event.payload));
       const result = await invoke('compile_package', { request: compileRequest() });
@@ -701,6 +734,7 @@
       try { studio.receiptPath = await invoke('save_build_receipt', { output: result.output, receipt: JSON.stringify(receipt, null, 2) }); }
       catch (error) { studio.receiptPath = ''; appendLog(`Receipt could not be saved beside the installer: ${errorMessage(error)}`); }
       renderReceipt();
+      if (document.body.dataset.modeLevel === 'expert') ideActivateTab('receipt');
       $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" aria-hidden="true">✓</span><div><h2>Installer built successfully</h2><p>${escapeHtml(result.output)} · ${bytes(Number(result.bytes))} · ${Number(result.elapsed_ms)} ms</p></div></div><div class="result-actions"><button id="result-open-folder" class="button primary" type="button">Open output folder</button><button id="result-copy-path" class="button secondary" type="button">Copy installer path</button><button id="result-verify" class="button ghost" type="button">Verify receipt</button></div><span class="help">SHA-256</span><code class="hash">${escapeHtml(result.sha256)}</code><p class="help">Next: test on a clean Windows PC. The generated installer never needs this studio or a network service.</p>`;
       $('result-open-folder').addEventListener('click', () => openOutput(result.output));
       $('result-copy-path').addEventListener('click', () => copyText(result.output, 'Installer path copied.'));
@@ -708,6 +742,7 @@
       toast('Signed installer built successfully.');
     } catch (error) {
       appendLog(`BUILD FAILED: ${errorMessage(error)}`);
+      ideSetStage('The build stopped — see the diagnostics and log.');
       const items = diagnostics(error);
       $('build-state').textContent = 'Failed';
       $('build-state').className = 'status-pill error';
@@ -715,7 +750,10 @@
       $('build-diagnostics').innerHTML = items.map(issueHtml).join('');
       $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" style="color:var(--danger)" aria-hidden="true">!</span><div><h2>Build needs attention</h2><p>${escapeHtml(errorMessage(error))}</p></div></div><div class="result-actions"><button id="failure-fix" class="button primary" type="button">Go to setting</button><button id="failure-log" class="button secondary" type="button">Show detailed log</button></div>`;
       $('failure-fix').addEventListener('click', () => fixSetting(items[0].setting));
-      $('failure-log').addEventListener('click', () => { document.querySelector('.log-details').open = true; $('build-log').focus(); });
+      $('failure-log').addEventListener('click', () => {
+        if (document.body.dataset.modeLevel === 'expert') { ideShowConsoleView('output'); $('ide-log')?.focus(); return; }
+        document.querySelector('.log-details').open = true; $('build-log').focus();
+      });
       toast(errorMessage(error) || 'Build failed. Review the diagnostic and log.', true);
     } finally {
       if (studio.unlistenBuild) { await studio.unlistenBuild(); studio.unlistenBuild = null; }
@@ -745,6 +783,322 @@
     link.href = url; link.download = filename; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  /* ============ Expert IDE shell ============ */
+  const IDE_LAYOUT_KEY = 'appwrap.ideLayout.v1';
+  const IDE_TAB_KEY = 'appwrap.ide.tab';
+  const ide = { moved: [], filter: 'all', consoleView: 'output', initialized: false };
+  const ideClamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const IDE_DEFAULTS = { explorer: 250, right: 310, consoleH: 170 };
+
+  function idePersistLayout() {
+    const grid = $('ide-grid');
+    if (!grid) return;
+    const readVar = (cssVar, fallback) => {
+      const value = parseFloat(grid.style.getPropertyValue(cssVar));
+      return Number.isFinite(value) ? value : fallback;
+    };
+    storageSet(IDE_LAYOUT_KEY, {
+      explorer: readVar('--ide-explorer', IDE_DEFAULTS.explorer),
+      right: readVar('--ide-right', IDE_DEFAULTS.right),
+      consoleH: readVar('--ide-console-h', IDE_DEFAULTS.consoleH),
+      collapsed: {
+        explorer: grid.classList.contains('explorer-collapsed'),
+        right: grid.classList.contains('right-collapsed'),
+        console: grid.classList.contains('console-collapsed'),
+      },
+    });
+  }
+  function ideSetCollapse(which, collapsed, persist = true) {
+    const grid = $('ide-grid');
+    if (!grid) return;
+    grid.classList.toggle(`${which}-collapsed`, collapsed);
+    $(`ide-collapse-${which}`)?.setAttribute('aria-expanded', String(!collapsed));
+    if (persist) idePersistLayout();
+  }
+  function ideToggleCollapse(which) {
+    const grid = $('ide-grid');
+    if (grid) ideSetCollapse(which, !grid.classList.contains(`${which}-collapsed`));
+  }
+  function ideBindSplitter(id, { cssVar, min, max, axis, invert }) {
+    const splitter = $(id);
+    const grid = $('ide-grid');
+    if (!splitter || !grid) return;
+    const currentSize = () => {
+      const inline = parseFloat(grid.style.getPropertyValue(cssVar));
+      if (Number.isFinite(inline)) return inline;
+      return cssVar === '--ide-console-h' ? IDE_DEFAULTS.consoleH : cssVar === '--ide-right' ? IDE_DEFAULTS.right : IDE_DEFAULTS.explorer;
+    };
+    const applySize = (px, persist) => {
+      const clamped = ideClamp(px, min, max);
+      grid.style.setProperty(cssVar, `${clamped}px`);
+      splitter.setAttribute('aria-valuenow', String(Math.round(clamped)));
+      if (persist) idePersistLayout();
+    };
+    splitter.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      splitter.classList.add('dragging');
+      splitter.setPointerCapture?.(event.pointerId);
+      const start = axis === 'x' ? event.clientX : event.clientY;
+      const startSize = currentSize();
+      const onMove = (ev) => {
+        const pos = axis === 'x' ? ev.clientX : ev.clientY;
+        let delta = pos - start;
+        if (invert) delta = -delta;
+        applySize(startSize + delta, false);
+      };
+      const onUp = () => {
+        splitter.classList.remove('dragging');
+        splitter.removeEventListener('pointermove', onMove);
+        splitter.removeEventListener('pointerup', onUp);
+        splitter.removeEventListener('pointercancel', onUp);
+        idePersistLayout();
+      };
+      splitter.addEventListener('pointermove', onMove);
+      splitter.addEventListener('pointerup', onUp);
+      splitter.addEventListener('pointercancel', onUp);
+    });
+    splitter.addEventListener('keydown', (event) => {
+      const step = event.shiftKey ? 48 : 16;
+      const dec = axis === 'x' ? 'ArrowLeft' : 'ArrowUp';
+      const inc = axis === 'x' ? 'ArrowRight' : 'ArrowDown';
+      if (event.key === 'Home') { event.preventDefault(); applySize(min, true); return; }
+      if (event.key === 'End') { event.preventDefault(); applySize(max, true); return; }
+      let delta = 0;
+      if (event.key === inc) delta = step;
+      else if (event.key === dec) delta = -step;
+      else return;
+      if (invert) delta = -delta;
+      event.preventDefault();
+      applySize(currentSize() + delta, true);
+    });
+  }
+  function ideActivateTab(name, focus = false) {
+    const known = ['manifest', 'build', 'receipt'];
+    const target = known.includes(name) ? name : 'manifest';
+    for (const tab of document.querySelectorAll('[data-ide-tab]')) {
+      const active = tab.dataset.ideTab === target;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      const doc = $(`ide-doc-${tab.dataset.ideTab}`);
+      if (doc) doc.hidden = !active;
+      if (active && focus) tab.focus();
+    }
+    storageSet(IDE_TAB_KEY, target);
+  }
+  function ideShowConsoleView(view) {
+    ide.consoleView = view === 'receipts' ? 'receipts' : 'output';
+    for (const chip of document.querySelectorAll('[data-ide-console]')) {
+      const active = chip.dataset.ideConsole === ide.consoleView;
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-selected', String(active));
+    }
+    const log = $('ide-log');
+    const receipts = $('ide-console-receipts');
+    if (log) log.hidden = ide.consoleView !== 'output';
+    if (receipts) receipts.hidden = ide.consoleView !== 'receipts';
+    if (ide.consoleView === 'receipts') ideRenderReceipts();
+  }
+  function ideSetFilter(filter) {
+    ide.filter = filter === 'errors' ? 'errors' : 'all';
+    for (const chip of document.querySelectorAll('[data-ide-filter]')) {
+      const active = chip.dataset.ideFilter === ide.filter;
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
+    }
+    ideRenderLog();
+  }
+  function ideRenderLog() {
+    const node = $('ide-log');
+    if (!node) return;
+    const lines = studio.log || [];
+    const match = (line) => ide.filter === 'all' || /error|fail/i.test(line);
+    const shown = lines.filter(match);
+    const tail = shown.slice(-400);
+    node.textContent = tail.length ? tail.join('\n') : (lines.length ? 'No lines match this filter.' : 'No build has run in this session.');
+    node.scrollTop = node.scrollHeight;
+  }
+  function ideSetStage(text) {
+    const node = $('ide-stage');
+    if (node) node.textContent = text || 'Idle';
+  }
+  const ideSetText = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+  function ideRenderPackageRows() {
+    if (!$('ide-package-rows')) return;
+    const name = $('package-name')?.value.trim() || '—';
+    ideSetText('ide-row-name', name);
+    ideSetText('ide-row-version', $('package-version')?.value.trim() || '—');
+    ideSetText('ide-row-publisher', $('package-publisher')?.value.trim() || '—');
+    ideSetText('ide-row-format', ($('manifest-format')?.value || 'toml').toUpperCase());
+    ideSetText('ide-row-source', $('source-root')?.value.trim() || 'Not chosen');
+    ideSetText('ide-row-output', $('output-path')?.value.trim() || 'Not chosen');
+    ideSetText('ide-row-signing', $('signing-key')?.value.trim() ? 'Key configured' : 'Key required');
+  }
+  function renderIdeDiagnostics() {
+    const box = $('ide-diagnostics');
+    if (!box) return;
+    const pill = $('ide-diag-count');
+    const analysis = studio.analysis;
+    if (!analysis) {
+      box.innerHTML = '<p class="muted">Run checks to analyze the package on this machine.</p>';
+      if (pill) { pill.textContent = '—'; pill.className = 'status-pill'; }
+      return;
+    }
+    const issues = analysis.issues || [];
+    box.innerHTML = issues.length
+      ? issues.map(issueHtml).join('')
+      : '<div class="validation-banner"><span class="note-check">✓</span><span><strong>No blocking issues found</strong><small>Compatible with this build machine.</small></span></div>';
+    const errors = analysis.errorCount ?? issues.filter((item) => item.severity === 'error').length;
+    const warnings = analysis.warningCount ?? issues.filter((item) => item.severity === 'warning').length;
+    if (pill) {
+      pill.textContent = errors ? `${errors} error${errors === 1 ? '' : 's'} · ${warnings} warning${warnings === 1 ? '' : 's'}` : warnings ? `${warnings} warning${warnings === 1 ? '' : 's'}` : 'Clear';
+      pill.className = `status-pill ${errors ? 'error' : warnings ? 'warning' : 'good'}`;
+    }
+  }
+  function ideRenderReceipts() {
+    const box = $('ide-console-receipts');
+    if (!box) return;
+    const history = storageGet('appwrap.buildHistory', []);
+    if (!Array.isArray(history) || !history.length) {
+      box.innerHTML = '<p class="muted">No builds recorded on this machine yet.</p>';
+      return;
+    }
+    box.innerHTML = history.slice(0, 20).map((entry) => {
+      const sha = entry?.outputs?.installerSha256 || '';
+      const when = entry?.createdAt ? new Date(entry.createdAt) : null;
+      const stamp = when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : '';
+      return `<div class="ide-receipt-row"><span><strong>${escapeHtml(entry?.package?.name || 'Package')} ${escapeHtml(entry?.package?.version || '')}</strong><br><span class="muted">${escapeHtml(entry?.outputs?.installer || '')}</span></span><time>${escapeHtml(stamp)}</time><code class="hash">${escapeHtml(sha.slice(0, 16))}${sha ? '…' : ''}</code></div>`;
+    }).join('');
+  }
+  function ideRefresh() {
+    ideRenderPackageRows();
+    renderIdeDiagnostics();
+    ideRenderLog();
+    ideRenderReceipts();
+    const stage = $('build-stage');
+    if (stage) ideSetStage(stage.textContent);
+  }
+  function ideMoveList() {
+    const asideWith = (id) => $(id)?.closest('aside') || null;
+    return [
+      [$('package-section'), $('ide-doc-manifest')],
+      [$('configure-section'), $('ide-doc-build')],
+      [$('build-result'), $('ide-doc-receipt')],
+      [$('receipt-panel'), $('ide-doc-receipt')],
+      [$('files-section'), $('ide-files-slot')],
+      [$('builds-section'), $('ide-rec-slot')],
+      [asideWith('setup-preview-button'), $('ide-props-slot')],
+      [asideWith('review-input'), $('ide-summary-slot')],
+    ];
+  }
+  function ideApplyMode(expert) {
+    const view = $('ide-view');
+    if (!view) return;
+    if (expert) {
+      // Record every restore anchor against the untouched wizard tree first,
+      // then move — otherwise indices shift as siblings leave the parent.
+      const plans = ideMoveList()
+        .filter(([el, slot]) => el && slot && el.dataset.ideMoved !== '1')
+        .map(([el, slot]) => {
+          const parent = el.parentElement;
+          return { el, slot, parent, index: [...parent.children].indexOf(el) };
+        });
+      for (const { el, slot, parent, index } of plans) {
+        el.dataset.ideMoved = '1';
+        ide.moved.push({ el, parent, index });
+        slot.appendChild(el);
+      }
+      view.hidden = false;
+      ideRefresh();
+      return;
+    }
+    for (const { el, parent, index } of ide.moved) {
+      const ref = parent.children[Math.min(index, parent.children.length)] || null;
+      parent.insertBefore(el, ref);
+      delete el.dataset.ideMoved;
+    }
+    ide.moved.length = 0;
+    view.hidden = true;
+    const filesGrid = $('files-grid');
+    if (filesGrid) filesGrid.hidden = studio.step !== 'package';
+  }
+  function ideShortcuts(event) {
+    if (event.defaultPrevented) return;
+    if (document.body.dataset.modeLevel !== 'expert') return;
+    if ($('modal-root')?.firstElementChild) return;
+    const mod = event.ctrlKey || event.metaKey;
+    if (!mod) return;
+    const key = event.key.toLowerCase();
+    if (event.shiftKey) {
+      if (key === 'b') { event.preventDefault(); build(); }
+      return;
+    }
+    if (event.altKey) {
+      if (key === 'b') { event.preventDefault(); ideToggleCollapse('right'); }
+      return;
+    }
+    if (key === 'b') { event.preventDefault(); ideToggleCollapse('explorer'); }
+    else if (key === 'j') { event.preventDefault(); ideToggleCollapse('console'); }
+    else if (key === '1') { event.preventDefault(); ideActivateTab('manifest'); }
+    else if (key === '2') { event.preventDefault(); ideActivateTab('build'); }
+    else if (key === '3') { event.preventDefault(); ideActivateTab('receipt'); }
+  }
+  function ideInit() {
+    if (ide.initialized) return;
+    ide.initialized = true;
+    const grid = $('ide-grid');
+    if (!grid) return;
+    const saved = storageGet(IDE_LAYOUT_KEY, null);
+    if (saved && typeof saved === 'object') {
+      const applyVar = (cssVar, value, min, max, splitterId) => {
+        if (!Number.isFinite(value)) return;
+        const clamped = ideClamp(value, min, max);
+        grid.style.setProperty(cssVar, `${clamped}px`);
+        $(splitterId)?.setAttribute('aria-valuenow', String(Math.round(clamped)));
+      };
+      applyVar('--ide-explorer', saved.explorer, 160, 480, 'split-explorer');
+      applyVar('--ide-right', saved.right, 240, 560, 'split-right');
+      applyVar('--ide-console-h', saved.consoleH, 80, 420, 'split-console');
+      for (const which of ['explorer', 'right', 'console']) {
+        if (saved.collapsed?.[which]) ideSetCollapse(which, true, false);
+      }
+    }
+    ideActivateTab(storageGet(IDE_TAB_KEY, 'manifest') || 'manifest');
+    document.querySelectorAll('[data-ide-tab]').forEach((tab) => tab.addEventListener('click', () => ideActivateTab(tab.dataset.ideTab)));
+    document.querySelector('.ide-tabs')?.addEventListener('keydown', (event) => {
+      const order = ['manifest', 'build', 'receipt'];
+      const current = order.findIndex((name) => $(`ide-tab-${name}`)?.classList.contains('active'));
+      let next = null;
+      if (event.key === 'ArrowRight') next = order[(current + 1) % order.length];
+      else if (event.key === 'ArrowLeft') next = order[(current - 1 + order.length) % order.length];
+      else if (event.key === 'Home') next = order[0];
+      else if (event.key === 'End') next = order.at(-1);
+      if (next) { event.preventDefault(); ideActivateTab(next, true); }
+    });
+    document.querySelectorAll('[data-ide-console]').forEach((chip) => chip.addEventListener('click', () => ideShowConsoleView(chip.dataset.ideConsole)));
+    document.querySelectorAll('[data-ide-filter]').forEach((chip) => chip.addEventListener('click', () => ideSetFilter(chip.dataset.ideFilter)));
+    $('ide-clear-log')?.addEventListener('click', () => {
+      studio.log = [];
+      const log = $('build-log');
+      if (log) log.textContent = 'No build has run in this session.';
+      ideRenderLog();
+    });
+    $('ide-run-checks')?.addEventListener('click', () => { refreshReview(); });
+    $('ide-build')?.addEventListener('click', () => { build(); });
+    ideBindSplitter('split-explorer', { cssVar: '--ide-explorer', min: 160, max: 480, axis: 'x', invert: false });
+    ideBindSplitter('split-right', { cssVar: '--ide-right', min: 240, max: 560, axis: 'x', invert: true });
+    ideBindSplitter('split-console', { cssVar: '--ide-console-h', min: 80, max: 420, axis: 'y', invert: true });
+    $('ide-collapse-explorer')?.addEventListener('click', () => ideToggleCollapse('explorer'));
+    $('ide-collapse-right')?.addEventListener('click', () => ideToggleCollapse('right'));
+    $('ide-collapse-console')?.addEventListener('click', () => ideToggleCollapse('console'));
+    document.addEventListener('keydown', ideShortcuts);
+    let rowTimer = null;
+    document.addEventListener('input', () => { clearTimeout(rowTimer); rowTimer = setTimeout(ideRenderPackageRows, 150); });
+    document.addEventListener('change', ideRenderPackageRows);
+    ideRenderPackageRows();
+    ideRenderReceipts();
+  }
+
   function wire() {
     document.querySelectorAll('[data-guide]').forEach((node) => node.addEventListener('click', () => go(node.dataset.guide)));
     $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
@@ -810,6 +1164,7 @@
   function init() {
     if (studio.initialized) return;
     studio.initialized = true;
+    ideInit();
     wire();
     const savedMode = storageGet('appwrap.studioMode', 'basic');
     setMode(savedMode, false);
@@ -828,6 +1183,7 @@
     init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview,
     onPreviewUpdate: updateConfigureSummary,
     onIdle: updateConfigureSummary,
+    ide: { activateTab: ideActivateTab, showConsoleView: ideShowConsoleView, setFilter: ideSetFilter, refresh: ideRefresh },
     get analysis() { return studio.analysis; },
     get mode() { return studio.mode; },
   };
