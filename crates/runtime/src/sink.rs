@@ -20,9 +20,9 @@
 //!   own (empty, self-removing) temp scratch directory, and any target whose
 //!   path traverses outside its root is rejected outright.
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 #[cfg(test)]
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;

@@ -677,10 +677,7 @@ pub fn finalize_adoption(
             message.push_str(&format!("; restored: {}", undone.join(", ")));
         }
         if !failed.is_empty() {
-            message.push_str(&format!(
-                "; could not restore:\n- {}",
-                failed.join("\n- ")
-            ));
+            message.push_str(&format!("; could not restore:\n- {}", failed.join("\n- ")));
         }
         message.push_str(&format!(
             ". The pre-migration registration is preserved at {}",
@@ -837,7 +834,10 @@ mod tests {
             "the crimson Apps & Features entry is planned for removal: {operations:?}"
         );
         assert_eq!(
-            operations.iter().filter(|operation| **operation == "rename").count(),
+            operations
+                .iter()
+                .filter(|operation| **operation == "rename")
+                .count(),
             1,
             "only the stale Uninstall.exe is renamed aside; install.json stays: {operations:?}"
         );
@@ -851,8 +851,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    const USER_UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TrayNote";
-    const MACHINE_UNINSTALL: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TrayNote";
+    const USER_UNINSTALL: &str =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TrayNote";
+    const MACHINE_UNINSTALL: &str =
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TrayNote";
 
     fn probe_label(probe: &CrimsonInstallProbe) -> String {
         match probe {
@@ -995,10 +997,7 @@ mod tests {
         match probe_crimson_install(&executor, &declaration(Some("OtherCorp"))) {
             CrimsonInstallProbe::Rejected { reasons } => {
                 let joined = reasons.join("\n");
-                assert!(
-                    joined.contains("registered Publisher"),
-                    "reasons: {joined}"
-                );
+                assert!(joined.contains("registered Publisher"), "reasons: {joined}");
             }
             other => panic!("expected a rejection, got {}", probe_label(&other)),
         }
@@ -1100,10 +1099,7 @@ mod tests {
         match probe_crimson_install(&executor, &declaration(Some("ProTechSean"))) {
             CrimsonInstallProbe::Rejected { reasons } => {
                 let joined = reasons.join("\n");
-                assert!(
-                    joined.contains("UninstallString"),
-                    "reasons: {joined}"
-                );
+                assert!(joined.contains("UninstallString"), "reasons: {joined}");
             }
             other => panic!("expected a rejection, got {}", probe_label(&other)),
         }
@@ -1161,7 +1157,11 @@ mod tests {
             .iter()
             .filter(|action| action.operation == "rename")
             .collect();
-        assert_eq!(renames.len(), 2, "the aside rename and the rename-back: {actions:?}");
+        assert_eq!(
+            renames.len(),
+            2,
+            "the aside rename and the rename-back: {actions:?}"
+        );
         assert_eq!(
             renames[1].target,
             install_dir.join("Uninstall.exe").to_string_lossy(),
