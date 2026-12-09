@@ -1984,6 +1984,12 @@ pub fn import_inno_project(options: &ImportOptions) -> Result<ImportReport, Stri
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+    // Canonicalize the project directory the same way the root is
+    // canonicalized: on Windows fs::canonicalize yields verbatim
+    // (\\?\C:\…) paths, and lexical prefix comparisons between a verbatim
+    // and a non-verbatim path never match — every payload source would be
+    // reported as escaping the root.
+    let iss_dir = fs::canonicalize(&iss_dir).unwrap_or(iss_dir);
     let root = options.root.clone().unwrap_or_else(|| iss_dir.clone());
     let canonical_root = fs::canonicalize(&root)
         .map_err(|error| format!("project root {}: {error}", root.display()))?;
