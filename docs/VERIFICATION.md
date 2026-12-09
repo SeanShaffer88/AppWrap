@@ -2,6 +2,45 @@
 
 Last updated: 2026-12-09.
 
+## v1.8.0 release
+
+- PR #60 (`arena/325b62c6-appwrap`, merge commit `f40a096`) merged the
+  dry-run execution mode (single side-effect boundary `InstallerExecutor`,
+  `SystemExecutor`/`DryRunExecutor`, structured `PlannedAction` trace,
+  `--dry-run`/`--simulate` across install/uninstall/update/self-update/
+  rollback/finish CLIs, Studio summary with the "Simulation Mode — No Host
+  Changes" banner), the launch workspace layout gallery (Studio default,
+  Wide Canvas, Two-Pane Split, Focus Mode; live preview; per-computer
+  `appwrap.layout` persistence; pure CSS over `body[data-layout]`), the
+  Expert inspector density + validation-banner copy fix, the CLI dry-run
+  logger E0308 fix, and the v1.8.0 release prep (workspace/tauri.conf.json/
+  Cargo.lock bump, tag-guarded `release-v1.8.0.yml`, rewritten notes).
+- PR #60 CI green on the final head: format, linux-core, windows-workspace.
+- PR #61 merged the v1.8.x UI follow-ups (Focus Mode scrollbar at the window
+  edge with centered content, 17px layout-gallery radios, header Layout
+  button; merge commit `62cdb85`); format, linux-core and windows-workspace
+  green.
+- Tag `v1.8.0` (annotated, at `f40a096`) pushed 2026-12-09; the
+  `Publish v1.8.0 assets` workflow (run 48242373668) rebuilt the MSVC release,
+  ran CLI/MCP and the portable-launcher lifecycle, packaged the PAF with the
+  pinned PortableApps.com Installer, verified the embedded custom banner,
+  uploaded exactly two assets, appended their SHA-256 digests to the release
+  notes, and un-drafted the release (published 2026-12-09T06:22:35Z, Latest).
+- Release assets (immutable; published unsigned — no Authenticode certificate
+  is available):
+  - `AppWrap-v1.8.0-x64-Setup.exe` (13,681,223 bytes)
+    SHA-256 `696a668c5c2ce91fc391560c37d2e837f2284bc774723310d52bd63a47799d7b`
+  - `AppWrap-v1.8.0-x64-Portable.paf.exe` (3,286,889 bytes)
+    SHA-256 `19d8243d24fe348a859afa32b4898d283291b90e805b4989ea47a498a03d2a33`
+- v1.3.0, v1.3.1, v1.4.0, v1.5.0, v1.6.0 and v1.7.0 assets were not modified.
+- Read-only `verify-release.yml` dispatch of the published v1.8.0 release
+  passed (run 48243314363): exactly the two expected asset names, and both
+  SHA-256 digests match the release notes.
+- UI verification remains linkedom-harness + a11y/contrast-gate based; the
+  Chromium desktop suites cannot run in this sandbox, and no interactive
+  Windows/WebView2 pass was performed. Windows execution, Authenticode, and
+  platform integration still require qualification on Windows 10/11.
+
 ## v1.7.0 release
 
 - PR #57 (`arena/325b62c6-appwrap`, merge commit `24441c2`) merged the
