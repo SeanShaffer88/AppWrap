@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher 2>&1 | tee linux-test-output.txt
+          cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-portable-launcher -p appwrap-importer 2>&1 | tee linux-test-output.txt
           testExit=${PIPESTATUS[0]}
           if [ "$testExit" -ne 0 ]; then
             grep -Ei 'error|failed|panicked|not found|could not compile' linux-test-output.txt | sort -u | head -12 | while IFS= read -r line; do
@@ -84,7 +84,7 @@ jobs:
       - name: Library tests
         shell: pwsh
         run: |
-          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
+          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-importer -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
           $testExit = $LASTEXITCODE
           Get-Content windows-test-output.txt | Write-Host
           if ($testExit -ne 0) {

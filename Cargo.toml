@@ -7,6 +7,7 @@ members = [
     "crates/cli",
     "crates/service",
     "crates/portable-launcher",
+    "crates/importer",
     "src-tauri",
 ]
 resolver = "2"
@@ -58,6 +59,7 @@ appwrap-runtime = { path = "crates/runtime" }
 appwrap-plugin-api = { path = "crates/plugin-api" }
 appwrap-cli = { path = "crates/cli" }
 appwrap-service = { path = "crates/service" }
+appwrap-importer = { path = "crates/importer" }
 
 [profile.release]
 opt-level = "z"

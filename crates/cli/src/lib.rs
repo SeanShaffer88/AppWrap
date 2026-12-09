@@ -66,6 +66,12 @@ Commands:
           verified same-app CrimsonInstall installation; prints whether
           an install through this package would adopt it in place.
           Changes nothing.
+  import <project.iss> [--from inno] [--root <folder>] [--output <manifest.toml>]
+          [--report <report.json>] [--json]
+          Read-only Migration Assistant for an existing installer project.
+          Converts identity, destination, file, shortcut, component and task
+          settings into an AppWrap manifest. Never executes project code.
+          Exit codes: 0 ready, 6 manual work required, 7 blocked.
   delta create <base> <target> <patch.awdelta>
   delta apply <base> <patch.awdelta> <output>
   sign <installer.exe> --signtool <signtool.exe> --certificate <cert.pfx>
@@ -110,7 +116,7 @@ pub fn run(arguments: &[String]) -> i32 {
         return mcp::run();
     }
     match run_inner(arguments) {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(error) if error.is_elevation_required() => {
             // Headless clients receive an actionable structured error. Never
             // launch an elevation prompt or a hidden second process in a loop.
@@ -161,15 +167,15 @@ fn report_error(arguments: &[String], error: &Error, exit_code: i32) {
     }
 }
 
-fn run_inner(arguments: &[String]) -> Result<()> {
+fn run_inner(arguments: &[String]) -> Result<i32> {
     let parsed = parse(arguments)?;
     if parsed.flags.contains("version") {
         println!("AppWrap {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return Ok(0);
     }
     if parsed.command.is_empty() || parsed.flags.contains("help") {
         print!("{}", help());
-        return Ok(());
+        return Ok(0);
     }
     let logger = Logger::new(
         parsed.options.get("log").map(PathBuf::from),
@@ -186,8 +192,8 @@ fn run_inner(arguments: &[String]) -> Result<()> {
     );
     let result = dispatch(&parsed, &logger);
     match &result {
-        Ok(()) => {
-            let _ = logger.write("info", &format!("CLI completed: {}", parsed.command));
+        Ok(code) => {
+            let _ = logger.write("info", &format!("CLI completed: {} (exit {code})", parsed.command));
         }
         Err(error) => {
             let _ = logger.write("error", &error.to_string());
@@ -196,7 +202,7 @@ fn run_inner(arguments: &[String]) -> Result<()> {
     result
 }
 
-fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
+fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
     match parsed.command.as_str() {
         "keygen" => {
             let path = positional(parsed, 0)?;
@@ -772,6 +778,60 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
                 "Finish action completed.\n",
             );
         }
+        "import" => {
+            // Migration Assistant (read-only): convert an existing installer
+            // project into an AppWrap manifest. Nothing in the project is
+            // executed; compatibility blockers are reported, never dropped.
+            let path = positional(parsed, 0)?;
+            let from = parsed
+                .options
+                .get("from")
+                .cloned()
+                .unwrap_or_else(|| "inno".to_string());
+            if from != "inno" {
+                return Err(Error::message(format!(
+                    "importer '{from}' is not implemented yet; supported importers: inno"
+                )));
+            }
+            let report = appwrap_importer::import_inno_project(&appwrap_importer::ImportOptions {
+                source: PathBuf::from(path),
+                root: parsed.options.get("root").map(PathBuf::from),
+            })
+            .map_err(Error::message)?;
+            if let Some(output) = parsed.options.get("output") {
+                match &report.manifest {
+                    Some(manifest) => {
+                        fs::write(output, manifest).map_err(|source| Error::Io {
+                            path: PathBuf::from(output),
+                            source,
+                        })?;
+                    }
+                    None => {
+                        return Err(Error::message(
+                            "no manifest was produced (the import is blocked); fix the blockers in the report and re-run",
+                        ));
+                    }
+                }
+            }
+            if let Some(report_path) = parsed.options.get("report") {
+                let text = serde_json::to_string_pretty(&report)?;
+                fs::write(report_path, text).map_err(|source| Error::Io {
+                    path: PathBuf::from(report_path),
+                    source,
+                })?;
+            }
+            let exit_code = report.outcome.exit_code();
+            if parsed.flags.contains("json") {
+                let value = serde_json::to_value(&report)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("{}", format_import_report(&report));
+            }
+            return Ok(exit_code);
+        }
         _ => {
             return Err(Error::message(format!(
                 "unknown command '{}'; run --help",
@@ -779,7 +839,7 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<()> {
             )))
         }
     }
-    Ok(())
+    Ok(0)
 }
 
 fn format_label(format: ManifestFormat) -> &'static str {
@@ -796,6 +856,65 @@ fn format_analysis(value: &serde_json::Value) -> String {
         value["warningCount"].as_u64().unwrap_or(0),
         value["files"].as_array().map(Vec::len).unwrap_or(0)
     )
+}
+
+fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let outcome = match report.outcome {
+        appwrap_importer::ImportOutcome::Ready => "READY FOR A WINDOWS TEST",
+        appwrap_importer::ImportOutcome::ManualWork => "MANUAL WORK REQUIRED",
+        appwrap_importer::ImportOutcome::Blocked => "BLOCKED",
+    };
+    let _ = writeln!(out, "AppWrap import report — {}", report.source);
+    let _ = writeln!(out, "Outcome: {outcome}");
+    if let Some(identity) = &report.identity {
+        let _ = writeln!(
+            out,
+            "Identity: {} {} · {} (package.id '{}')",
+            identity.name, identity.version, identity.publisher, identity.id
+        );
+    }
+    let converted = &report.converted;
+    let _ = writeln!(
+        out,
+        "Converted: {} file(s) · {} shortcut(s) · {} component(s) · {} registry entr(ies) · {} environment var(s) · {} finish action(s)",
+        converted.files,
+        converted.shortcuts,
+        converted.components,
+        converted.registry,
+        converted.environment,
+        converted.finish_actions
+    );
+    if report.manifest_valid {
+        let _ = writeln!(out, "Manifest: valid");
+    } else {
+        let _ = writeln!(out, "Manifest: NOT valid (see findings)");
+    }
+    let _ = writeln!(out, "Findings ({} info, {} manual, {} blocked):", report.counts.info, report.counts.manual, report.counts.blocked);
+    for finding in &report.findings {
+        let severity = match finding.severity {
+            appwrap_importer::Severity::Info => "info",
+            appwrap_importer::Severity::Manual => "MANUAL",
+            appwrap_importer::Severity::Blocked => "BLOCKED",
+        };
+        let where_ = finding.location.as_ref().map(|location| {
+            format!(" at {}:{} [{}]", location.file, location.line, location.section)
+        }).unwrap_or_default();
+        let _ = writeln!(out, "  [{severity}] {}{where_} — {}", finding.code, finding.message);
+    }
+    match report.outcome {
+        appwrap_importer::ImportOutcome::Ready => {
+            let _ = writeln!(out, "Next: review the manifest, run `appwrap validate`, then test on a disposable Windows VM (see docs/MIGRATION-ASSISTANT.md).");
+        }
+        appwrap_importer::ImportOutcome::ManualWork => {
+            let _ = writeln!(out, "Next: resolve the MANUAL items, then re-run `appwrap import`. This is not a compatibility pass until nothing is MANUAL or BLOCKED.");
+        }
+        appwrap_importer::ImportOutcome::Blocked => {
+            let _ = writeln!(out, "Next: resolve the BLOCKED items (usually: port install-time logic or drop the unsupported feature). The emitted manifest is a starting point only and must not ship.");
+        }
+    }
+    out
 }
 
 fn format_environment(value: &serde_json::Value) -> String {
@@ -1018,6 +1137,8 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                     "signtool",
                     "certificate",
                     "timestamp-url",
+                    "from",
+                    "report",
                     "description",
                     "directory",
                     "app-id",

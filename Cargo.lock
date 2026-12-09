@@ -80,6 +80,7 @@ version = "1.10.0"
 dependencies = [
  "appwrap-compiler",
  "appwrap-core",
+ "appwrap-importer",
  "appwrap-runtime",
  "appwrap-service",
  "hex",
@@ -103,6 +104,17 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "url",
+]
+
+[[package]]
+name = "appwrap-importer"
+version = "1.10.0"
+dependencies = [
+ "appwrap-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
