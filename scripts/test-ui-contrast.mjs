@@ -1,11 +1,11 @@
 // WCAG 2.1 AA contrast gate for the studio UI.
 //
-// AppWrap Dark is the single built-in theme; custom JSON/CSS themes restyle
+// Classic Desktop is the single built-in theme; custom JSON/CSS themes restyle
 // the workspace for individual users and are their responsibility. This gate
 // parses the shipped tokens in ui/styles.css and asserts a minimum contrast
 // ratio of 4.5:1 (normal text) for the pairs the UI relies on:
 //   body text on every surface level, muted help text on surfaces,
-//   button label on the amber primary/hover fills, accent and success colors.
+//   button label on the blue primary/hover fills, accent and success colors.
 //
 // Run with: node scripts/test-ui-contrast.mjs
 import { readFileSync } from 'node:fs';
@@ -35,8 +35,8 @@ if (firstPlainRoot < 0) {
   process.exit(1);
 }
 
-// Single built-in theme: AppWrap Dark, defined in the plain :root block.
-const themes = { dark: parseBlock(':root') };
+// Single built-in theme: Classic Desktop, defined in the plain :root block.
+const themes = { classic: parseBlock(':root') };
 
 function luminance(hex) {
   const value = hex.replace('#', '');

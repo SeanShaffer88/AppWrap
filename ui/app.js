@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   mode: 'compiler', package: null, request: null, manifest: null,
   step: 'welcome', busy: false, verbose: false, lastHealth: null,
-  currentLanguage: 'en-US', currentTheme: 'nord', translations: {}, studioStep: 'package',
+  currentLanguage: 'en-US', currentTheme: 'classic', translations: {}, studioStep: 'package',
   fileBodies: {}, virtualPreview: null, installStart: 0,
 };
 
@@ -42,11 +42,11 @@ async function setLanguage(language) {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n, node.textContent); });
 }
 
-function setTheme(name = 'dark') {
-  // AppWrap Dark is the single built-in look; custom themes come from files.
+function setTheme(name = 'classic') {
+  // Classic Desktop is the single built-in look; custom themes come from files.
   document.getElementById('custom-theme-style')?.remove();
-  state.currentTheme = 'dark';
-  document.documentElement.dataset.theme = 'dark';
+  state.currentTheme = 'classic';
+  document.documentElement.dataset.theme = 'classic';
   try { localStorage.removeItem('appwrap.theme'); } catch { /* storage is optional */ }
 }
 
@@ -60,7 +60,7 @@ function applyCustomTheme(theme) {
     if (typeof value !== 'string' || !/^(#[0-9a-f]{3,8}|[a-z]{3,30})$/i.test(value)) throw new Error(`Invalid color token: ${key}`);
     document.documentElement.style.setProperty(names[key], value);
   }
-  document.documentElement.style.colorScheme = theme.mode === 'light' ? 'light' : 'dark';
+  document.documentElement.style.colorScheme = theme.mode === 'dark' ? 'dark' : 'light';
   state.currentTheme = theme.name || 'custom';
   try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
 }
@@ -68,10 +68,10 @@ function applyCustomTheme(theme) {
 function restoreTheme() {
   try {
     const saved = localStorage.getItem('appwrap.theme');
-    if (!saved) return setTheme('dark');
+    if (!saved) return setTheme('classic');
     if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
-    setTheme('dark');
-  } catch { setTheme('dark'); }
+    setTheme('classic');
+  } catch { setTheme('classic'); }
 }
 
 async function applySystemAppearance() {
@@ -903,7 +903,7 @@ async function boot() {
 
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
-    catch (error) { toast(errorMessage(error), true); setTheme(state.currentTheme === 'custom' ? 'nord' : state.currentTheme); }
+    catch (error) { toast(errorMessage(error), true); setTheme(state.currentTheme === 'custom' ? 'classic' : state.currentTheme); }
   });
   $('theme-css').addEventListener('change', async () => {
     try {
@@ -924,7 +924,26 @@ async function boot() {
   $('toolbar-save').addEventListener('click', saveManifestDefinition);
   $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.());
   $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());
+  $('toolbar-build').addEventListener('click', () => window.AppWrapStudio?.requestBuild?.());
+  $('toolbar-help').addEventListener('click', () => $('menu-about').click());
+  $('menu-file-new').addEventListener('click', () => $('new-manifest').click());
+  $('menu-file-open').addEventListener('click', () => $('toolbar-open').click());
+  $('menu-file-save').addEventListener('click', () => $('toolbar-save').click());
+  $('wizard-cancel').addEventListener('click', () => $('menu-exit').click());
   $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
+  document.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    const editable = target instanceof window.Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.shiftKey && !event.altKey && !editable) {
+      const key = event.key.toLowerCase();
+      if (key === 'n') { event.preventDefault(); $('new-manifest').click(); }
+      else if (key === 'o') { event.preventDefault(); $('toolbar-open').click(); }
+      return;
+    }
+    if (event.key === 'F7') { event.preventDefault(); window.AppWrapStudio?.requestBuild?.(); }
+  });
   $('menu-review').addEventListener('click', () => window.AppWrapStudio?.go('review'));
   $('menu-sandbox').addEventListener('click', () => $('run-sandbox').click());
   $('menu-quality').addEventListener('click', () => $('run-quality').click());

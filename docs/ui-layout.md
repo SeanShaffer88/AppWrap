@@ -5,6 +5,39 @@ It is deliberately compact: the menu bar, toolbar, tab bar, property pages,
 and status bar all remain usable by scrolling instead of requiring a large
 desktop window.
 
+## The Classic Desktop wizard (unreleased rework — December 2026)
+
+On `arena/325b62c6-appwrap` the studio was reorganized again, this time as an
+**original classic Windows desktop setup-compiler application**: a 30px frameless
+caption bar (AppWrap logo, title, project, window controls), a flat classic menu bar
+(File/View/Tools/Help) and compact toolbar (New/Open/Save, Preview/Test, Build, Help)
+across the top; a left "Setup stages" navigation listing nine numbered stages
+(Project, Files, Installation Options, Appearance, Welcome & Text Pages, Shortcuts,
+Uninstaller, Build & Test, plus the inert PortableApps preview) with per-stage
+one-line descriptions; a larger white-on-gray work area on the right; and a bottom
+strip made of the wizard footer (stage position, Back / Next / Cancel — Next becomes
+"Build installer" on the Build & Test stage), the output dock (Setup / PAF / Both,
+PAF and Both disabled), and the recessed status bar. Basic-mode locking is unchanged,
+now driving the footer as well as the stage list.
+
+The former "Wizard Texts" page split into **Project** (package definition, starter
+templates; Welcome preview moved out) and **Welcome & Text Pages** (welcome preview,
+page list/usage notes, License editor). The Files-page Shortcuts sub-tab was replaced
+by a read-only **Shortcuts** stage that lists the `[[install.shortcuts]]` entries
+actually parsed from the definition. The single built-in look is **Classic Desktop**
+(`data-theme="classic"`): neutral grays, white group panels, crisp 1px borders,
+`#0067b8` accent (5.78:1 on white), `#107c10` success, system typography, 2–3px radii.
+No third-party artwork, icons, or branding; nothing recreates another vendor's setup
+compiler look.
+
+Verified on the branch (static only): `node --check`, a11y gate, AA contrast gate
+re-baselined on the Classic Desktop tokens, JSDOM smoke (~60 assertions), and the
+Tauri-stubbed tree-check harness (20/20). **Not verified:** any real Chromium/WebView2
+rendering pass — the 760 × 560 zero-overflow evidence recorded below remains
+pre-rework in both directions; menu/keyboard/gating behavior is exercised only through
+JSDOM dispatch; no Windows pixel verification exists for the caption bar, menu bar,
+stage list, or footer. Treat every visual claim here as structural, not rendered.
+
 ## The AppWrap Dark redesign (this release)
 
 The workspace was rebuilt as an original, bespoke dark interface (**AppWrap
