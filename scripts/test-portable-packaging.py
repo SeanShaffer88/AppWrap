@@ -90,18 +90,18 @@ class PortablePackagingTests(unittest.TestCase):
         self.assertIn("Version 2", license_text)
 
     def test_release_workflow_publishes_paf_instead_of_zip(self) -> None:
-        workflow = (ROOT / ".github/workflows/release-v1.12.0.yml").read_text()
-        self.assertIn("AppWrap-v1.12.0-x64-Portable.paf.exe", workflow)
-        self.assertNotIn("AppWrap-v1.12.0-x64-Portable.zip", workflow)
+        workflow = (ROOT / ".github/workflows/release-v1.13.0.yml").read_text()
+        self.assertIn("AppWrap-v1.13.0-x64-Portable.paf.exe", workflow)
+        self.assertNotIn("AppWrap-v1.13.0-x64-Portable.zip", workflow)
         self.assertIn("--paf-tool", workflow)
         self.assertIn("test-portable-launcher.ps1", workflow)
 
     def test_release_workflow_publishes_three_assets_including_sample(self) -> None:
-        workflow = (ROOT / ".github/workflows/release-v1.12.0.yml").read_text()
+        workflow = (ROOT / ".github/workflows/release-v1.13.0.yml").read_text()
         for name in (
-            "AppWrap-v1.12.0-x64-Setup.exe",
-            "AppWrap-v1.12.0-x64-Portable.paf.exe",
-            "AppWrap-v1.12.0-x64-Sample-Setup.exe",
+            "AppWrap-v1.13.0-x64-Setup.exe",
+            "AppWrap-v1.13.0-x64-Portable.paf.exe",
+            "AppWrap-v1.13.0-x64-Sample-Setup.exe",
         ):
             self.assertIn(name, workflow)
         self.assertIn("Publish exactly three assets", workflow)

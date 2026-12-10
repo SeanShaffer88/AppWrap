@@ -1,6 +1,6 @@
 # Release packaging
 
-The v1.12.0 release pipeline publishes exactly three GitHub assets:
+The v1.13.0 release pipeline publishes exactly three GitHub assets:
 
 - `AppWrap-v<version>-x64-Setup.exe`
 - `AppWrap-v<version>-x64-Portable.paf.exe`
@@ -101,10 +101,10 @@ supply a reviewed key path. Pass `--seven-zip` if 7-Zip is not on `PATH`. The
 script refuses to replace an existing output directory unless `--overwrite` is
 passed.
 
-The `Publish v1.12.0 assets` GitHub Actions workflow performs the Windows MSVC
+The `Publish v1.13.0 assets` GitHub Actions workflow performs the Windows MSVC
 build, runs CLI/MCP and portable-launcher lifecycle tests, prepares the official
 installer, runs this packaging script, and publishes exactly the three release
-assets. It only runs from the `v1.12.0` tag.
+assets. It only runs from the `v1.13.0` tag.
 
 ## Local evidence
 

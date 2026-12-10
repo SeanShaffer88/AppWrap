@@ -541,3 +541,159 @@ described in section 12 was therefore replaced, not restyled:
 - Assets: AppWrap-v1.12.0-x64-Portable.paf.exe 6dffa3387789b80604c752579cef2b15f183b9bf46ca770f37555b9ddd4b3f5b
 - Assets: AppWrap-v1.12.0-x64-Sample-Setup.exe f0107851220aa1e9cc1dee94e3067288a2ed5728ae41055945a262c08d97be12
 - Full evidence: docs/VERIFICATION.md (v1.12.0), packaging/RELEASE-NOTES.md.
+
+## v1.13.0 release — classic wizard rework ships
+
+- v1.13.0 publishes the Classic Desktop wizard redesign (§14 and §13-era
+  history retained): caption bar + classic menu bar (File/View/Tools/Help) +
+  compact toolbar; left "Setup stages" navigation (Project, Files,
+  Installation Options, Appearance, Welcome & Text Pages, Shortcuts,
+  Uninstaller, Build & Test, inert PortableApps preview); right work area;
+  bottom strip with the wizard footer (Back/Next/Cancel — "Build installer"
+  replaces Next on Build & Test), the output dock, and the recessed status bar.
+- Payload semantics unchanged relative to v1.12.0; v1.13.0 is a design
+  release and is published without Authenticode (no certificate is available);
+  the Setup and Sample overlays use Ed25519. Release notes:
+  packaging/RELEASE-NOTES.md (v1.13.0). Mechanics: cut from tag v1.13.0 by
+  .github/workflows/release-v1.13.0.yml (Windows MSVC build, CLI/MCP smoke,
+  portable-launcher lifecycle, overlay inspection, three-asset publish, then
+  this file receives the auto-generated record with SHA-256 digests);
+  verify-release.yml is dispatched with the published hashes afterwards.
+- Verification remains static-only for the redesigned chrome (no Chromium /
+  WebView2 / Windows pixel pass): see packaging/RELEASE-NOTES.md,
+  docs/VERIFICATION.md (v1.13.0 section), docs/ui-layout.md.
+
+## 14. Classic Desktop: the wizard-based studio (unreleased, same branch)
+
+After v1.12.0 shipped (AppWrap Dark), the December 10, 2026 instruction asked
+for the studio to be redesigned as an **original, classic Windows desktop
+setup-compiler application**: keep every feature and function, reorganize the
+interface around a step-by-step workflow, and use a restrained classic-desktop
+aesthetic. No ClickTeam or Install Creator names, logos, screenshots,
+distinctive artwork, or pixel-for-pixel recreation; make only the changes
+needed. Nothing in this section is released — no release, tag, or publish is
+authorized for this work.
+
+What changed:
+
+- **Window shell.** The frameless 40px chrome is now a 30px classic caption
+  bar (AppWrap cube logo, "AppWrap Install Creator" + project name,
+  minimize/maximize/close; close hover is the Windows `#e81123` convention).
+  The window stays frameless in `tauri.conf.json`; the drag region and the
+  `allow-minimize` / `allow-toggle-maximize` / `allow-start-dragging`
+  capabilities are unchanged.
+- **Menu bar.** A flat classic menu bar sits under the caption:
+  **File** (New package Ctrl+N, Open… Ctrl+O, Save, Exit),
+  **View** (Basic mode / Expert mode, Workspace layout…),
+  **Tools** (Run checks, Test rehearsal, Safety & accessibility checks,
+  Open local run.log…), **Help** (Preferences…, About…). Menu pickers are
+  real menus (`.menu[data-menu]`) driven by the existing `initMenuBar()`.
+- **Toolbar.** New / Open / Save | Preview / Test | Build | (right) Help.
+  Restrained classic icons (dark strokes on light fills), 30px buttons.
+  Build invokes the same gated build path as the output dock
+  (`AppWrapStudio.requestBuild()`); Help opens About.
+- **Stage navigation.** The text tab strip is gone; the left side of the
+  workspace is a "Setup stages" list with nine numbered stages and
+  per-stage one-line descriptions:
+  1 Project · 2 Files · 3 Installation Options · 4 Appearance ·
+  5 Welcome & Text Pages · 6 Shortcuts · 7 Uninstaller ·
+  8 Build & Test · 9 PortableApps (inert preview, unchanged).
+  Basic-mode locking is unchanged: Files and Build & Test stay locked until
+  the Project/Files gates pass (same checklists, same toasts).
+- **Stage split.** The old "Wizard Texts" page was split:
+  - **Project** — the package definition (Visual / Code editors,
+    the "start with a description" card and starter templates — moved
+    intact), package gate checklist.
+  - **Welcome & Text Pages** — the welcome-page preview, the Pages list and
+    page-usage notes, and the License editor (moved out of the definition
+    panel with its IDs and wiring unchanged).
+  - The old Files-page **Shortcuts** sub-tab is removed; shortcuts now have
+    their own stage (below).
+- **New Shortcuts stage.** Reads the *actual* definition in the editor and
+  lists declared `[[install.shortcuts]]` entries (name, location, target,
+  `default_enabled`) with the same TOML-light/JSON parse used by the visual
+  editor, plus a read-only "Default locations" reference and the Code-view
+  shortcut. Per-file shortcut wiring remains unshipped (schema-incomplete),
+  exactly as before.
+- **Wizard footer.** Status text ("Stage N of 9 — <stage>") on the left;
+  Back / Next / Cancel on the right — Back and Next are disabled/hidden at
+  the ends; on Build & Test, Next is replaced by a "Build installer" button
+  wired to the same gated build path. Cancel exits like File ▸ Exit.
+  Footer navigation goes through the gated `requestTab()`, so Basic-mode
+  locking applies.
+- **Output dock & status bar.** Same components, restyled classic: recessed
+  full-width strip (Setup / PAF / Both, PAF and Both still disabled), an
+  accent "Build installer" action, and a recessed status bar
+  (Ready / Offline / Windows x64).
+- **Palette.** New `:root` tokens: `--bg #f0f0f0`, white group panels,
+  `#d6d6d6`/`#a0a0a0` borders, `#0067b8` accent (chosen so white-on-accent
+  and accent-on-white both clear 4.5:1; hover `#0f5c8f`, active `#004e85`),
+  `#107c10` success, `#d13438` danger, Tahoma-ish system typography, 2–3px
+  radii. `data-theme` is now `classic`; the preferences dialog names the
+  built-in look Classic Desktop. Custom JSON/CSS theme loaders are
+  unchanged (colorScheme default flipped to light).
+- **Build phases.** Pre-existing latent mismatch fixed: the engine toggles
+  `.complete`/`.active` on `#build-phases li` but only `.done`/`.running`
+  were styled; both are now styled (green done, blue running).
+- **Theme/contrast gate.** `scripts/test-ui-contrast.mjs` re-baselined on
+  the classic token block (still ≥ 4.5:1 on every pair; the borderline
+  accent pairs forced the `#0067b8` retune).
+- **Keyboard.** Ctrl+N / Ctrl+O now bound globally (skipped while focus is
+  in a text field); F7 triggers the gated build; both are documented as
+  tooltips/menu hints. The pre-existing in-editor Ctrl+S → buildInstaller
+  binding is left untouched (it is odd but it is existing behavior), and
+  the File menu shows no Ctrl+S hint for that reason.
+- **Smoke harness** updated: Project is the launch stage, stage-1-of-9
+  footer state, footer Next gated in Basic mode, File menu replaces the
+  overflow menu assertions, Shortcuts stage assertions, theme is
+  `classic`. Still no script errors.
+
+Layout-critical fixes found after the redesign pass:
+
+- The previous stylesheet had **no base reset at all**: no `box-sizing`,
+  no `html, body { margin: 0; height: 100% }`, no `body` font — the app
+  rendered in the browser's default serif face with an 8px body margin, and
+  `#main-content` (a flex child of `.app-shell` with no `flex-grow`) never
+  filled the window, so the `.app-shell { height: 100vh; overflow: hidden }`
+  clipped the layout instead of containing it. A base layer was added
+  (`box-sizing: border-box`, zeroed margins, Segoe UI/Tahoma 12px system
+  font, `#main-content { flex: 1 1 auto; min-height: 0; display: flex;
+  flex-direction: column; overflow: hidden; }`, default margins reset on
+  headings/paragraphs/lists/pre/fieldset).
+- The wizard footer had been placed **outside** `.wizard-body` (between the
+  compiler view and the IDE view), and a structural edit left three tags
+  unclosed (`.tab-pages`, `.wizard-body`, the PortableApps tab panel), so the
+  footer — and the tab pages — could not render as intended. The footer now
+  lives inside `.wizard-body` below `.tab-pages`, the tag structure is
+  balanced (verified by a parse of the whole document), and duplicate-ID and
+  class-coverage audits are clean apart from parser artifacts.
+- Leftover pre-redesign accent colors (a stray `#3ecfba` trusted-border and
+  rgba `120, 215` tints) were mapped onto the classic palette.
+- `.ide-splitter.dragging` / `.validation-banner.invalid` (classes the JS
+  toggles) now exist; `.build-phases li.active/.complete` (likewise) are
+  styled.
+
+Craft pass (same branch, after the user chose "keep the classic layout,
+raised to the mockups' finish" over restoring the dark mockup look): the whole
+chrome was pushed toward the reference screens' fit-and-finish without changing
+the classic brief or structure — panel headers now carry a rule under the
+group-box label, toolbar buttons have subtle always-on chrome, inputs get a
+faint recessed shadow, chrome bands (menubar/toolbar/output dock/status bar)
+open with an etched top highlight, active stage and tab items use a soft blue
+selection with an inset accent edge (Explorer NavView style, AA-checked tokens
+`--stage-active-*`), tree selection is a soft Explorer-style pill instead of a
+solid fill, primary/dock buttons use a raised classic gradient, and the
+installer preview card reads as a white hero card with a soft shadow. The AA
+gate gained the two new `--stage-active-*` pairs (16 checks total). All static
+gates still pass; pixels remain unverified from this sandbox.
+
+Verification envelope (unchanged honesty rules): `node --check` on
+`ui/studio.js`/`ui/app.js`; static a11y gate; AA contrast gate; JSDOM smoke
+(~60 assertions) and the Tauri-stubbed tree-check harness (20/20); Python
+packaging test. **No** Chromium/WebView2 pass; **no** Windows pass; every
+pixel-level claim is limited to static/structural verification.
+
+Unchanged on purpose: all Rust/Tauri/CLI/MCP behavior, manifest schema,
+build pipeline, signing, receipts, installer payload, layout persistence,
+first-run wizard, Basic/Expert gating semantics, inert PortableApps preview,
+IDE view (re-themed light, logic untouched), the generated-installer preview.

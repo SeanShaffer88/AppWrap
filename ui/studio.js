@@ -18,8 +18,10 @@
     templates: [], log: [], unlistenBuild: null, quality: null, initialized: false,
   };
 
-  const stepTitles = { package: 'Package', configure: 'Configure', review: 'Review', build: 'Build' };
+  const stepTitles = { package: 'Project', configure: 'Files', review: 'Build & Test', build: 'Build & Test' };
   const blockingSteps = ['package', 'configure', 'review'];
+  const wizardOrder = ['package', 'files', 'options', 'window', 'welcome', 'shortcuts', 'uninstaller', 'build', 'portableapps'];
+  const wizardTitles = { package: 'Project', files: 'Files', options: 'Installation Options', window: 'Appearance', welcome: 'Welcome & Text Pages', shortcuts: 'Shortcuts', uninstaller: 'Uninstaller', build: 'Build & Test', portableapps: 'PortableApps' };
   const versionPattern = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
   const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
   // Rust dialogs return verbatim Windows paths (\\?\E:\… style prefixes).
@@ -84,15 +86,79 @@
     $('compiler-status').textContent = text;
     $('compiler-status').className = kind;
   }
-  const stepTab = { package: 'texts', configure: 'files', review: 'build', build: 'build' };
+  const stepTab = { package: 'package', configure: 'files', review: 'build', build: 'build' };
+  function parseDeclaredShortcuts(text, format) {
+    const source = String(text || '');
+    try {
+      if (format === 'json') {
+        const manifest = JSON.parse(source);
+        return Array.isArray(manifest?.install?.shortcuts) ? manifest.install.shortcuts : [];
+      }
+      const blocks = source.split(/\[\[install\.shortcuts\]\]/g).slice(1);
+      return blocks.map((block) => {
+        const stop = block.search(/\n\[/);
+        const body = stop === -1 ? block : block.slice(0, stop);
+        const entry = {};
+        for (const line of body.split('\n')) {
+          const match = line.match(/^\s*([a-z_][a-z0-9_]*)\s*=\s*(.+?)\s*$/i);
+          if (!match) continue;
+          let value = match[2].trim();
+          if (/^".*"$/.test(value)) value = value.slice(1, -1).replace(/\\"/g, '"');
+          else if (value === 'true') value = true;
+          else if (value === 'false') value = false;
+          entry[match[1]] = value;
+        }
+        return entry;
+      });
+    } catch {
+      return null;
+    }
+  }
+  function renderDeclaredShortcuts() {
+    const host = $('declared-shortcuts');
+    if (!host) return;
+    const format = $('manifest-format')?.value || 'toml';
+    const shortcuts = parseDeclaredShortcuts($('manifest-editor')?.value || '', format);
+    if (shortcuts === null) {
+      host.innerHTML = '<p class="muted">The definition could not be parsed right now. Fix it in Code view to list the declared shortcuts.</p>';
+      return;
+    }
+    if (!shortcuts.length) {
+      host.innerHTML = '<p class="muted">Add a <code>[[install.shortcuts]]</code> section in Code view to declare one.</p>';
+      return;
+    }
+    host.innerHTML = shortcuts.map((shortcut) => {
+      const name = escapeHtml(String(shortcut.name ?? 'Unnamed shortcut'));
+      const location = escapeHtml(String(shortcut.location ?? 'start_menu'));
+      const target = escapeHtml(String(shortcut.target ?? shortcut.arguments ?? ''));
+      const enabled = shortcut.default_enabled === false ? 'off by default' : 'on by default';
+      return `<div class="shortcut-card"><div><strong>${name}</strong><small>${location}${target ? ` · ${target}` : ''} · ${escapeHtml(enabled)}</small></div></div>`;
+    }).join('');
+  }
+  function syncWizardFooter(name) {
+    const index = wizardOrder.indexOf(name);
+    if (index === -1) return;
+    studio.currentStage = name;
+    const position = $('wizard-position');
+    if (position) position.textContent = `Stage ${index + 1} of ${wizardOrder.length} — ${wizardTitles[name]}`;
+    const back = $('wizard-back');
+    if (back) back.disabled = index === 0;
+    const next = $('wizard-next');
+    const buildButton = $('wizard-build');
+    const isBuild = name === 'build';
+    if (next) { next.hidden = isBuild; next.disabled = index === wizardOrder.length - 1; }
+    if (buildButton) buildButton.hidden = !isBuild;
+  }
   function activateTab(name, { focusTab = false } = {}) {
-    for (const tab of document.querySelectorAll('.tab-item[data-tab]')) {
+    for (const tab of document.querySelectorAll('.wizard-step[data-tab]')) {
       const selected = tab.dataset.tab === name;
       tab.classList.toggle('active', selected);
       tab.setAttribute('aria-selected', String(selected));
       if (selected && focusTab) tab.focus();
     }
     for (const page of document.querySelectorAll('.tab-page')) page.hidden = page.id !== `${name}-step`;
+    if (name === 'shortcuts') renderDeclaredShortcuts();
+    syncWizardFooter(name);
   }
   function activateSubtab(name) {
     for (const tab of document.querySelectorAll('.subtab[data-subtab]')) {
@@ -189,7 +255,7 @@
       if (earliest === 0) { lockedTabs.add('files'); lockedTabs.add('build'); }
       else if (earliest === 1) lockedTabs.add('build');
     }
-    document.querySelectorAll('.tab-item[data-tab]').forEach((node) => {
+    document.querySelectorAll('.wizard-step[data-tab]').forEach((node) => {
       const locked = lockedTabs.has(node.dataset.tab);
       node.classList.toggle('locked', locked);
       if (locked) node.setAttribute('aria-disabled', 'true'); else node.removeAttribute('aria-disabled');
@@ -1353,33 +1419,42 @@
   function wire() {
     document.querySelectorAll('[data-guide]').forEach((node) => node.addEventListener('click', () => go(node.dataset.guide)));
     $('layout-picker-button')?.addEventListener('click', () => openLayoutPicker({ returnFocus: $('layout-picker-button') }));
-    const rovingKeys = (selector, activate) => (event) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+    const rovingKeys = (selector, activate, { dec = 'ArrowLeft', inc = 'ArrowRight' } = {}) => (event) => {
+      if (event.key !== dec && event.key !== inc && event.key !== 'Home' && event.key !== 'End') return;
       const items = [...document.querySelectorAll(selector)];
       const current = items.indexOf(event.currentTarget);
       if (current < 0) return;
       event.preventDefault();
       let next = current;
-      if (event.key === 'ArrowRight') next = (current + 1) % items.length;
-      else if (event.key === 'ArrowLeft') next = (current - 1 + items.length) % items.length;
+      if (event.key === inc) next = (current + 1) % items.length;
+      else if (event.key === dec) next = (current - 1 + items.length) % items.length;
       else if (event.key === 'Home') next = 0;
       else next = items.length - 1;
       items[next].focus();
       activate(items[next].dataset);
     };
-    document.querySelectorAll('.tab-item[data-tab]').forEach((tab) => {
+    document.querySelectorAll('.wizard-step[data-tab]').forEach((tab) => {
       tab.addEventListener('click', () => requestTab(tab.dataset.tab));
-      tab.addEventListener('keydown', rovingKeys('.tab-item[data-tab]', (dataset) => requestTab(dataset.tab, { focusTab: false })));
+      tab.addEventListener('keydown', rovingKeys('.wizard-step[data-tab]', (dataset) => requestTab(dataset.tab, { focusTab: false }), { dec: 'ArrowUp', inc: 'ArrowDown' }));
     });
+    $('wizard-back')?.addEventListener('click', () => {
+      const index = wizardOrder.indexOf(studio.currentStage || 'package');
+      if (index > 0) requestTab(wizardOrder[index - 1]);
+    });
+    $('wizard-next')?.addEventListener('click', () => {
+      const index = wizardOrder.indexOf(studio.currentStage || 'package');
+      if (index !== -1 && index < wizardOrder.length - 1) requestTab(wizardOrder[index + 1]);
+    });
+    $('wizard-build')?.addEventListener('click', () => requestBuild());
     document.querySelectorAll('.subtab[data-subtab]').forEach((tab) => {
       tab.addEventListener('click', () => activateSubtab(tab.dataset.subtab));
       tab.addEventListener('keydown', rovingKeys('.subtab[data-subtab]', (dataset) => activateSubtab(dataset.subtab)));
     });
     const pageUsage = {
-      welcome: 'Welcome page — shows the app name, version, description, and publisher from the fields on this tab.',
+      welcome: 'Welcome page — shows the app name, version, description, and publisher from the fields in the Project stage.',
       license: 'License page — shows the license file when one is set. Hides itself automatically when the package declares no license.',
       components: 'Components page — lists optional components from the package. Required components are always installed.',
-      location: 'Location page — lets the user pick the destination folder. The default comes from the Options tab; set it read-only there to lock it.',
+      location: 'Location page — lets the user pick the destination folder. The default comes from the Installation Options stage; set it read-only there to lock it.',
       ready: 'Ready to install — summarizes the planned changes and asks for explicit approval of any privileged actions before anything runs.',
       progress: 'Progress page — streams verification, extraction, integration, and action phases. Do not close the wizard.',
       finish: 'Finish page — reports the receipt, shows the SHA-256 of the installer, and optionally launches the app.',
@@ -1388,7 +1463,7 @@
       const usage = pageUsage[$('wizard-pages').value];
       if (usage) $('page-usage').value = usage;
     });
-    $('shortcut-code-button')?.addEventListener('click', () => { setEditorMode('toml'); go('package'); });
+
     $('shortcut-window-button')?.addEventListener('click', () => activateTab('window', { focusTab: true }));
     $('setup-preview-window')?.addEventListener('click', setupPreview);
     $('browse-license')?.addEventListener('click', async () => { const path = await invoke('choose_file', { filter: 'License text (*.txt;*.md;*.html)|*.txt;*.md;*.html|All files (*.*)|*.*' }); if (path) { $('license-path').value = displayPath(path); writeSection('package.license', 'file', $('license-path').value.trim() || null); } });
@@ -1456,9 +1531,9 @@
         document.querySelectorAll('.subpanel[id^="subpanel-"]').forEach((panel) => { panel.hidden = panel.id !== `subpanel-${button.dataset.subtab}`; });
       });
     });
-    $('shortcut-code-button').addEventListener('click', () => {
-      window.AppWrapStudio?.go?.('texts');
+    $('shortcut-code-button')?.addEventListener('click', () => {
       setEditorMode('toml');
+      go('package');
       toast('Shortcuts are declared in the definition’s [[install.shortcuts]] sections. Edit them here as code.');
     });
     $('include-files').addEventListener('click', () => {
@@ -1513,7 +1588,7 @@
     firstRun();
     syncInstallFields();
     updateConfigureSummary();
-    activateTab('texts');
+    activateTab('package');
     refreshGuide();
     invoke('studio_environment').then((environment) => {
       studio.environment = environment;

@@ -2,6 +2,48 @@
 
 Last updated: 2026-12-09.
 
+## v1.13.0 release (classic wizard, branch `arena/325b62c6-appwrap`)
+
+Static verification of the v1.13.0 classic-wizard rework on the release branch;
+the v1.12.0 and earlier sections below are historical records and are unchanged.
+The publish evidence for v1.13.0 (asset SHA-256 digests, run, tag, commit) is recorded
+automatically in docs/DEVELOPMENT-NOTES.md by the release workflow after publishing.
+
+- `node --check ui/studio.js ui/app.js` — pass.
+- `node scripts/test-ui-a11y.mjs` — pass (static accessibility gate).
+- `node scripts/test-ui-contrast.mjs` — pass, re-baselined on the new **Classic Desktop**
+  token block (text/muted on `--bg`, `--panel`, `--panel-2`, `--sunken`; white on
+  `--amber`/`--amber-hover`; `#0067b8` accent on panel/sunken; `#107c10` success on
+  panel/sunken; selected-row text; the two `--stage-active-*` pairs introduced by the
+  craft pass; forced-colors block retained). 16 pairs total.
+- Craft pass (same branch): panel header rules, always-on toolbar chrome, recessed
+  input shadows, etched chrome-band highlights, soft Explorer-style selection for the
+  stage list and file tree, raised classic button gradients, white hero preview card.
+  Re-verified with the full static suite (a11y, contrast, JSDOM smoke, tree-check,
+  packaging test, CSS parse check, base-layer cascade check). Tokens remain literal hex.
+- `node /home/user/ui-smoke/smoke.mjs` — pass, ~60 assertions updated for the new
+  shell (Project launch stage, wizard footer stage indicator and Back-disabled state,
+  footer Next gated by Basic mode, File menu replacing the overflow menu, Shortcuts
+  stage, `data-theme="classic"`). Still no script errors.
+- `node /home/user/ui-smoke/tree-check.mjs` — pass, 20/20 (Tauri-stubbed harness;
+  TOML-parsing `validate_manifest` stub; not shipped).
+- `python3 scripts/test-portable-packaging.py` — pass.
+- HTML structural check: all tags balanced (a parse of the whole document; the
+  unclosed `.tab-pages` / `.wizard-body` / last tab panel from the redesign was fixed;
+  duplicate-ID scan of `ui/index.html` + `ui/app.js` + `ui/studio.js` is clean).
+- A cascade spot-check (sandbox-only harness): `body` computes 12px Segoe UI/Tahoma with
+  `margin: 0`, `.app-shell` computes to `height: 100vh`, `#main-content` computes
+  `flex-grow: 1`, `.tab-pages` computes `overflow-y: auto`, and `box-sizing: border-box`
+  resolves through the base reset.
+
+**Honest limits:** identical to v1.12.0 — no real-Chromium/WebView2 pass, no Windows
+execution, no pixel verification of the classic caption bar, menu bar, stage list, or
+footer. The menu/accelerator wiring and gating are exercised only through JSDOM event
+dispatch; Tauri window-control commands are no-ops in that environment. All
+user-visible behavior beyond the UI shell (build, signing, receipts, installer payload,
+CLI/MCP) is unchanged and inherits the earlier verification status, which remains
+automation-only.
+
 ## v1.12.0 release
 
 - Workspace bumped to 1.12.0 (`Cargo.toml`, `Cargo.lock`, `src-tauri/tauri.conf.json`, `ui/index.html`). CI green on the release branch head was required before tagging (fmt, clippy, Linux tests, Windows workspace: MSVC build, CLI/MCP stdio, portable-launcher lifecycle).
