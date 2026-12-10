@@ -98,6 +98,17 @@ Show the exact script, command, arguments, and working folder before **Run**. Ru
 
 Start with scripts, the existing templates, and reusable checklists. Add recipes after the individual actions work reliably. Keep the first tools focused on packaging and release work; use existing editors and developer tools rather than building a full development environment inside AppWrap.
 
+### Fail-safe installs and upgrades
+
+A failed upgrade must leave the previous app and its settings usable. Reuse AppWrap’s existing change records and recovery logic. Keep the common path simple: check first, make the change, then show the actual result.
+
+- **Stop before touching a working install if recovery is not possible.** Check the app identity, install location, permissions, and free space. Back up the files and settings the upgrade will replace. If that backup cannot be made and checked, leave the current install alone.
+- **Protect user files by default.** Keep settings and personal files on upgrade and normal uninstall. Show what will change before removing data. If the installed app must close, check that it is the copy being upgraded, not another copy with the same file name.
+- **Make interruption recoverable.** Save progress before replacing files. After a crash, reboot, or disconnected portable drive, offer to continue or restore only after checking that the recovery files and target still match. Leave unexpected or changed files alone and explain why.
+- **Report what actually happened.** If AppWrap cannot restore every required file or setting, say **Recovery incomplete**. Show what was restored, what still needs attention, and where the backup is. Do not say **Installed**, **Updated**, or **Restored** until the corresponding checks pass.
+
+**Release check:** In disposable Windows, install the exact published predecessor and add sample settings. Interrupt an upgrade after at least one file is replaced. Verify that the prior app starts, its settings are unchanged, and there is one working uninstall entry. Also check a locked file, a full disk, and a failed restore. Make this a release requirement for changes to the update and recovery paths; a successful build is not enough.
+
 ### Disposable test sandbox
 
 The current **Test sandbox** is an honest dry-run rehearsal: it checks screen reachability, file-plan coverage, component choices, and the cleanup plan without executing installers or changing Windows. It does not claim that uninstall restored a machine.
