@@ -1,5 +1,16 @@
 # AppWrap
 
+Build Windows setup programs with a guided desktop editor or command-line tools.
+
+Download the Windows setup or portable edition of **AppWrap itself**. In 1.13.0, the desktop editor builds standard setup programs. Its PortableApps output controls are not available yet. The sample installer is a demo.
+
+[Download and release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.13.0)
+
+**First installer:** Open a starter project, add your app files, and choose **Build installer**. Test the result before distributing it.
+
+<details>
+<summary>Full guide and reference</summary>
+
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
 > **Status:** v1.13.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation (32 tools) and complete CLI support—as a per-user installer, a real PortableApps.com `.paf.exe` portable installer, and an inert **Sample** demonstration installer. Agents can drive the whole product through `AppWrap.exe --mcp` or `AppWrap.exe --cli` (see [AGENTS.md](AGENTS.md)). v1.13.0 ships an original, classic Windows desktop setup-compiler studio: a caption bar and classic menu bar (File/View/Tools/Help) with a compact icon toolbar, a numbered **Setup stages** list down the left — **Project → Files → Installation Options → Appearance → Welcome & Text Pages → Shortcuts → Uninstaller → Build & Test** (plus the inert PortableApps preview) — a large work area on the right, and a bottom strip with Back / Next / Cancel (a **Build installer** button replaces Next on Build & Test), the output dock, and the status bar. Neutral grays, white group panels, 1px borders, a `#0067b8` accent; no third-party artwork or branding. The classic-wizard chrome is verified by static gates and a JSDOM smoke harness only — no real-Chromium/WebView2 pass and no Windows pixel verification exist yet (see [verification](docs/VERIFICATION.md)). The **Layout** chooser (Studio default, Wide Canvas, Two-Pane Split, Focus Mode; live preview; per-computer persistence) remains available from the View menu. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results are confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11.
@@ -163,3 +174,5 @@ See [release packaging](packaging/README.md) for reproducible commands.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+</details>
