@@ -2,51 +2,30 @@
 
 Build Windows setup programs with a guided desktop editor or command-line tools.
 
+**On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
+
+## Start here
+
 Download the Windows setup or portable edition of **AppWrap itself**. In 1.13.0, the desktop editor builds standard setup programs. Its PortableApps output controls are not available yet. The sample installer is a demo.
 
 [Download and release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.13.0)
 
 **First installer:** Open a starter project, add your app files, and choose **Build installer**. Test the result before distributing it.
 
+## Screenshots
+
+![AppWrap showing Basic and Expert modes over the setup editor](docs/screenshots/appwrap-1.13.0-first-launch.png)
+
+Captured from AppWrap 1.13.0 on Windows. The app is showing its built-in sample project.
+
+## Help and reference
+
 <details>
-<summary>Full guide and reference</summary>
+<summary>Usage and troubleshooting</summary>
 
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
-> **Status:** v1.13.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation (32 tools) and complete CLI support—as a per-user installer, a real PortableApps.com `.paf.exe` portable installer, and an inert **Sample** demonstration installer. Agents can drive the whole product through `AppWrap.exe --mcp` or `AppWrap.exe --cli` (see [AGENTS.md](AGENTS.md)). v1.13.0 ships an original, classic Windows desktop setup-compiler studio: a caption bar and classic menu bar (File/View/Tools/Help) with a compact icon toolbar, a numbered **Setup stages** list down the left — **Project → Files → Installation Options → Appearance → Welcome & Text Pages → Shortcuts → Uninstaller → Build & Test** (plus the inert PortableApps preview) — a large work area on the right, and a bottom strip with Back / Next / Cancel (a **Build installer** button replaces Next on Build & Test), the output dock, and the status bar. Neutral grays, white group panels, 1px borders, a `#0067b8` accent; no third-party artwork or branding. The classic-wizard chrome is verified by static gates and a JSDOM smoke harness only — no real-Chromium/WebView2 pass and no Windows pixel verification exist yet (see [verification](docs/VERIFICATION.md)). The **Layout** chooser (Studio default, Wide Canvas, Two-Pane Split, Focus Mode; live preview; per-computer persistence) remains available from the View menu. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results are confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11.
-
-## Workspace
-
-| Crate | Responsibility |
-| --- | --- |
-| `appwrap-core` | Manifest model, conditions, archive/overlay format, signatures, delta, journal, updates, themes, i18n, telemetry, and planning |
-| `appwrap-compiler` | Offline package compilation, atomic publication, build records, signing helpers |
-| `appwrap-runtime` | Transactional install/uninstall, Windows integration, WebView2 preflight, plugin host |
-| `appwrap-plugin-api` | Versioned C ABI with panic/ownership boundaries |
-| `appwrap-cli` | Complete Windows CLI and embedded MCP stdio server |
-| `appwrap-service` | Headless Studio analysis, source scanning, environment, templates, signing-key creation, and receipts |
-| `appwrap-portable-launcher` | PortableApps.com-format launcher with package-local mutable state |
-| `src-tauri` | Windows desktop studio and generated-installer UI |
-
-## Build
-
-Install a current stable Rust toolchain with the Windows MSVC target and the Tauri platform prerequisites, then:
-
-```powershell
-cargo fetch
-cargo test --workspace
-cargo build --release -p appwrap
-```
-
-The desktop application is written to `target/release/appwrap.exe`. Release builds embed the UI through Tauri's `custom-protocol` feature and do not need the development server. Use the same executable as the `--runtime` template when compiling a package. The compiler appends the signed archive to a copy of that runtime and refuses to overwrite an existing output unless `--overwrite` is explicit.
-
-For UI-only development:
-
-```powershell
-node scripts/dev-server.mjs
-```
-
-The browser preview can display the studio, but compiler/installer commands require the Tauri desktop bridge.
+> **Status:** v1.13.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation (32 tools) and complete CLI support—as a per-user installer, a real PortableApps.com `.paf.exe` portable installer, and an inert **Sample** demonstration installer. Agents can drive the whole product through `AppWrap.exe --mcp` or `AppWrap.exe --cli` (see [AGENTS.md](AGENTS.md)). v1.13.0 ships an original, classic Windows desktop setup-compiler studio: a caption bar and classic menu bar (File/View/Tools/Help) with a compact icon toolbar, a numbered **Setup stages** list down the left — **Project → Files → Installation Options → Appearance → Welcome & Text Pages → Shortcuts → Uninstaller → Build & Test** (plus the inert PortableApps preview) — a large work area on the right, and a bottom strip with Back / Next / Cancel (a **Build installer** button replaces Next on Build & Test), the output dock, and the status bar. Neutral grays, white group panels, 1px borders, a `#0067b8` accent; no third-party artwork or branding. The first-launch screenshot shows the Windows editor. The original layout checks used static gates and a browser test harness. A screenshot does not verify installer operations (see [verification](docs/VERIFICATION.md)). The **Layout** chooser (Studio default, Wide Canvas, Two-Pane Split, Focus Mode; live preview; per-computer persistence) remains available from the View menu. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results are confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11.
 
 ## Guided studio
 
@@ -174,5 +153,43 @@ See [release packaging](packaging/README.md) for reproducible commands.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+</details>
+
+<details>
+<summary>Build, tests and automation</summary>
+
+## Workspace
+
+| Crate | Responsibility |
+| --- | --- |
+| `appwrap-core` | Manifest model, conditions, archive/overlay format, signatures, delta, journal, updates, themes, i18n, telemetry, and planning |
+| `appwrap-compiler` | Offline package compilation, atomic publication, build records, signing helpers |
+| `appwrap-runtime` | Transactional install/uninstall, Windows integration, WebView2 preflight, plugin host |
+| `appwrap-plugin-api` | Versioned C ABI with panic/ownership boundaries |
+| `appwrap-cli` | Complete Windows CLI and embedded MCP stdio server |
+| `appwrap-service` | Headless Studio analysis, source scanning, environment, templates, signing-key creation, and receipts |
+| `appwrap-portable-launcher` | PortableApps.com-format launcher with package-local mutable state |
+| `src-tauri` | Windows desktop studio and generated-installer UI |
+
+## Build
+
+Install a current stable Rust toolchain with the Windows MSVC target and the Tauri platform prerequisites, then:
+
+```powershell
+cargo fetch
+cargo test --workspace
+cargo build --release -p appwrap
+```
+
+The desktop application is written to `target/release/appwrap.exe`. Release builds embed the UI through Tauri's `custom-protocol` feature and do not need the development server. Use the same executable as the `--runtime` template when compiling a package. The compiler appends the signed archive to a copy of that runtime and refuses to overwrite an existing output unless `--overwrite` is explicit.
+
+For UI-only development:
+
+```powershell
+node scripts/dev-server.mjs
+```
+
+The browser preview can display the studio, but compiler/installer commands require the Tauri desktop bridge.
 
 </details>
