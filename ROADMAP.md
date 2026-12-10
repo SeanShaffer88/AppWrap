@@ -1,6 +1,6 @@
 # AppWrap roadmap
 
-This roadmap describes the direction of the **current AppWrap v1.3.x studio**. It is not a promise that every item ships in v1.3.0. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
+This roadmap describes where AppWrap Studio is going. Planned items are not included in a release unless its release notes say so. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
 
 ## Guiding principles
 
@@ -43,6 +43,28 @@ This roadmap describes the direction of the **current AppWrap v1.3.x studio**. I
 - Saved templates are local JSON files. There is no organization-wide import policy, approval service, or cloud template library yet.
 
 ## In progress / next
+
+### PortableApps Builder
+
+AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general-purpose PortableApps Builder and the **PAF** and **Both** buttons in Studio are still previews. See the [current packaging notes](packaging/README.md).
+
+1. **Import and review existing projects.** Open a PortableApps folder and check the app ID, version, guide, launch target, and package files. Show proposed fixes before saving. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection. Preview the app icon and supported banner options.
+2. **Preview upgrades before building.** Compare with the previous package. Show what will be added, replaced, removed, or kept. Preserve user settings and files in `Data` by default. Warn when an app ID change would create a separate install instead of upgrading the old one.
+3. **Test portability with the real packages.** Use a disposable Windows environment and sample data. Check a fresh install, an upgrade over the published predecessor, and a move to another drive letter. Check for leftover files or settings after normal exit and an interruption. Save a report that distinguishes what passed, what failed, and what was not tested.
+4. **Build PAF on its own or alongside Setup.** Accept an existing PortableApps folder without making the user set up a normal installer project. In a shared project, build **Setup**, **PAF**, or **Both** from the same file list and version. Preview what differs. Use the official PAF compiler and share checks between Studio and the command line.
+
+First pilot: preview an upgrade for CalcDex, then verify that the two published PortableApps packages preserve settings and history in a disposable install. Keep inspection and a real test as separate results.
+
+### Script Library
+
+Add **Tools → Script Library** as a single place for build helpers. Keep it out of the required installer steps.
+
+- **Bundled:** Start with read-only PowerShell examples for checking project files, making checksums, and verifying a package. Show what each helper does, its inputs, and when to use it. Reuse AppWrap’s existing checks.
+- **My Scripts and Project Scripts:** Let users create, name, edit, search, and pin scripts. Save personal scripts locally and project scripts with the chosen project. **Copy** copies the script text. **Duplicate** makes an editable copy of a bundled example without changing the original.
+- **Run with review:** Show the exact script, shell, arguments, and working folder before running it. Run only after the user chooses **Run**. Report output, exit status, and cancellation in the library. Keep logs local, limit their size, and do not save secret inputs.
+- **Keep execution separate:** Run scripts outside the Studio process, with the user's current permissions. Do not run them automatically on import, project open, or build. Keep them out of installer payloads unless the author separately adds an installer action. Imported scripts are for review first; a preview is not a sandbox. Do not expose a general script runner to AI tools.
+
+First version: PowerShell, a small bundled catalog, local and project saves, copy and duplicate, and an explicit Run action. Test that scripts persist after restart and that a failed or cancelled run reports the correct result.
 
 ### Disposable test sandbox
 
@@ -97,7 +119,7 @@ Local versioned templates, required-field metadata, defaults, validation rules, 
 - Uploading payloads or manifests to a hosted build service.
 - Executing payload code inside the studio process.
 - Claiming a dry-run plan is a real uninstall test.
-- Requiring an account, cloud service, MSBuild, NSIS, Inno Setup, or .NET SDK to build a package.
+- Requiring an account, cloud service, MSBuild, Inno Setup, or a .NET SDK to build an AppWrap Setup package. The PortableApps builder uses the official PAF toolchain.
 - Hiding the TOML/JSON definition or raw logs from experienced users.
 
 ## Release policy
