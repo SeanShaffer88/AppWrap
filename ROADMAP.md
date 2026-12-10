@@ -60,7 +60,12 @@ Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls
 
 #### Switch from an existing compiler
 
-Build on the current importer instead of writing a second setup language. Show what was carried over, what needs attention, and which original instruction caused it. Never run old scripts just to import them. Prioritize one safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path. Use the exact previously shipped installer to prove that settings survive, that Installed Apps has one valid entry, and that the new uninstall actually works.
+Make it easy to switch from any installer compiler, even when AppWrap cannot open its project files. Keep one migration review with two ways to start:
+
+- **Import a supported project.** Build on the current importer. Show what came across, what needs a decision, and the original setting or line that caused the warning. Prioritize a safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path.
+- **Start with what you have.** If AppWrap cannot import the project, guide the developer from their app folder, build output, or file list. If they have only the old installer, show what AppWrap can inspect without running it. Say what it cannot recover, and ask the developer to supply anything essential. Never run imported scripts or guess missing settings.
+
+Before building, compare the old and new install location, app identity, shortcuts, settings to keep, and silent install commands. Call out anything that will work differently, including actions that need to be rebuilt by hand. Before recommending a switch, test an upgrade from the exact previously shipped installer on disposable Windows. Verify that settings survive, there is one valid Installed Apps entry, and uninstall works. If that test has not passed, label the migration unverified.
 
 First check: someone new to AppWrap can build the sample installer from a folder with the keyboard and never enter Expert. Then have a returning author build an update, understand the changes, and verify the same output in either view.
 
