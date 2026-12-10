@@ -290,7 +290,7 @@ pub fn detect_prerequisite(prerequisite: &Prerequisite) -> Result<(bool, String)
             "Microsoft Edge WebView2 Runtime is required".into(),
         ),
         PrerequisiteKind::DotNetDesktop { version } => {
-            let found = registry_root_exists(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx\\Microsoft.WindowsDesktop.App"));
+            let found = registry_root_exists(HKEY_LOCAL_MACHINE, "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx\\Microsoft.WindowsDesktop.App");
             (
                 found,
                 format!(".NET Desktop Runtime {version} or newer is required"),
@@ -426,7 +426,9 @@ pub fn read_registry_value(
         REG_SZ | REG_EXPAND_SZ => {
             let units = raw
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                 .collect::<Vec<_>>();
             let text = String::from_utf16_lossy(&units)
@@ -448,7 +450,9 @@ pub fn read_registry_value(
         REG_MULTI_SZ => {
             let units = raw
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                 .collect::<Vec<_>>();
             RegistryValue::MultiString(
@@ -500,8 +504,7 @@ pub fn write_registry(
             key.set_raw_value(name, &raw).map_err(registry_error)?;
         }
         RegistryValue::DWord(value) => {
-            key.set_value(name, &(*value as u32))
-                .map_err(registry_error)?;
+            key.set_value(name, value).map_err(registry_error)?;
         }
         RegistryValue::QWord(value) => {
             key.set_value(name, value).map_err(registry_error)?;
@@ -650,15 +653,15 @@ pub fn apply_association(
 
 pub fn remove_association(association: &FileAssociation) -> Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let _ = hkcu.delete_subkey(&format!(
+    let _ = hkcu.delete_subkey(format!(
         "Software\\Classes\\{}\\shell\\open\\command",
         association.prog_id
     ));
-    let _ = hkcu.delete_subkey(&format!(
+    let _ = hkcu.delete_subkey(format!(
         "Software\\Classes\\{}\\DefaultIcon",
         association.prog_id
     ));
-    let _ = hkcu.delete_subkey(&format!("Software\\Classes\\{}", association.prog_id));
+    let _ = hkcu.delete_subkey(format!("Software\\Classes\\{}", association.prog_id));
     Ok(())
 }
 
@@ -761,7 +764,7 @@ pub fn apply_service(
         ServiceStartType::System => "system",
     };
     let result = run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &[
             "create".into(),
             service.name.clone(),
@@ -777,7 +780,7 @@ pub fn apply_service(
     }
     if service.start_type == ServiceStartType::Automatic {
         run_process(
-            &system_exe("sc.exe"),
+            system_exe("sc.exe"),
             &["start".into(), service.name.clone()],
             Path::new("."),
             Duration::from_secs(30),
@@ -788,7 +791,7 @@ pub fn apply_service(
 
 pub fn service_exists(service: &ServiceDefinition) -> bool {
     run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &["query".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(15),
@@ -799,13 +802,13 @@ pub fn service_exists(service: &ServiceDefinition) -> bool {
 
 pub fn remove_service(service: &ServiceDefinition) -> Result<()> {
     let _ = run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &["stop".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(30),
     );
     let result = run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &["delete".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(30),
@@ -855,7 +858,7 @@ pub fn apply_firewall(
         args.push(format!("remoteip={}", rule.remote_addresses.join(",")));
     }
     let result = run_process(
-        &system_exe("netsh.exe"),
+        system_exe("netsh.exe"),
         &args,
         Path::new("."),
         Duration::from_secs(30),
@@ -868,7 +871,7 @@ pub fn apply_firewall(
 
 pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
     run_process(
-        &system_exe("netsh.exe"),
+        system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
             "firewall".into(),
@@ -885,7 +888,7 @@ pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
 
 pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
     let _ = run_process(
-        &system_exe("netsh.exe"),
+        system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
             "firewall".into(),
@@ -982,7 +985,7 @@ pub fn remove_arp(app_id: &str, scope: InstallScope) -> Result<()> {
     } else {
         RegKey::predef(HKEY_CURRENT_USER)
     };
-    root.delete_subkey(&format!("{base}\\{app_id}"))
+    root.delete_subkey(format!("{base}\\{app_id}"))
         .map_err(registry_error)?;
     let _ = hive;
     Ok(())
@@ -1273,7 +1276,7 @@ pub fn run_powershell(
     ];
     args.extend(arguments.iter().cloned());
     run_process(
-        &system_exe("powershell.exe"),
+        system_exe("powershell.exe"),
         &args,
         script.parent().unwrap_or(Path::new(".")),
         timeout,

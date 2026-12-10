@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::Path;
 
 use crate::manifest::PackageManifest;
 use crate::planner::InstallPlan;
@@ -35,7 +35,7 @@ pub struct PreviewResult {
 pub fn preview(
     _manifest: &PackageManifest,
     plan: &InstallPlan,
-    root: &PathBuf,
+    root: &Path,
 ) -> Result<PreviewResult> {
     let mut nodes = Vec::new();
     let mut directories = BTreeMap::<String, bool>::new();

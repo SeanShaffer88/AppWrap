@@ -188,8 +188,7 @@ pub fn expand_tokens(
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         )
-        .replace('\\', std::path::MAIN_SEPARATOR_STR)
-        .replace('/', std::path::MAIN_SEPARATOR_STR)
+        .replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR)
 }
 
 pub fn safe_file_name(value: &str) -> String {

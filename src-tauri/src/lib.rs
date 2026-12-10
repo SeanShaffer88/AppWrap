@@ -177,7 +177,7 @@ fn install_crash_logging() {
             .iter()
             .any(|name| std::env::var_os(name).is_some());
         if !headless && appwrap_runtime::platform::is_interactive_desktop() {
-            let _ = appwrap_runtime::platform::open_path(log.path().to_path_buf());
+            let _ = appwrap_runtime::platform::open_path(log.path());
         }
     }));
 }
@@ -416,9 +416,9 @@ fn installer_update() -> std::result::Result<Option<appwrap_core::update::Update
 #[tauri::command(rename_all = "camelCase")]
 async fn apply_installer_update(
     app: AppHandle,
-    dryRun: Option<bool>,
+    dry_run: Option<bool>,
 ) -> std::result::Result<InstallSummary, String> {
-    let dry_run = dryRun.unwrap_or(false);
+    let dry_run = dry_run.unwrap_or(false);
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -444,9 +444,9 @@ fn rollback_versions() -> std::result::Result<Vec<appwrap_core::Version>, String
 async fn rollback_installer(
     app: AppHandle,
     version: String,
-    dryRun: Option<bool>,
+    dry_run: Option<bool>,
 ) -> std::result::Result<(), String> {
-    let dry_run = dryRun.unwrap_or(false);
+    let dry_run = dry_run.unwrap_or(false);
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     let version = appwrap_core::Version::parse(&version).map_err(|error| error.to_string())?;
@@ -471,9 +471,9 @@ async fn finish_action(
     index: usize,
     arguments: Vec<String>,
     allow_untrusted: Option<bool>,
-    dryRun: Option<bool>,
+    dry_run: Option<bool>,
 ) -> std::result::Result<(), String> {
-    let dry_run = dryRun.unwrap_or(false);
+    let dry_run = dry_run.unwrap_or(false);
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
     let allow_untrusted = allow_untrusted.unwrap_or(false);
@@ -580,7 +580,7 @@ pub fn run() {
         std::process::exit(appwrap_cli::run(&arguments));
     }
     install_crash_logging();
-    if let Some(executable) = std::env::current_exe().ok() {
+    if let Ok(executable) = std::env::current_exe() {
         if has_overlay(&executable).unwrap_or(false) {
             if let Some(arguments) = silent_arguments(&arguments, &executable) {
                 std::process::exit(appwrap_cli::run(&arguments));

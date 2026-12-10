@@ -736,6 +736,7 @@ fn relative_destination(destination: &str) -> Result<String> {
     Ok(normalized)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_integrations(
     executor: &dyn InstallerExecutor,
     manifest: &PackageManifest,
@@ -1079,6 +1080,7 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
 /// root was modified (payload extraction only touches staging), so a
 /// healthy previous installation is left alone rather than pointlessly
 /// deleted and re-renamed.
+#[allow(clippy::too_many_arguments)]
 fn rollback_after_failure(
     paths: &InstallPaths,
     root_existed: bool,
