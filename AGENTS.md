@@ -73,7 +73,7 @@ key and is inert:
 Verify integrity before running it:
 
 ```powershell
-./scripts/verify-release-assets.ps1 -ReleaseTag v1.11.0 `
+./scripts/verify-release-assets.ps1 -ReleaseTag v1.12.0 `
   -ExpectedSetupSha256 <hash> -ExpectedPortableSha256 <hash> -ExpectedSampleSha256 <hash>
 ```
 

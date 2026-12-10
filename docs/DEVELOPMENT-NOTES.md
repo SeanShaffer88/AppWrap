@@ -390,3 +390,146 @@ Release record: see the bottom of this file — the v1.11.0 release workflow app
 - Assets: AppWrap-v1.11.0-x64-Portable.paf.exe 7c19d53181b505ecd7ae8de842c70752cd17414050b7b3197d5fd4be9c606435
 - Assets: AppWrap-v1.11.0-x64-Sample-Setup.exe 1f04c0d0b2be5cbf409e350c7b592a19b834aa2846616e245227ae071a5d93bd
 - Full evidence: docs/VERIFICATION.md (v1.11.0), packaging/RELEASE-NOTES.md.
+
+## 11. The classic-chrome redesign cycle (December 2026, unreleased on this branch)
+
+The studio shell was redesigned as an original, bespoke implementation in the
+classic Install Creator property-sheet idiom — menu bar (File/View/Tools/Help),
+icons toolbar, six tabs (Files, Wizard Texts, Window, Options, Uninstaller,
+Build), and a status bar — after explicit direction to make AppWrap’s design
+"look near-identical" to that GUI class while staying bespoke. No ClickTeam
+code, icons, logos, or branding were copied; the reference screens were visual
+references only. Practical lessons, so the next cycle does not rediscover them:
+
+- **Backwards-compatible theme namespaces beat renames.** Preferences already
+  stored `nord|dracula|catppuccin|light|custom` per computer. The redesign
+  presents the same faces under themed names (Classic/Porcelain/Graphite/
+  Mocha) via CSS alias selectors (`:root[data-theme="light"],:root[data-theme="porcelain"]`)
+  instead of renaming anything, and `setTheme()` treats legacy values as valid
+  aliases. The contrast gate parses the named token block by first matching
+  the bare selector OR its alias list — when you add an alias, extend the
+  regex, not the test’s expectations, or every aliased theme fails with
+  "token block missing".
+- **`display` on components defeats the `hidden` attribute.** Any component
+  class that sets `display: flex/grid/block` overrides the UA `[hidden]`
+  rule. `.installer-view` was fully visible (empty but present) in headless
+  runs because of this; add a final guard block (`.installer-view[hidden],
+  .ide-view[hidden], .dialog-backdrop[hidden], .tab-page[hidden],
+  .subpanel[hidden], .ide-doc[hidden], .menu-popup[hidden] { display: none })`
+  after every other rule.
+- **New UI gates need the same plumbing as the old ones.** The inline Basic
+  checklists work only because the markup's `data-req` ids are exactly the
+  ids `requirementDefs` publishes (`app-name`, `version`, …) — the gate in
+  `refreshGuide()` matches them by dataset and flips `[data-req]` /
+  `[data-guide-count]` / `[data-guide-blocked]`. Markup-for-JS coupling by
+  convention is fragile: verify by filling the fields in the real page and
+  watching the counter move (the JSDOM smoke does this), not by eyeballing
+  the HTML.
+- **Headless Chromium was unavailable.** The Playwright CDN and the Electron
+  release mirror both fail from this network (ECONNRESET / TLS reset), and
+  `apt` cannot reach deb.debian.org; the Sparticuz chromium package is
+  missing system libraries (libnss3/libnspr4). The JSDOM-based smoke
+  harness (real `index.html` + both scripts, stubbed only for browser APIs
+  jsdom lacks) is the interim verification for behavior and event wiring.
+  Layout, reflow, 760 × 560 zero-overflow, and the installer view still
+  need a real-Chromium/human pass before release; the docs are honest about
+  that (docs/ui-layout.md).
+- **JSDOM evaluates one `eval` for scripts that assume a shared global
+  scope** — eval `studio.js` and `app.js` together (`studio.js;\napp.js`),
+  not separately, or `app.js` boots without the globals `studio.js`
+  defines (`$`, toast) and fails silently part-way. Also stub
+  `Element.prototype.scrollIntoView` and `checkVisibility` before parsing.
+- **Contrast gate compares against the *first* `:root{` block.** Adding a
+  `forced-colors` block does not affect it; changing `--accent-text` for
+  Graphite/Mocha to `#ffffff` was required to clear 4.5:1 on dark amber/blue
+  fills. The high-contrast/forced-colors media block is required by the
+  same gate.
+- **Stale-id sweep is mechanical but mandatory.** Removed chrome left
+  behind `$('mode-label')` in app.js (crashed on boot: null textContent),
+  `install-scope`, `sidebar-toggle`, etc. The method: enumerate every
+  `$('id')`/`getElementById('id')` in shipped JS, subtract static ids from
+  index.html, subtract ids JS creates dynamically (installer steps, IDE
+  receipts, first-run wizard), and explain or eliminate the residue — never
+  delete on suspicion.
+
+## 12. The v1.12.0 cycle — cutting a release for the classic redesign (December 2026)
+
+The classic-chrome redesign (section 11) ships as v1.12.0. Process notes for
+the release itself, beyond the v1.11.0 mechanics recorded in section 10:
+
+- **Merges can silently drop changes that were supposed to be kept.** The
+  `pull-requests: write` permission added to `release-v1.11.0.yml` in 526a203
+  did not survive the merge `0fe9df4`: the file on main afterwards held the
+  pre-526a203 blob (verified blob-by-blob with `git ls-tree`). Merge-clean
+  does not mean content-preserved; after every release merge, verify the
+  expected blobs on `origin/main`, not just that the tree builds. The new
+  `release-v1.12.0.yml` carries the permission explicitly, and it is a new
+  file, so the v1.11.0 tagged workflow remains untouched.
+- **"No notes, no publish" is enforced by the workflow, and the failure mode
+  is loud but late.** The verify step reads `docs/DEVELOPMENT-NOTES.md` and
+  requires the string `1.12.0`; this file therefore documents 1.12.0 here.
+  Keeping one section per release in the notes is not courtesy — it is a
+  release gate.
+- **Verification honesty is part of the artifact.** v1.12.0 ships the
+  redesign with static gates (node --check, a11y, WCAG contrast including
+  aliased theme namespaces, forced-colors block) and a JSDOM smoke harness
+  (~44 assertions: first-run → layout picker, default tab, Basic-mode
+  locking of Files/Build, checklist counters, menus, dialogs, theme
+  switching, gated build). There is no real-Chromium layout measurement on
+  this branch (the sandbox cannot download a browser) and no Windows pass;
+  `docs/ui-layout.md` records exactly that, and the release notes repeat it.
+  A release record without that statement would be claiming verification
+  that never happened.
+- **Release notes must describe this delta, not accumulate history.** The
+  v1.11.0 notes were rewritten for v1.12.0 rather than extended; the
+  importer content from v1.11.0 ships unchanged and is referenced, not
+  re-announced.
+- **The version bump is mechanical but complete:** workspace `Cargo.toml`
+  (`workspace.package.version`), all nine `Cargo.lock` workspace entries,
+  `src-tauri/tauri.conf.json` (`version` — plus `window title` set to
+  `AppWrap Install Creator`), the About dialog in `ui/index.html`, and every
+  `release-v1.11.0.yml`-era reference moved to `release-v1.12.0.yml` /
+  asset names / `-ReleaseTag v1.12.0` in packaging tests, packaging/README,
+  verify-release-assets.ps1, verify-release.yml, sign-release.yml (unsigned
+  enumeration), AGENTS.md, docs/MCP.md and docs/RELEASE-SIGNING.md.
+  VERIFICATION.md and prior release-notes sections stay untouched as
+  historical record.
+
+## 13. AppWrap Dark: the mockup replaces the classic chrome (unreleased redesign, same branch)
+
+After section 12 was written, the user supplied two mockup screens (Files
+page and PortableApps page for a project called "Northstar Notes") with the
+instruction that the studio "should look like this" and that the
+PortableApps Builder will be added later. The classic property-sheet chrome
+described in section 12 was therefore replaced, not restyled:
+
+- **Design language.** AppWrap Dark: near-black navy shell, lighter panel
+  surfaces, hairline borders, rounded corners, amber `#e8a33d` accents,
+  teal `#3ecfba` success. Bespoke; no third-party icons or branding.
+- **Frameless window.** `tauri.conf.json` sets `decorations: false`; the
+  title bar is DOM (`.window-chrome`) with the AppWrap cube logo, wordmark,
+  project name (`#chrome-project`, synced from the manifest `name`), and
+  minimize/maximize/close buttons. Window permissions
+  (`allow-minimize`, `allow-toggle-maximize`, `allow-unminimize`,
+  `allow-start-dragging`) were added to `src-tauri/capabilities/appwrap.json`.
+  Drag region covers the header; buttons carry their own hit areas.
+- **Files page.** The scan renders a collapsible tree; selecting a file
+  fills the File options panel (destination token, file name, role →
+  `main_executable`, source folder, teal "File found."). Destination edits
+  rewrite the `[[files]]` destinations in the definition itself, so the
+  TOML/JSON editor stays the single source of truth.
+- **PortableApps.** Tab is present but inert: fields are disabled
+  placeholders, the wizard mock is an inline SVG illustration, and the
+  builder is not implemented. PAF/Both segmented buttons are disabled in
+  the output dock. Shipping a preview would have meant shipping a liar.
+- **Builtin themes collapsed to one.** Classic/Porcelain/Graphite/Mocha
+  were removed as built-in choices; stored legacy values still open the
+  studio; Theme JSON/CSS loaders remain for per-user restyling. The
+  contrast gate was re-baselined on the dark tokens.
+- **Verification.** Same honest envelope as section 12: node --check,
+  a11y gate, AA contrast gate (re-baselined), forced-colors block, JSDOM
+  smoke (~60 assertions). Still no real-Chromium pass; still no Windows
+  pass; `docs/ui-layout.md` records exactly that.
+- **PR #68** was opened against the classic-chrome design and retargeted
+  in place; its title and body were updated to describe AppWrap Dark. The
+  release must not ship from `e1a642e`.

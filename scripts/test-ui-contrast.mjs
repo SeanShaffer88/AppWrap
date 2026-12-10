@@ -1,12 +1,13 @@
-// WCAG 2.1 AA contrast gate for the installer UI themes.
+// WCAG 2.1 AA contrast gate for the studio UI.
 //
-// Parses the static design tokens in ui/styles.css and asserts a minimum
-// contrast ratio of 4.5:1 (normal text) for the pairs the UI relies on:
+// AppWrap Dark is the single built-in theme; custom JSON/CSS themes restyle
+// the workspace for individual users and are their responsibility. This gate
+// parses the shipped tokens in ui/styles.css and asserts a minimum contrast
+// ratio of 4.5:1 (normal text) for the pairs the UI relies on:
 //   body text on every surface level, muted help text on surfaces,
-//   button label on the primary/hover button fill, and accent links.
+//   button label on the amber primary/hover fills, accent and success colors.
 //
-// The check reads the shipped stylesheet so token edits that drop below the
-// threshold fail CI. Run with: node scripts/test-ui-contrast.mjs
+// Run with: node scripts/test-ui-contrast.mjs
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -16,12 +17,13 @@ const css = readFileSync(join(root, 'ui', 'styles.css'), 'utf8');
 
 function parseBlock(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+  // Allow comma-separated alias selectors, e.g. :root[data-theme="dracula"],:root[data-theme="graphite"]
+  const match = css.match(new RegExp(`${escaped}(\\s*,\\s*:root\\[data-theme="[a-z-]+"\])*\\s*\\{([^}]*)\\}`, 'm'));
   if (!match) {
     return null;
   }
   const tokens = {};
-  for (const pair of match[1].matchAll(/(--[a-z-]+)\s*:\s*([^;]+);/g)) {
+  for (const pair of match[2].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
     tokens[pair[1]] = pair[2].trim();
   }
   return tokens;
@@ -33,13 +35,8 @@ if (firstPlainRoot < 0) {
   process.exit(1);
 }
 
-const nord = parseBlock(':root');
-const themes = {
-  nord,
-  dracula: parseBlock(':root[data-theme="dracula"]'),
-  catppuccin: parseBlock(':root[data-theme="catppuccin"]'),
-  light: parseBlock(':root[data-theme="light"]'),
-};
+// Single built-in theme: AppWrap Dark, defined in the plain :root block.
+const themes = { dark: parseBlock(':root') };
 
 function luminance(hex) {
   const value = hex.replace('#', '');
@@ -64,14 +61,20 @@ function ratio(a, b) {
 
 const MINIMUM = 4.5;
 const pairs = [
-  ['--text', '--surface'],
-  ['--text', '--surface-raised'],
-  ['--text', '--surface-sunken'],
-  ['--text-muted', '--surface'],
-  ['--text-muted', '--surface-raised'],
-  ['--accent-text', '--accent-button'],
-  ['--accent-text', '--accent-button-hover'],
-  ['--accent', '--surface'],
+  ['--text', '--bg'],
+  ['--text', '--panel'],
+  ['--text', '--panel-2'],
+  ['--text', '--sunken'],
+  ['--text-muted', '--panel'],
+  ['--text-muted', '--panel-2'],
+  ['--text-muted', '--sunken'],
+  ['--amber-text', '--amber'],
+  ['--amber-text', '--amber-hover'],
+  ['--amber', '--panel'],
+  ['--amber', '--sunken'],
+  ['--teal', '--panel'],
+  ['--teal', '--sunken'],
+  ['--selection-text', '--row-selected'],
 ];
 
 let failures = 0;

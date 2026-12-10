@@ -42,12 +42,12 @@ async function setLanguage(language) {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n, node.textContent); });
 }
 
-function setTheme(name) {
+function setTheme(name = 'dark') {
+  // AppWrap Dark is the single built-in look; custom themes come from files.
   document.getElementById('custom-theme-style')?.remove();
-  state.currentTheme = name;
-  document.documentElement.dataset.theme = ['nord', 'dracula', 'catppuccin', 'light'].includes(name) ? name : 'nord';
-  $('theme-select').value = ['nord', 'dracula', 'catppuccin', 'light', 'custom'].includes(name) ? name : 'nord';
-  try { localStorage.setItem('appwrap.theme', name); } catch { /* storage is optional */ }
+  state.currentTheme = 'dark';
+  document.documentElement.dataset.theme = 'dark';
+  try { localStorage.removeItem('appwrap.theme'); } catch { /* storage is optional */ }
 }
 
 function applyCustomTheme(theme) {
@@ -62,17 +62,16 @@ function applyCustomTheme(theme) {
   }
   document.documentElement.style.colorScheme = theme.mode === 'light' ? 'light' : 'dark';
   state.currentTheme = theme.name || 'custom';
-  $('theme-select').value = 'custom';
   try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
 }
 
 function restoreTheme() {
   try {
     const saved = localStorage.getItem('appwrap.theme');
-    if (!saved) return setTheme('nord');
+    if (!saved) return setTheme('dark');
     if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
-    setTheme(saved);
-  } catch { setTheme('nord'); }
+    setTheme('dark');
+  } catch { setTheme('dark'); }
 }
 
 async function applySystemAppearance() {
@@ -158,6 +157,8 @@ function syncVisualFromEditor() {
   $('package-version').value = readPackageField(text, 'version');
   $('package-description').value = readPackageField(text, 'description');
   $('package-publisher').value = readPackageField(text, 'publisher');
+  $('package-copyright').value = readPackageField(text, 'copyright');
+  $('package-homepage').value = readPackageField(text, 'homepage');
   $('package-id').value = readPackageField(text, 'id');
   updatePreview();
 }
@@ -165,7 +166,7 @@ function syncVisualFromEditor() {
 function syncEditorFromVisual() {
   if ($('visual-panel').hidden) return;
   let text = $('manifest-editor').value;
-  for (const [key, id] of [['id', 'package-id'], ['name', 'package-name'], ['version', 'package-version'], ['description', 'package-description'], ['publisher', 'package-publisher']]) {
+  for (const [key, id] of [['id', 'package-id'], ['name', 'package-name'], ['version', 'package-version'], ['description', 'package-description'], ['publisher', 'package-publisher'], ['copyright', 'package-copyright'], ['homepage', 'package-homepage']]) {
     text = writePackageField(text, key, $(id).value);
   }
   $('manifest-editor').value = text;
@@ -191,18 +192,20 @@ function updatePreview() {
   const publisher = $('package-publisher').value.trim() || 'Acme Software';
   const id = $('package-id').value.trim() || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'myapp';
   const output = $('output-path').value.trim() || `C:\\Dist\\${name}-Setup.exe`;
+  const chromeProject = $('chrome-project');
+  if (chromeProject) chromeProject.textContent = name;
+  const setupName = $('output-setup-name');
+  if (setupName) { setupName.textContent = output.split(/[\\/]/).pop() || output; setupName.parentElement.title = output; }
   $('preview-name').textContent = name;
   $('preview-version').textContent = `v${version}`;
   $('preview-description').textContent = description;
   $('preview-publisher').textContent = `by ${publisher}`;
   $('preview-output').textContent = output.split(/[\\/]/).pop() || output;
   $('preview-output').title = output;
-  $('preview-location').textContent = `${$('install-scope').value === 'per_machine' ? 'All users' : 'Current user'}/Programs/${id}`;
+  $('preview-location').textContent = `${$('install-as-admin')?.checked ? 'All users' : 'Current user'}/Programs/${id}`;
   $('preview-hardware').textContent = $('hardware-id').value.trim() || 'Not enabled';
   $('preview-signing').textContent = $('signing-key').value.trim() ? 'Local signing key selected' : 'Key required';
   $('description-count').textContent = `${$('package-description').value.length}/200`;
-  const option = $('project-select').querySelector('option[value="current"]');
-  if (option) option.textContent = name;
   window.AppWrapStudio?.onPreviewUpdate?.();
 }
 
@@ -350,11 +353,9 @@ async function loadFile(id) {
 
 async function showCompiler() {
   document.body.dataset.mode = 'compiler';
-  document.body.classList.remove('nav-open');
-  $('sidebar-toggle').setAttribute('aria-expanded', 'true');
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
-  $('mode-label').textContent = 'Offline installer studio';
+  /* mode label is part of the status bar caption now */
   state.mode = 'compiler';
   state.manifest = state.manifest || { files: [], components: [], actions: [] };
   if (!$('manifest-editor').value.trim()) {
@@ -376,7 +377,6 @@ async function showInstaller(pkg) {
   document.body.dataset.mode = 'installer';
   $('compiler-view').hidden = true;
   $('installer-view').hidden = false;
-  $('mode-label').textContent = 'Offline generated installer';
   const manifest = pkg.manifest;
   $('installer-name').textContent = manifest.package.name;
   $('installer-version').textContent = manifest.package.version;
@@ -752,15 +752,16 @@ function showConfirm(title, message, onConfirm, label = 'Continue') {
   const root = $('modal-root');
   root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description"><h2 id="confirm-title">${escapeHtml(title)}</h2><p id="confirm-description">${escapeHtml(message)}</p><div class="modal-actions"><button class="button secondary" id="confirm-cancel" type="button">Cancel</button><button class="button primary" id="confirm-ok" type="button">${escapeHtml(label)}</button></div></section></div>`;
   const previous = document.activeElement;
-  const close = () => { root.innerHTML = ''; previous?.focus?.(); };
+  const close = () => { root.innerHTML = ''; root.removeEventListener('keydown', trapFocus); previous?.focus?.(); };
   $('confirm-cancel').addEventListener('click', close);
   $('confirm-ok').addEventListener('click', async () => { close(); await onConfirm(); });
   $('confirm-cancel').focus();
   root.querySelector('.modal-backdrop').addEventListener('click', (event) => { if (event.target.classList.contains('modal-backdrop')) close(); });
-  root.addEventListener('keydown', trapFocus, { once: true });
+  root.addEventListener('keydown', trapFocus);
 }
 function trapFocus(event) {
-  if (event.key === 'Escape') { $('modal-root').innerHTML = ''; return; }
+  const root = $('modal-root');
+  if (event.key === 'Escape') { root.innerHTML = ''; root.removeEventListener('keydown', trapFocus); return; }
   if (event.key !== 'Tab') return;
   const focusable = [...$('modal-root').querySelectorAll('button, [href], input, select, textarea, [tabindex="0"]')].filter((node) => !node.disabled);
   if (!focusable.length) return;
@@ -769,15 +770,137 @@ function trapFocus(event) {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 }
 
+/* ── Overflow menu: click, hover-after-open, and full keyboard support ── */
+function initMenuBar() {
+  const menus = [...document.querySelectorAll('.menu[data-menu]')];
+  if (!menus.length) return;
+  let openMenu = null;
+  const setOpen = (menu, open) => {
+    menu.classList.toggle('open', open);
+    menu.querySelector('.menu-button').setAttribute('aria-expanded', String(open));
+    menu.querySelector('.menu-popup').hidden = !open;
+  };
+  const closeAll = (refocus = false) => {
+    const wasOpen = openMenu;
+    for (const menu of menus) setOpen(menu, false);
+    openMenu = null;
+    if (refocus && wasOpen) wasOpen.querySelector('.menu-button').focus();
+  };
+  for (const menu of menus) {
+    const button = menu.querySelector('.menu-button');
+    const popup = menu.querySelector('.menu-popup');
+    button.addEventListener('click', () => {
+      if (openMenu === menu) { closeAll(true); return; }
+      closeAll();
+      setOpen(menu, true);
+      openMenu = menu;
+    });
+    button.addEventListener('mouseenter', () => {
+      if (openMenu && openMenu !== menu) { closeAll(); setOpen(menu, true); openMenu = menu; }
+    });
+    button.addEventListener('keydown', (event) => {
+      const index = menus.indexOf(menu);
+      if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (openMenu !== menu) { closeAll(); setOpen(menu, true); openMenu = menu; }
+        popup.querySelector('.menu-item')?.focus();
+      } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        const delta = event.key === 'ArrowRight' ? 1 : -1;
+        const target = menus[(index + delta + menus.length) % menus.length];
+        if (openMenu) { closeAll(); setOpen(target, true); openMenu = target; }
+        target.querySelector('.menu-button').focus();
+      } else if (event.key === 'Escape') { closeAll(true); }
+    });
+    popup.addEventListener('keydown', (event) => {
+      const items = [...popup.querySelectorAll('.menu-item')];
+      const index = items.indexOf(document.activeElement);
+      if (event.key === 'ArrowDown') { event.preventDefault(); (items[index + 1] || items[0]).focus(); }
+      else if (event.key === 'ArrowUp') { event.preventDefault(); (items[index - 1] || items.at(-1)).focus(); }
+      else if (event.key === 'Home') { event.preventDefault(); items[0].focus(); }
+      else if (event.key === 'End') { event.preventDefault(); items.at(-1).focus(); }
+      else if (event.key === 'Escape') { event.preventDefault(); closeAll(true); }
+      else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        const current = menus.indexOf(menu);
+        const delta = event.key === 'ArrowRight' ? 1 : -1;
+        const target = menus[(current + delta + menus.length) % menus.length];
+        closeAll(); setOpen(target, true); openMenu = target;
+        target.querySelector('.menu-item')?.focus();
+      }
+    });
+    popup.addEventListener('click', (event) => { if (event.target.closest('.menu-item')) closeAll(true); });
+  }
+  document.addEventListener('click', (event) => { if (openMenu && !event.target.closest('.menu')) closeAll(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAll(); });
+}
+
+function saveManifestDefinition() {
+  const format = $('manifest-format').value === 'json' ? 'json' : 'toml';
+  const text = $('manifest-editor').value;
+  const base = ($('package-id').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'package');
+  const blob = new Blob([text], { type: format === 'json' ? 'application/json' : 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${base}.${format === 'json' ? 'json' : 'toml'}`;
+  anchor.click();
+  URL.revokeObjectURL(url);
+  toast('Package definition saved.');
+}
+
+let dialogReturnFocus = null;
+function openDialog(id) {
+  const backdrop = $(id);
+  if (!backdrop) return;
+  dialogReturnFocus = document.activeElement;
+  backdrop.hidden = false;
+  backdrop.querySelector('.dialog-close')?.focus();
+}
+function closeDialog(backdrop) {
+  if (typeof backdrop === 'string') backdrop = $(backdrop);
+  if (!backdrop) return;
+  backdrop.hidden = true;
+  const focusTarget = dialogReturnFocus;
+  dialogReturnFocus = null;
+  focusTarget?.focus?.();
+}
+function trapDialogFocus(event, container) {
+  if (event.key === 'Escape') { event.preventDefault(); closeDialog(container); return; }
+  if (event.key !== 'Tab') return;
+  const focusable = [...container.querySelectorAll('button, [href], input, select, textarea, [tabindex="0"]')].filter((node) => !node.disabled);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable.at(-1);
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+}
+function initDialogs() {
+  for (const [backdropId, closeIds] of [['preferences-dialog', ['close-preferences', 'close-preferences-ok']], ['about-dialog', ['close-about', 'close-about-ok']]]) {
+    const backdrop = $(backdropId);
+    if (!backdrop) continue;
+    for (const closeId of closeIds) $(closeId).addEventListener('click', () => closeDialog(backdrop));
+    backdrop.addEventListener('click', (event) => { if (event.target === backdrop) closeDialog(backdrop); });
+    backdrop.addEventListener('keydown', (event) => trapDialogFocus(event, backdrop));
+  }
+}
+
+async function initWindowChrome() {
+  const api = window.__TAURI__?.window?.getCurrentWindow?.();
+  const wire = (id, action) => $(id)?.addEventListener('click', async () => {
+    try { await action?.(); } catch { /* browser/dev preview: no window manager */ }
+  });
+  wire('chrome-minimize', () => api?.minimize());
+  wire('chrome-maximize', () => api?.toggleMaximize());
+  wire('chrome-close', () => api?.close());
+}
+
 async function boot() {
   restoreTheme();
+  initMenuBar();
+  initDialogs();
   $('language').value = state.currentLanguage;
-  $('theme-select').addEventListener('change', () => {
-    if ($('theme-select').value === 'custom') { $('theme-json').click(); return; }
-    document.documentElement.removeAttribute('style');
-    document.getElementById('custom-theme-style')?.remove();
-    setTheme($('theme-select').value);
-  });
+
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
     catch (error) { toast(errorMessage(error), true); setTheme(state.currentTheme === 'custom' ? 'nord' : state.currentTheme); }
@@ -787,29 +910,26 @@ async function boot() {
       const file = await loadFile('theme-css');
       document.getElementById('custom-theme-style')?.remove();
       const style = document.createElement('style'); style.id = 'custom-theme-style'; style.textContent = file.text; document.head.append(style);
-      state.currentTheme = 'custom'; $('theme-select').value = 'custom'; toast(`Applied ${file.name}.`);
+      state.currentTheme = 'custom'; toast(`Applied ${file.name}.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('language').addEventListener('change', () => setLanguage($('language').value).catch((error) => toast(errorMessage(error), true)));
   $('visual-tab').addEventListener('click', () => setEditorMode('visual'));
   $('toml-tab').addEventListener('click', () => setEditorMode('toml'));
-  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
+  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'package-copyright', 'package-homepage', 'source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
   }
-  $('sidebar-toggle').addEventListener('click', () => {
-    const open = document.body.classList.toggle('nav-open');
-    $('sidebar-toggle').setAttribute('aria-expanded', String(open));
-  });
-  document.querySelectorAll('.nav-item').forEach((node) => node.addEventListener('click', () => {
-    if (node.dataset.guide && window.AppWrapStudio?.go) { window.AppWrapStudio.go(node.dataset.guide); return; }
-    document.querySelectorAll('.nav-item').forEach((item) => { item.classList.remove('active'); item.removeAttribute('aria-current'); });
-    node.classList.add('active');
-    node.setAttribute('aria-current', 'page');
-    $(node.dataset.target)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    document.body.classList.remove('nav-open');
-    $('sidebar-toggle').setAttribute('aria-expanded', 'false');
-  }));
-  $('header-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
+  $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
+  $('toolbar-open').addEventListener('click', () => $('manifest-file').click());
+  $('toolbar-save').addEventListener('click', saveManifestDefinition);
+  $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.());
+  $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());
+  $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
+  $('menu-review').addEventListener('click', () => window.AppWrapStudio?.go('review'));
+  $('menu-sandbox').addEventListener('click', () => $('run-sandbox').click());
+  $('menu-quality').addEventListener('click', () => $('run-quality').click());
+  $('menu-preferences').addEventListener('click', () => openDialog('preferences-dialog'));
+  $('menu-about').addEventListener('click', () => openDialog('about-dialog'));
   $('copy-output-button').addEventListener('click', async () => {
     const output = $('output-path').value.trim() || `C:\\Dist\\${$('package-name').value.trim() || 'MyApp'}-Setup.exe`;
     try { await navigator.clipboard.writeText(output); toast('Output path copied.'); }
@@ -858,4 +978,5 @@ async function boot() {
   }
 }
 
+initWindowChrome();
 boot().catch((error) => { console.error(error); toast(errorMessage(error), true); });
