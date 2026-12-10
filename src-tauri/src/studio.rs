@@ -122,3 +122,136 @@ pub fn open_output_folder(path: String) -> Result<(), String> {
         .map_err(|error| format!("The output folder is unavailable: {error}"))?;
     appwrap_runtime::platform::open_path(canonical).map_err(|error| error.to_string())
 }
+
+// -- project save and work recovery -------------------------------------------
+
+use appwrap_core::studio_project::{
+    Draft, KnownGoodCopy, OpenedProject, ProjectFileKind, ProjectStore, RecoveryStatus,
+    SaveFailure, SaveFailureKind, SaveReceipt, StudioProject,
+};
+
+fn project_store() -> Result<ProjectStore, SaveFailure> {
+    ProjectStore::default_location().map_err(|error| SaveFailure {
+        kind: SaveFailureKind::Unavailable,
+        message: format!("AppWrap could not locate its local recovery folder: {error}"),
+        path: String::new(),
+        previous_intact: true,
+        current: None,
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn studio_open_project(path: String) -> Result<OpenedProject, SaveFailure> {
+    tauri::async_runtime::spawn_blocking(move || project_store()?.open(Path::new(&path)))
+        .await
+        .map_err(join_failure)?
+}
+
+/// Saves only on an explicit request; it never starts a build.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn studio_save_project(
+    path: String,
+    kind: ProjectFileKind,
+    project: StudioProject,
+    expected: Option<appwrap_core::studio_project::Fingerprint>,
+    overwrite_changed: bool,
+) -> Result<SaveReceipt, SaveFailure> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let receipt = project_store()?.save(
+            Path::new(&path),
+            kind,
+            &project,
+            expected.as_ref(),
+            overwrite_changed,
+        )?;
+        if let Some(log) = appwrap_core::logging::default_log_path()
+            .and_then(|path| appwrap_core::logging::RunLog::open(path).ok())
+        {
+            let _ = log.write("info", "Saved the Studio project");
+        }
+        Ok(receipt)
+    })
+    .await
+    .map_err(join_failure)?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn studio_write_draft(draft: Draft) -> Result<Draft, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        project_store()
+            .map_err(|error| error.message)?
+            .write_draft(draft)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn studio_discard_draft(draft_id: String) -> Result<(), String> {
+    project_store()
+        .map_err(|error| error.message)?
+        .discard_draft(&draft_id)
+        .map_err(|error| error.to_string())
+}
+
+/// Drafts to offer and interrupted builds to report. Recovering an
+/// interrupted build only removes its temporary files and puts a
+/// half-replaced installer back; nothing is rebuilt, signed, or published.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn studio_recovery_status() -> Result<RecoveryStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(project_store()
+            .map_err(|error| error.message)?
+            .recovery_status())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn studio_known_good(path: String) -> Result<Vec<KnownGoodCopy>, String> {
+    Ok(project_store()
+        .map_err(|error| error.message)?
+        .known_good(Path::new(&path)))
+}
+
+fn join_failure(error: impl std::fmt::Display) -> SaveFailure {
+    SaveFailure {
+        kind: SaveFailureKind::Io,
+        message: error.to_string(),
+        path: String::new(),
+        previous_intact: true,
+        current: None,
+    }
+}
+
+/// Native Save As dialog. Windows asks before replacing an existing file,
+/// so a confirmed choice may overwrite it.
+#[tauri::command(rename_all = "camelCase")]
+pub fn choose_save_file(filter: String, default_name: String) -> Option<String> {
+    let safe_filter = filter.replace('\'', "''");
+    let safe_name = default_name
+        .chars()
+        .filter(|character| {
+            !matches!(
+                character,
+                '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\''
+            )
+        })
+        .take(120)
+        .collect::<String>();
+    let script = format!(
+        r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.SaveFileDialog
+$dialog.Filter = '{safe_filter}'
+$dialog.FileName = '{safe_name}'
+$dialog.OverwritePrompt = $true
+$dialog.AddExtension = $true
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $dialog.FileName }}
+"#
+    );
+    run_dialog(&script)
+}

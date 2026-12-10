@@ -113,6 +113,15 @@ Protect the author’s work separately from installer rollback. A power outage m
 - **Offer recovery on the next launch.** Show the recovered draft and the last saved version. Let the user review changes, reopen the draft, or save it as a copy. Never overwrite a newer project file without asking. Do not copy private signing keys or secret inputs into drafts.
 - **Keep unfinished builds separate.** Build in a temporary location and replace an output only after its checks pass. Keep the last verified package and its build record. When a build was interrupted, show the failed step and offer a safe retry. Never automatically rerun scripts, sign artifacts, or publish.
 
+**Status (in progress):** Implemented in `appwrap_core::studio_project`, the compiler, and `ui/project.js`:
+
+- Ctrl+S, Ctrl+Shift+S (Save As), File → Save/Save As, and the toolbar save the project and never build. The status line shows **Saved at …** only after the desktop runtime has written the file, read it back and checked it. A `.toml`/`.json` definition stays plain text; `.awproj` projects also keep build settings and Studio file edits.
+- Every save goes to a temporary file beside the target, is flushed and verified, and then atomically replaces the previous file. A save is refused (with **Overwrite / Save as a copy / Cancel**) when the file changed on disk after it was opened. Five known-good copies are kept per project under `%LOCALAPPDATA%\AppWrap\Recovery`. Disk-full, read-only, and disconnected-drive failures say whether the previous file is intact.
+- Recovery drafts are written after a 1.5 s pause, and at least every 30 s during continuous editing. They are kept apart from the project, and secret-shaped Studio fields are removed. At launch, Studio offers **Reopen / Save as a copy / Discard / Not now**. It never offers to reopen a draft over a saved file that changed after the draft began.
+- Builds are written to `.appwrap-<pid>-*` work files. The signed installer is re-verified before publishing: the signature matches the selected key, the embedded archive is the one just written, and every chunk hash checks out. Work files are removed on every failure. A build journal lets the next launch report the interrupted step, remove leftovers, and restore a half-replaced installer. Nothing is rebuilt, signed or published automatically.
+
+Still open: a side-by-side review of draft versus saved version, a one-click safe retry for an interrupted build, and the manual release check below.
+
 **Release check:** Confirm that Ctrl+S saves from both the code editor and a normal field without starting a build. Then stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
 
 ### Fail-safe installs and upgrades

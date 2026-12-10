@@ -37,7 +37,8 @@
         <div class="menu-popup" id="menu-file" role="menu" hidden>
           <button class="menu-item" id="menu-file-new" role="menuitem" type="button"><span class="menu-key">Ctrl+N</span>New package</button>
           <button class="menu-item" id="menu-file-open" role="menuitem" type="button"><span class="menu-key">Ctrl+O</span>Open…</button>
-          <button class="menu-item" id="menu-file-save" role="menuitem" type="button">Save</button>
+          <button class="menu-item" id="menu-file-save" role="menuitem" type="button"><span class="menu-key">Ctrl+S</span>Save</button>
+          <button class="menu-item" id="menu-file-save-as" role="menuitem" type="button"><span class="menu-key">Ctrl+Shift+S</span>Save As…</button>
           <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="menu-exit" role="menuitem" type="button">Exit</button>
         </div>
@@ -81,7 +82,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-folder-back" d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2z"/><path class="tb-folder" d="M2 9h20l-2.2 8.5a2 2 0 0 1-2 1.5H6a2 2 0 0 1-2-1.6z"/></svg>
         <span>Open</span>
       </button>
-      <button class="toolbar-button" id="toolbar-save" type="button" title="Save the package definition (Ctrl+S)">
+      <button class="toolbar-button" id="toolbar-save" type="button" title="Save the project (Ctrl+S). Saving never starts a build.">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-floppy" d="M4 3h12l5 5v13H4z"/><path class="tb-floppy-slot" d="M8 3v6h8V3"/><path class="tb-floppy-label" d="M8 13h8v8H8z"/></svg>
         <span>Save</span>
       </button>
@@ -669,6 +670,7 @@
           <dl class="about-facts">
             <div><dt>License</dt><dd>See LICENSE and THIRD-PARTY-NOTICES.md</dd></div>
             <div><dt>Source</dt><dd>SeanShaffer88/AppWrap on GitHub</dd></div>
+            <div><dt>Saving</dt><dd>Ctrl+S save · Ctrl+Shift+S save as · F7 build</dd></div>
             <div><dt>Expert shortcuts</dt><dd>Ctrl+1/2/3 documents · Ctrl+J console · Ctrl+B explorer · Ctrl+Alt+B inspector · Ctrl+Shift+B build</dd></div>
           </dl>
         </div>
@@ -681,4 +683,5 @@
 </body>
 <script src="studio.js"></script>
 <script src="app.js"></script>
+<script src="project.js"></script>
 </html>
