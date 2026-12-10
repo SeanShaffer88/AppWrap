@@ -98,6 +98,17 @@ Show the exact script, command, arguments, and working folder before **Run**. Ru
 
 Start with scripts, the existing templates, and reusable checklists. Add recipes after the individual actions work reliably. Keep the first tools focused on packaging and release work; use existing editors and developer tools rather than building a full development environment inside AppWrap.
 
+### Recover work in Studio
+
+Protect the author’s work separately from installer rollback. A power outage must not corrupt the last saved project or replace an installer that already passed its checks.
+
+- **Save a recovery draft as work happens.** Include unnamed projects, file selections, settings, and edits to project scripts and recipes as those features arrive. Save after a short pause and at regular checkpoints during long edits. Keep drafts separate from the project the user saved. Reuse the same save path in Basic and Expert.
+- **Keep the last good copy.** Write and check a new save before replacing the previous one. Keep a small set of known-good copies. Show the last successful save time. If the disk is full, read-only, or disconnected, say whether the latest changes were saved and keep any earlier copies.
+- **Offer recovery on the next launch.** Show the recovered draft and the last saved version. Let the user review changes, reopen the draft, or save it as a copy. Never overwrite a newer project file without asking. Do not copy private signing keys or secret inputs into drafts.
+- **Keep unfinished builds separate.** Build in a temporary location and replace an output only after its checks pass. Keep the last verified package and its build record. When a build was interrupted, show the failed step and offer a safe retry. Never automatically rerun scripts, sign artifacts, or publish.
+
+**Release check:** Stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
+
 ### Fail-safe installs and upgrades
 
 A failed upgrade must leave the previous app and its settings usable. Reuse AppWrap’s existing change records and recovery logic. Keep the common path simple: check first, make the change, then show the actual result.
