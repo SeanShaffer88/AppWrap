@@ -55,16 +55,28 @@ AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general
 
 First pilot: preview an upgrade for CalcDex, then verify that the two published PortableApps packages preserve settings and history in a disposable install. Keep inspection and a real test as separate results.
 
-### Script Library
+### Workflow Library
 
-Add **Tools → Script Library** as a single place for build helpers. Keep it out of the required installer steps.
+Add **Tools → Workflow Library** as the home for reusable build tools and files. One search covers **Bundled**, **My Tools**, and **Project Tools**. Each item tells users what it needs, what it produces, and whether it can run or is just a reference. Keep the library out of the required installer steps.
 
-- **Bundled:** Start with read-only PowerShell examples for checking project files, making checksums, and verifying a package. Show what each helper does, its inputs, and when to use it. Reuse AppWrap’s existing checks.
-- **My Scripts and Project Scripts:** Let users create, name, edit, search, and pin scripts. Save personal scripts locally and project scripts with the chosen project. **Copy** copies the script text. **Duplicate** makes an editable copy of a bundled example without changing the original.
-- **Run with review:** Show the exact script, shell, arguments, and working folder before running it. Run only after the user chooses **Run**. Report output, exit status, and cancellation in the library. Keep logs local, limit their size, and do not save secret inputs.
-- **Keep execution separate:** Run scripts outside the Studio process, with the user's current permissions. Do not run them automatically on import, project open, or build. Keep them out of installer payloads unless the author separately adds an installer action. Imported scripts are for review first; a preview is not a sandbox. Do not expose a general script runner to AI tools.
+#### Script Library
 
-First version: PowerShell, a small bundled catalog, local and project saves, copy and duplicate, and an explicit Run action. Test that scripts persist after restart and that a failed or cancelled run reports the correct result.
+Start with PowerShell. Ship a small, read-only catalog of examples for checking files, making checksums, and verifying packages. Let users copy an example, duplicate it to edit, or save their own script. Later, support Windows batch and Python through a shell or interpreter the user has selected. Do not install an interpreter silently.
+
+Show the exact script, command, arguments, and working folder before **Run**. Run outside Studio under the user's current permissions. Keep output local, show failures and cancellation, and do not save secret inputs. Imported helpers never run on import, project open, or build. Keep helpers out of installer payloads unless the author separately configures an installer action. Do not expose a general script runner to AI tools.
+
+#### Other tools and files
+
+- **Starter files:** Save and reuse package settings, installer page layouts, artwork, and release note templates. Start with the template system already in Studio.
+- **Checks and test cases:** Store a clean-install checklist, sample files, expected results, and a known older package for upgrade tests. Keep sample files separate from what will ship.
+- **Command shortcuts:** Save a named action for an existing tool, with its working folder, required options, and expected outputs. Show the tool's source and version. Review the command before it runs.
+
+#### Workflow Builder and Tool Maker (later)
+
+- **Workflow Builder:** Chain reviewed actions such as check files, build Setup and PAF, verify the packages, and write checksums. Save the sequence as a recipe that can be reviewed and repeated. Preview each step, stop on failure, and ask separately before publishing or making privileged changes.
+- **Tool Maker:** Let users create small tools from forms and recipes without starting from a blank script. For example, make a release-folder checker that reports missing files, wrong versions, and unmatched checksums. Test it with sample files and save it back to the library. Offer an external editor for more advanced work.
+
+Start with scripts, the existing templates, and reusable checklists. Add recipes after the individual actions work reliably. Keep the first tools focused on packaging and release work; use existing editors and developer tools rather than building a full development environment inside AppWrap.
 
 ### Disposable test sandbox
 
