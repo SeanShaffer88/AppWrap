@@ -1583,10 +1583,20 @@ mod tests {
         // A direct child that would run for roughly a minute if the timeout
         // path failed to kill it. The timeout contract is: return an error
         // promptly instead of waiting for natural exit.
+        // `ping` is addressed by its full System32 path so the test does not
+        // depend on PATH (an empty or trimmed PATH made cmd fail to find it,
+        // exit at once, and the test report a missing timeout). %SystemRoot%
+        // never contains spaces, so the command line needs no quoting.
+        let ping = system_exe("PING.EXE");
+        assert!(ping.is_file(), "missing {}", ping.display());
         let started = std::time::Instant::now();
         let result = run_process(
             system_exe("cmd.exe"),
-            &["/C".into(), "ping -n 60 127.0.0.1 >nul".into()],
+            &[
+                "/d".into(),
+                "/c".into(),
+                format!("{} -n 60 127.0.0.1 >nul", ping.display()),
+            ],
             std::env::temp_dir().as_path(),
             Duration::from_secs(2),
         );
