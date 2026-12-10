@@ -1,8 +1,27 @@
+use std::fs::File;
 use std::path::Path;
 
+use appwrap_core::error::IoContext;
 use appwrap_core::manifest::PluginDefinition;
-use appwrap_core::plugin::{validate_plugin_file, PluginRequest, PluginResponse};
+use appwrap_core::plugin::{validate_plugin_digest, PluginRequest, PluginResponse};
 use appwrap_core::{Error, Result};
+
+/// Opens `path` so that nobody (including this process) can write, rename, or
+/// delete it while the returned handle lives, and hashes it through that
+/// handle. Loading the DLL while the handle is held closes the window between
+/// "hash verified" and "image mapped" in which the file could be swapped.
+fn lock_and_hash(path: &Path) -> Result<(File, [u8; 32])> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .context(path)?;
+    let length = file.metadata().context(path)?.len();
+    let digest = appwrap_core::integrity::sha256_range(&mut file, 0, length)?;
+    Ok((file, digest))
+}
 
 /// Loads a native plugin only after its manifest hash, ABI, and explicit
 /// installation approval have been verified. Native plugins are trusted code;
@@ -19,13 +38,17 @@ pub fn execute_plugin(
             definition.id
         )));
     }
-    validate_plugin_file(definition, path)?;
+    let (lock, digest) = lock_and_hash(path)?;
+    validate_plugin_digest(definition, &digest)?;
     let library = unsafe { libloading::Library::new(path) }.map_err(|error| {
         Error::message(format!(
             "could not load plugin '{}': {error}",
             definition.id
         ))
     })?;
+    // The mapped image section now pins the file contents; the lock is no
+    // longer needed.
+    drop(lock);
     let abi = unsafe {
         let symbol: libloading::Symbol<unsafe extern "system" fn() -> u32> =
             library.get(b"aw_plugin_abi_version\0").map_err(|_| {
@@ -88,4 +111,38 @@ pub fn execute_plugin(
         )));
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(label: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-plugin-host-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn locked_plugin_cannot_be_swapped_but_still_loads() {
+        let directory = scratch("lock");
+        let plugin = directory.join("plugin.dll");
+        // Any real DLL proves the loader can open the file while it is locked.
+        std::fs::copy(crate::platform::system_exe("version.dll"), &plugin).unwrap();
+        let expected = appwrap_core::integrity::sha256_file(&plugin).unwrap();
+        let (lock, digest) = lock_and_hash(&plugin).unwrap();
+        assert_eq!(digest, expected);
+        assert!(std::fs::write(&plugin, b"swapped").is_err());
+        assert!(std::fs::remove_file(&plugin).is_err());
+        assert!(std::fs::rename(&plugin, directory.join("moved.dll")).is_err());
+        let library = unsafe { libloading::Library::new(&plugin) };
+        assert!(library.is_ok(), "{:?}", library.err());
+        drop(library);
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }
