@@ -4,19 +4,19 @@ This roadmap describes where AppWrap Studio is going. Planned items are not incl
 
 ## Guiding principles
 
-1. **First successful build first.** Standard mode uses plain language, working templates, local file discovery, safe defaults, and explicit next steps.
+1. **First successful build first.** Basic mode uses plain language, working templates, local file discovery, safe defaults, and explicit next steps.
 2. **Local by default.** Package files, manifests, diagnostics, and build receipts stay on the build machine unless the author explicitly shares them.
 3. **No mystery changes.** Review shows build-machine input/output paths separately from installed-app paths, planned changes, signing state, and recovery behavior.
 4. **Actionable errors.** Every diagnostic identifies a setting or file, explains the problem, and offers a relevant fix. Blocking errors and non-blocking warnings are visually distinct.
-5. **Expert access remains.** Standard guidance never removes TOML/JSON control, detailed logs, or advanced configuration from Expert mode.
+5. **Expert access remains.** Basic guidance never removes TOML/JSON control, detailed logs, or advanced configuration from Expert mode.
 6. **Qualify on Windows.** Browser tests can verify layout and orchestration; they do not replace native Windows installer, elevation, WebView2, Authenticode, service, firewall, plugin, rollback, and update testing.
 
 ## Implemented in the guided studio
 
 | Area | Current behavior |
 | --- | --- |
-| Guided workflow | Package → Configure → Review → Build with a persistent progress indicator |
-| Modes | First-run Standard/Expert selection, saved locally and changeable in the header |
+| Guided workflow | Classic setup stages with a persistent step indicator and Back, Next, and Build controls |
+| Modes | First-run Basic or Expert choice, saved locally and changeable later |
 | Package authoring | Visual form, complete TOML/JSON toggle, plain-language generation, and four working starter templates |
 | Defaults | Per-user install, x64 desktop template, offline update defaults, examples, and inline explanations |
 | Local file discovery | Native folder picker, recursive scan, and an explicit “Include all files” action that generates editable file entries |
@@ -43,6 +43,26 @@ This roadmap describes where AppWrap Studio is going. Planned items are not incl
 - Saved templates are local JSON files. There is no organization-wide import policy, approval service, or cloud template library yet.
 
 ## In progress / next
+
+### Classic wizard, modular tools
+
+Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls. Keep AppWrap’s own design and artwork. A simple project should never need the Workflow Library or an extra settings page.
+
+- **Basic stays predictable.** Keep the steps in the same order. Show optional settings only when they apply. A skipped option should not leave an empty step. If something blocks the build, show one plain-language message with a link to the field that needs attention.
+- **Expert can show more.** Put tools such as PortableApps, migration, and the Workflow Library in **Tools** or in panels users can pin or hide. Reuse the existing layouts and offer a reset to the default. Do not add a new step for every feature.
+- **One project behind both modes.** Basic and Expert use the same settings, checks, and build output. Switching views or hiding a panel never changes what gets packaged. Add optional tools as AppWrap modules; defer an external plug-in system until a real workflow needs it.
+
+#### First build and next release
+
+- Add **Start from a folder** to the existing starter flow. Suggest the app name and launch file when there is a clear match. Ask when there are several candidates. Show the destination and shortcut choices before building.
+- Add **Build the next release** from an existing project and its last reviewed build record. Suggest the next version without changing the app ID. Show added, changed, or missing files and changes to install scope, shortcuts, and data handling. Ask before replacing an output file.
+- Make the final **Review** show the install result that matters to the user: where the app goes, what starts or changes, and what stays on upgrade or uninstall. Label **Built**, **Tested**, and **Signed** separately. A build or preview must not report a Windows lifecycle test as passed.
+
+#### Switch from an existing compiler
+
+Build on the current importer instead of writing a second setup language. Show what was carried over, what needs attention, and which original instruction caused it. Never run old scripts just to import them. Prioritize one safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path. Use the exact previously shipped installer to prove that settings survive, that Installed Apps has one valid entry, and that the new uninstall actually works.
+
+First check: someone new to AppWrap can build the sample installer from a folder with the keyboard and never enter Expert. Then have a returning author build an update, understand the changes, and verify the same output in either view.
 
 ### PortableApps Builder
 
