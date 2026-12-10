@@ -5,40 +5,47 @@ It is deliberately compact: the menu bar, toolbar, tab bar, property pages,
 and status bar all remain usable by scrolling instead of requiring a large
 desktop window.
 
-## The classic-chrome redesign (in progress, unreleased on this branch)
+## The AppWrap Dark redesign (this release)
 
-The workspace was redesigned as an original, bespoke implementation of the
-classic property-sheet Install Creator aesthetic (menu bar, icons toolbar,
-six pages — Files, Wizard Texts, Window, Options, Uninstaller, Build — and a
-status bar). It uses no third-party artwork or branding; the ClickTeam
-reference screens were used as visual references only.
+The workspace was rebuilt as an original, bespoke dark interface (**AppWrap
+Dark**): frameless window chrome (AppWrap cube logo, wordmark, project name,
+minimize/maximize/close), a flat toolbar (New, Open, Save, Preview, Test)
+with a "More actions" overflow menu, a text tab strip (Files, Wizard Texts,
+Appearance, Options, Uninstaller, PortableApps, Build) with an amber active
+indicator, a Files page with a live source tree and a File options panel,
+and a full-width output dock (Setup / PAF / Both — PAF and Both disabled —
+plus an amber "Build installer" action). The PortableApps tab is a labeled,
+inert preview of the planned PortableApps Builder. It uses no third-party
+artwork, icons, or branding; the supplied mockup screens served as visual
+references only.
 
 Verification performed on this branch:
 
 - `node --check ui/studio.js ui/app.js` — pass.
 - `node scripts/test-ui-a11y.mjs` — pass.
-- `node scripts/test-ui-contrast.mjs` — pass, including the alias theme
-  namespaces (Porcelain/Graphite/Mocha resolve to the shipped token blocks;
-  see the theme-aliases note in the contrast gate).
-- A `forced-colors: active` (Windows high contrast) block was added to the
+- `node scripts/test-ui-contrast.mjs` — pass, re-baselined on the AppWrap
+  Dark token block (text/muted on `--bg`, `--panel`, `--panel-2`,
+  `--sunken`; amber `#e8a33d` family; teal `#3ecfba`; selected-row text;
+  forced-colors block retained).
+- A `forced-colors: active` (Windows high contrast) block is present in the
   stylesheet.
 - A JSDOM smoke run exercised the real `index.html` + `studio.js` + `app.js`:
   default tab is Wizard Texts; Build and Files lock in Basic mode until the
-  package gate passes; the tab strip and page strip move by click and arrow
-  keys with Home/End (roving focus); menus open/close/escape correctly;
+  package gate passes; the overflow menu opens/closes/escapes correctly;
   Preferences and About open, trap focus, and close by button and Escape;
   the first-run wizard runs to completion and opens the layout picker;
-  wizard-page usage text follows the selected page; theme switching works
-  (Classic/Porcelain/Graphite/Mocha stored independently of the legacy
-  values already in users' settings); every dynamically-rendered
-  `[data-theme]` path stays valid. No script errors occurred.
+  wizard-page usage text follows the selected page; the Files sub-tabs
+  (General/Shortcuts/Run) switch; File options controls are disabled with no
+  selection and the "File found." indicator stays hidden; the PortableApps
+  page activates with its fields disabled; the output dock shows Setup
+  selected and PAF/Both disabled. No script errors occurred.
 
 **Not yet re-verified for this redesign:** a headless-Chromium pass against
 `scripts/dev-server.mjs` at 760 × 560 and at the wider sizes listed below
 (no Chromium is available in the current Linux sandbox — missing system
 libraries, and the Playwright CDN/Electron mirrors are unreachable from this
 network). The 760 × 560 zero-overflow evidence below was recorded for the
-pre-redesign chrome and must be re-measured before this redesign ships; the
+pre-redesign chrome and must be re-measured before relying on it; the
 same applies to the generated-installer view, which kept its structure but
 not its stylesheet coverage, re-verified only via JSDOM.
 

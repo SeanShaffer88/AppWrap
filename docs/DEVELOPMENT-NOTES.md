@@ -494,3 +494,42 @@ the release itself, beyond the v1.11.0 mechanics recorded in section 10:
   enumeration), AGENTS.md, docs/MCP.md and docs/RELEASE-SIGNING.md.
   VERIFICATION.md and prior release-notes sections stay untouched as
   historical record.
+
+## 13. AppWrap Dark: the mockup replaces the classic chrome (unreleased redesign, same branch)
+
+After section 12 was written, the user supplied two mockup screens (Files
+page and PortableApps page for a project called "Northstar Notes") with the
+instruction that the studio "should look like this" and that the
+PortableApps Builder will be added later. The classic property-sheet chrome
+described in section 12 was therefore replaced, not restyled:
+
+- **Design language.** AppWrap Dark: near-black navy shell, lighter panel
+  surfaces, hairline borders, rounded corners, amber `#e8a33d` accents,
+  teal `#3ecfba` success. Bespoke; no third-party icons or branding.
+- **Frameless window.** `tauri.conf.json` sets `decorations: false`; the
+  title bar is DOM (`.window-chrome`) with the AppWrap cube logo, wordmark,
+  project name (`#chrome-project`, synced from the manifest `name`), and
+  minimize/maximize/close buttons. Window permissions
+  (`allow-minimize`, `allow-toggle-maximize`, `allow-unminimize`,
+  `allow-start-dragging`) were added to `src-tauri/capabilities/appwrap.json`.
+  Drag region covers the header; buttons carry their own hit areas.
+- **Files page.** The scan renders a collapsible tree; selecting a file
+  fills the File options panel (destination token, file name, role →
+  `main_executable`, source folder, teal "File found."). Destination edits
+  rewrite the `[[files]]` destinations in the definition itself, so the
+  TOML/JSON editor stays the single source of truth.
+- **PortableApps.** Tab is present but inert: fields are disabled
+  placeholders, the wizard mock is an inline SVG illustration, and the
+  builder is not implemented. PAF/Both segmented buttons are disabled in
+  the output dock. Shipping a preview would have meant shipping a liar.
+- **Builtin themes collapsed to one.** Classic/Porcelain/Graphite/Mocha
+  were removed as built-in choices; stored legacy values still open the
+  studio; Theme JSON/CSS loaders remain for per-user restyling. The
+  contrast gate was re-baselined on the dark tokens.
+- **Verification.** Same honest envelope as section 12: node --check,
+  a11y gate, AA contrast gate (re-baselined), forced-colors block, JSDOM
+  smoke (~60 assertions). Still no real-Chromium pass; still no Windows
+  pass; `docs/ui-layout.md` records exactly that.
+- **PR #68** was opened against the classic-chrome design and retargeted
+  in place; its title and body were updated to describe AppWrap Dark. The
+  release must not ship from `e1a642e`.

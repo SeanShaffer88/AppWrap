@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en" data-theme="nord">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light dark" />
+  <meta name="color-scheme" content="dark" />
   <title>AppWrap Install Creator</title>
   <link rel="icon" href="icons/32x32.png" />
   <link rel="stylesheet" href="styles.css" />
@@ -13,91 +13,85 @@
   <h1 class="sr-only" data-i18n="studio">Installer Studio</h1>
   <div class="app-shell">
 
-    <!-- ══════════ Menu bar (bespoke, classic style) ══════════ -->
-    <nav class="menubar" aria-label="Menu bar">
-      <div class="menu" data-menu="file">
-        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-file">File</button>
-        <div class="menu-popup" id="menu-file" role="menu" hidden>
-          <button class="menu-item" id="menu-new" role="menuitem" type="button">New package…</button>
-          <button class="menu-item" id="menu-open" role="menuitem" type="button">Open package…</button>
-          <button class="menu-item" id="menu-save" role="menuitem" type="button">Save package definition</button>
-          <div class="menu-separator" role="separator"></div>
-          <button class="menu-item" id="menu-preview" role="menuitem" type="button">Preview installer screens</button>
-          <button class="menu-item" id="menu-build" role="menuitem" type="button">Build installer</button>
-          <div class="menu-separator" role="separator"></div>
-          <button class="menu-item" id="menu-exit" role="menuitem" type="button">Exit</button>
-        </div>
+    <!-- ══════════ Window chrome (frameless shell; drag region) ══════════ -->
+    <header class="window-chrome" data-tauri-drag-region>
+      <div class="chrome-brand">
+        <svg class="chrome-logo" viewBox="0 0 40 36" aria-hidden="true">
+          <path d="M20 1 37 10.5 20 20 3 10.5Z" fill="#f2a53e"/>
+          <path d="M20 20 37 10.5 37 25 20 34.5Z" fill="#2fd0b8"/>
+          <path d="M20 20 3 10.5 3 25 20 34.5Z" fill="#e8edf3"/>
+          <path d="M20 1 37 10.5 33.5 12.7 20 3.8 6.5 12.7 3 10.5Z" fill="#d97b2b"/>
+        </svg>
+        <span class="chrome-wordmark">AppWrap</span>
       </div>
-      <div class="menu" data-menu="view">
-        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-view">View</button>
-        <div class="menu-popup" id="menu-view" role="menu" hidden>
+      <span class="chrome-divider" aria-hidden="true"></span>
+      <span class="chrome-project" id="chrome-project">Sample App</span>
+      <span class="chrome-spacer" data-tauri-drag-region></span>
+      <div class="window-controls">
+        <button class="window-control" id="chrome-minimize" type="button" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+        <button class="window-control" id="chrome-maximize" type="button" aria-label="Maximize or restore" title="Maximize / restore"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+        <button class="window-control window-control-close" id="chrome-close" type="button" aria-label="Close" title="Close"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2 10 10M10 2 2 10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+      </div>
+    </header>
+
+    <!-- ══════════ Toolbar ══════════ -->
+    <div class="toolbar" role="toolbar" aria-label="Main toolbar">
+      <button class="toolbar-button" id="new-manifest" type="button" title="Start a new package from the example">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-page" d="M6 3h8l5 5v13H6z"/><path class="tb-fold" d="M14 3v5h5"/><path class="tb-line" d="M9 12h6M9 16h6"/></svg>
+        <span>New</span>
+      </button>
+      <button class="toolbar-button" id="toolbar-open" type="button" title="Open a package definition (.toml / .json)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-folder-back" d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2z"/><path class="tb-folder" d="M2 9h20l-2.2 8.5a2 2 0 0 1-2 1.5H6a2 2 0 0 1-2-1.6z"/></svg>
+        <span>Open</span>
+      </button>
+      <button class="toolbar-button" id="toolbar-save" type="button" title="Save the package definition to a file">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-floppy" d="M4 3h12l5 5v13H4z"/><path class="tb-floppy-slot" d="M8 3v6h8V3"/><path class="tb-floppy-label" d="M8 13h8v8H8z"/></svg>
+        <span>Save</span>
+      </button>
+      <span class="toolbar-spacer" aria-hidden="true"></span>
+      <button class="toolbar-button" id="toolbar-preview" type="button" title="Preview the installer screens">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-eye" d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle class="tb-eye-pupil" cx="12" cy="12" r="3.2"/></svg>
+        <span>Preview</span>
+      </button>
+      <button class="toolbar-button" id="toolbar-test" type="button" title="Rehearse the install with no changes to this PC">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-test" d="M8 5.5 19 12 8 18.5Z"/></svg>
+        <span>Test</span>
+      </button>
+      <div class="menu toolbar-overflow-wrap" data-menu="more">
+        <button class="toolbar-button menu-button toolbar-overflow" id="toolbar-overflow" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-more" title="More actions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+          <span class="sr-only">More actions</span>
+        </button>
+        <div class="menu-popup menu-popup-right" id="menu-more" role="menu" hidden>
           <button class="menu-item menu-item-check active" id="mode-toggle-basic" role="menuitemradio" aria-checked="true" type="button">Basic mode</button>
           <button class="menu-item menu-item-check" id="mode-toggle-expert" role="menuitemradio" aria-checked="false" type="button">Expert mode</button>
           <span id="studio-mode-toggle" class="sr-only" role="switch" aria-checked="false" aria-label="Expert mode"></span>
           <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="layout-picker-button" role="menuitem" type="button">Workspace layout…</button>
-          <button class="menu-item" id="menu-refresh" role="menuitem" type="button">Refresh preview</button>
-        </div>
-      </div>
-      <div class="menu" data-menu="tools">
-        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-tools">Tools</button>
-        <div class="menu-popup" id="menu-tools" role="menu" hidden>
+          <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="menu-review" role="menuitem" type="button">Run checks</button>
           <button class="menu-item" id="menu-sandbox" role="menuitem" type="button">Test rehearsal</button>
           <button class="menu-item" id="menu-quality" role="menuitem" type="button">Safety &amp; accessibility checks</button>
-          <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="open-run-log" role="menuitem" type="button">Open local run.log…</button>
           <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="menu-preferences" role="menuitem" type="button">Preferences…</button>
-        </div>
-      </div>
-      <div class="menu" data-menu="help">
-        <button class="menu-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-help">Help</button>
-        <div class="menu-popup" id="menu-help" role="menu" hidden>
           <button class="menu-item" id="menu-about" role="menuitem" type="button">About AppWrap Install Creator…</button>
+          <div class="menu-separator" role="separator"></div>
+          <button class="menu-item" id="menu-exit" role="menuitem" type="button">Exit</button>
         </div>
       </div>
-    </nav>
-
-    <!-- ══════════ Toolbar (bespoke icons, classic style) ══════════ -->
-    <div class="toolbar" role="toolbar" aria-label="Main toolbar">
-      <button class="toolbar-button" id="new-manifest" type="button" title="Start a new package from the example">
-        <svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-page" d="M8 3h11l6 6v20H8z"/><path class="tb-fold" d="M19 3v6h6"/><path class="tb-line" d="M12 15h8M12 19h8M12 23h5"/></svg>
-        <span>New</span>
-      </button>
-      <button class="toolbar-button" id="toolbar-open" type="button" title="Open a package definition (.toml / .json)">
-        <svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-folder-back" d="M3 8a2 2 0 0 1 2-2h7l3 3h12a2 2 0 0 1 2 2v2H3z"/><path class="tb-folder" d="M3 12h26l-3.2 11.4A2 2 0 0 1 23.9 25H6.4a2 2 0 0 1-1.9-1.5z"/></svg>
-        <span>Open</span>
-      </button>
-      <button class="toolbar-button" id="toolbar-save" type="button" title="Save the package definition to a file">
-        <svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-floppy" d="M5 4h17l5 5v19H5z"/><path class="tb-floppy-slot" d="M10 4v8h11V4"/><path class="tb-floppy-label" d="M10 17h12v11H10z"/></svg>
-        <span>Save</span>
-      </button>
-      <span class="toolbar-separator" aria-hidden="true"></span>
-      <button class="toolbar-button" id="toolbar-test" type="button" title="Rehearse the install with no changes to this PC">
-        <svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-ring" d="M16 3a13 13 0 1 0 11.2 6.4"/><path class="tb-arrow" d="M29 3v7h-7"/><path class="tb-play" d="M13.5 11.5 21 16l-7.5 4.5z"/></svg>
-        <span>Test</span>
-      </button>
-      <button class="toolbar-button" id="header-build-button" type="button" title="Build the installer">
-        <svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-hammer-head" d="M6 22 18 10"/><path class="tb-hammer" d="M16.5 4.5 27.5 15.5l-4 4L12.5 8.5z"/><path class="tb-hammer-claw" d="M12.5 8.5 8 4 4.5 7.5 9 12z"/></svg>
-        <span id="header-build-label">Review &amp; build</span>
-      </button>
-      <span class="toolbar-separator" aria-hidden="true"></span>
-      <button class="toolbar-button" id="toolbar-help" type="button" title="About AppWrap Install Creator">
-        <svg viewBox="0 0 32 32" aria-hidden="true"><circle class="tb-help" cx="16" cy="16" r="13"/><path class="tb-help-q" d="M12.5 12.5a3.5 3.5 0 1 1 5.4 2.9c-1 .6-1.9 1.2-1.9 2.6"/><circle class="tb-help-dot" cx="16" cy="23" r="1.3"/></svg>
-        <span>Help</span>
-      </button>
     </div>
 
     <main id="main-content" tabindex="-1">
-      <!-- ══════════ The creator workspace (six classic property pages) ══════════ -->
+      <!-- ══════════ The creator workspace ══════════ -->
       <section id="compiler-view" class="compiler-view" aria-label="AppWrap Install Creator workspace">
         <div class="tabbar" role="tablist" aria-label="Installer settings pages">
           <button class="tab-item" id="tab-files" role="tab" type="button" data-tab="files" aria-controls="files-step" aria-selected="false">Files<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
           <button class="tab-item" id="tab-wizard-texts" role="tab" type="button" data-tab="texts" aria-controls="texts-step" aria-selected="true">Wizard Texts<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
-          <button class="tab-item" id="tab-window" role="tab" type="button" data-tab="window" aria-controls="window-step" aria-selected="false">Window<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
+          <button class="tab-item" id="tab-window" role="tab" type="button" data-tab="window" aria-controls="window-step" aria-selected="false">Appearance<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
           <button class="tab-item" id="tab-options" role="tab" type="button" data-tab="options" aria-controls="options-step" aria-selected="false">Options<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
           <button class="tab-item" id="tab-uninstaller" role="tab" type="button" data-tab="uninstaller" aria-controls="uninstaller-step" aria-selected="false">Uninstaller<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
+          <button class="tab-item" id="tab-portableapps" role="tab" type="button" data-tab="portableapps" aria-controls="portableapps-step" aria-selected="false">PortableApps<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
           <button class="tab-item" id="tab-build" role="tab" type="button" data-tab="build" aria-controls="build-step" aria-selected="false">Build<svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button>
         </div>
 
@@ -105,74 +99,85 @@
 
           <!-- ─────────── Files ─────────── -->
           <section class="tab-page" id="files-step" role="tabpanel" aria-labelledby="tab-files" hidden>
-            <section id="configure-section" class="panel" aria-labelledby="configure-heading">
-              <aside class="step-guide guide-inline" data-guide-panel="configure" aria-label="Basic mode checklist for your files">
-                <div class="step-guide-checklist">
-                  <div class="step-guide-head"><span>Before you review</span><span class="status-pill" data-guide-count>0 of 3</span></div>
-                  <ul>
-                    <li data-req="source"><span class="req-icon" aria-hidden="true"></span>App files folder is chosen and scanned</li>
-                    <li data-req="output"><span class="req-icon" aria-hidden="true"></span>Output installer path is set</li>
-                    <li data-req="signing-key"><span class="req-icon" aria-hidden="true"></span>Signing key is chosen or created</li>
-                  </ul>
-                  <p class="help step-guide-blocked" data-guide-blocked>Finish these items — the Build tab stays locked until they pass.</p>
-                </div>
-              </aside>
-              <div class="panel-heading"><div><h2 id="configure-heading" data-i18n="filesOutputSigning">Files, output &amp; signing</h2><p>Build-machine paths are labeled separately from the installed app.</p></div><span class="badge">Payload</span></div>
-              <div class="form-grid">
-                <label class="span-2" for="source-root">App files folder — on this build machine<input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" /><small>Contains App.exe and its resources. This is not the install folder.</small></label>
-                <div class="span-2 field-actions"><button id="browse-source" class="button secondary small" type="button">Browse folder…</button><button id="include-files" class="button ghost small" type="button" disabled>Include all files</button><span id="source-summary" class="help" role="status">Choose a folder to scan it locally.</span></div>
-                <label class="span-2" for="output-path">Output installer — on this build machine<input id="output-path" type="text" placeholder="C:\Dist\Sample-App-Setup.exe" autocomplete="off" /><small>AppWrap creates the parent folder if needed.</small></label>
-                <div class="span-2 field-actions"><button id="browse-output" class="button ghost small" type="button">Choose output location…</button><button id="copy-output-path" class="button ghost small" type="button">Copy path</button></div>
-                <label class="span-2" for="runtime-template">Runtime template — on this build machine <span class="optional">(advanced)</span><input id="runtime-template" type="text" placeholder="Leave blank to use the running AppWrap.exe" autocomplete="off" /></label>
+            <aside class="step-guide guide-inline files-guide" data-guide-panel="configure" aria-label="Basic mode checklist for your files">
+              <div class="step-guide-checklist">
+                <div class="step-guide-head"><span>Before you review</span><span class="status-pill" data-guide-count>0 of 3</span></div>
+                <ul>
+                  <li data-req="source"><span class="req-icon" aria-hidden="true"></span>App files folder is chosen and scanned</li>
+                  <li data-req="output"><span class="req-icon" aria-hidden="true"></span>Output installer path is set</li>
+                  <li data-req="signing-key"><span class="req-icon" aria-hidden="true"></span>Signing key is chosen or created</li>
+                </ul>
+                <p class="help step-guide-blocked" data-guide-blocked>Finish these items — the Build tab stays locked until they pass.</p>
               </div>
-              <details class="advanced-options" open>
-                <summary><span>Signing &amp; security</span><span id="signing-status" class="status-pill warning">Key required</span></summary>
-                <div class="form-grid advanced-form">
-                  <label class="span-2" for="signing-key">Signing key file — on this build machine<input id="signing-key" type="text" placeholder="Choose or create a local key" autocomplete="off" autocomplete="new-password" /><small>The private key is never placed in the installer. Keep a secure backup.</small></label>
-                  <div class="span-2 field-actions"><button id="browse-signing-key" class="button secondary small" type="button">Browse key…</button><button id="create-signing-key" class="button ghost small" type="button">Create signing key</button></div>
-                  <label for="key-id">Key ID<input id="key-id" type="text" value="release" maxlength="32" autocomplete="off" /><small>A public label, not a password.</small></label>
-                  <label for="hardware-id">Hardware ID <span class="optional">(only for hardware binding)</span><input id="hardware-id" type="text" autocomplete="off" /><small>Requires hardware binding in the manifest.</small></label>
-                  <label class="check-row span-2"><input id="overwrite-output" type="checkbox" aria-label="Allow replacement of the existing output package" /> Allow replacement after reviewing the existing output</label>
-                </div>
-              </details>
-              <div id="configure-issues" class="issue-list" aria-live="polite"></div>
-            </section>
+            </aside>
 
-            <section id="files-section" class="panel files-section" aria-labelledby="preview-heading">
-              <div class="panel-heading"><div><h2 id="preview-heading">Files to install</h2><p>Read-only preview. Simulation never changes Windows.</p></div><span id="preview-summary" class="muted"></span></div>
-              <div class="listview-header" aria-hidden="true"><span>Name</span><span>Size</span></div>
-              <div id="preview-tree" class="tree listview" role="tree" aria-label="Installation preview"></div>
-            </section>
+            <div class="files-workspace">
+              <!-- Source files -->
+              <section class="panel source-panel" aria-labelledby="source-heading">
+                <div class="panel-heading"><h2 id="source-heading">Source files</h2>
+                  <div class="inline-actions"><button id="browse-source" class="button secondary small" type="button"><span aria-hidden="true">+</span> Add folder</button></div>
+                </div>
+                <div id="source-tree" class="source-tree" role="tree" aria-label="Source files" aria-multiselectable="false"><p class="muted empty-note">Add a folder to see the app files here.</p></div>
+                <div class="source-panel-footer">
+                  <button id="include-files" class="button secondary small" type="button" disabled>Include all files</button>
+                  <span id="source-summary" class="help" role="status">Choose a folder to scan it locally.</span>
+                </div>
+                <div id="configure-issues" class="issue-list" aria-live="polite"></div>
+                <details class="advanced-options compact" id="signing-details" open>
+                  <summary><span>Paths, signing &amp; security</span><span id="signing-status" class="status-pill warning">Key required</span></summary>
+                  <div class="form-grid advanced-form">
+                    <label class="span-2" for="source-root">App files folder — on this build machine<input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" /><small>Contains App.exe and its resources. This is not the install folder.</small></label>
+                    <label class="span-2" for="output-path">Output installer — on this build machine<input id="output-path" type="text" placeholder="C:\Dist\Sample-App-Setup.exe" autocomplete="off" /><small>AppWrap creates the parent folder if needed.</small></label>
+                    <div class="span-2 field-actions"><button id="browse-output" class="button ghost small" type="button">Choose output location…</button><button id="copy-output-path" class="button ghost small" type="button">Copy path</button></div>
+                    <label class="span-2" for="runtime-template">Runtime template — on this build machine <span class="optional">(advanced)</span><input id="runtime-template" type="text" placeholder="Leave blank to use the running AppWrap.exe" autocomplete="off" /></label>
+                    <label class="span-2" for="signing-key">Signing key file — on this build machine<input id="signing-key" type="text" placeholder="Choose or create a local key" autocomplete="off" /><small>The private key is never placed in the installer. Keep a secure backup.</small></label>
+                    <div class="span-2 field-actions"><button id="browse-signing-key" class="button secondary small" type="button">Browse key…</button><button id="create-signing-key" class="button ghost small" type="button">Create signing key</button></div>
+                    <label for="key-id">Key ID<input id="key-id" type="text" value="release" maxlength="32" autocomplete="off" /><small>A public label, not a password.</small></label>
+                    <label for="hardware-id">Hardware ID <span class="optional">(only for hardware binding)</span><input id="hardware-id" type="text" autocomplete="off" /><small>Requires hardware binding in the manifest.</small></label>
+                    <label class="check-row span-2"><input id="overwrite-output" type="checkbox" aria-label="Allow replacement of the existing output package" /> Allow replacement after reviewing the existing output</label>
+                  </div>
+                </details>
+              </section>
 
-            <section class="panel file-options-panel" aria-labelledby="file-options-heading">
-              <div class="panel-heading"><div><h2 id="file-options-heading">File options</h2><p>How the packaged app integrates with the Start menu and Windows.</p></div></div>
-              <div class="subtabs" role="tablist" aria-label="File option groups">
-                <button class="subtab active" id="subtab-startmenu" role="tab" type="button" data-subtab="startmenu" aria-controls="subpanel-startmenu" aria-selected="true">Start menu</button>
-                <button class="subtab" id="subtab-shortcut" role="tab" type="button" data-subtab="shortcut" aria-controls="subpanel-shortcut" aria-selected="false">Shortcut</button>
-                <button class="subtab" id="subtab-viewrun" role="tab" type="button" data-subtab="viewrun" aria-controls="subpanel-viewrun" aria-selected="false">View / Run</button>
-                <button class="subtab" id="subtab-windows" role="tab" type="button" data-subtab="windows" aria-controls="subpanel-windows" aria-selected="false">Windows</button>
-                <button class="subtab" id="subtab-misc" role="tab" type="button" data-subtab="misc" aria-controls="subpanel-misc" aria-selected="false">Misc</button>
-              </div>
-              <div class="subpanel" id="subpanel-startmenu" role="tabpanel" aria-labelledby="subtab-startmenu">
-                <p class="help">Start menu and desktop shortcuts are declared per package as <code>[[install.shortcuts]]</code> in the definition. Each shortcut names its location, target, arguments, icon, and platform condition.</p>
-                <button class="button secondary small" id="shortcut-code-button" type="button">Open the Code view</button>
-              </div>
-              <div class="subpanel" id="subpanel-shortcut" role="tabpanel" aria-labelledby="subtab-shortcut" hidden>
-                <p class="help">Shortcut icons default to the installer icon. To change the artwork shown for Start menu and desktop shortcuts, set the installer icon on the Window page — it is used everywhere the app appears.</p>
-                <button class="button secondary small" id="shortcut-window-button" type="button">Open the Window tab</button>
-              </div>
-              <div class="subpanel" id="subpanel-viewrun" role="tabpanel" aria-labelledby="subtab-viewrun" hidden>
-                <label class="check-row"><input id="launch-after-install" type="checkbox" checked /> Launch the application after installation</label>
-                <p class="help">Maps to <code>launch_after_install</code> in the definition. The finish page still asks before launching when silent mode is not used.</p>
-              </div>
-              <div class="subpanel" id="subpanel-windows" role="tabpanel" aria-labelledby="subtab-windows" hidden>
-                <label for="target-architecture">Apply to<select id="target-architecture"><option value="x64">64-bit Windows (x64)</option><option value="x86">32-bit Windows (x86)</option><option value="arm64">Windows on ARM (arm64)</option><option value="">Any architecture</option></select><small>Empty list = install everywhere.</small></label>
-                <p class="help">The planner blocks installation on unsupported architectures before anything changes.</p>
-              </div>
-              <div class="subpanel" id="subpanel-misc" role="tabpanel" aria-labelledby="subtab-misc" hidden>
-                <label for="keep-previous">Keep previous versions<input id="keep-previous" type="number" min="0" max="9" value="3" autocomplete="off" /><small>0–9 prior payloads are kept for rollback before the oldest is collected.</small></label>
-              </div>
-            </section>
+              <!-- File options -->
+              <section class="panel file-options-card" aria-labelledby="file-options-heading">
+                <div class="panel-heading"><h2 id="file-options-heading">File options</h2><span id="file-options-empty" class="help">Select a file on the left to edit it.</span></div>
+                <div class="subtabs" role="tablist" aria-label="File option groups">
+                  <button class="subtab active" id="subtab-general" role="tab" type="button" data-subtab="general" aria-controls="subpanel-general" aria-selected="true">General</button>
+                  <button class="subtab" id="subtab-shortcuts" role="tab" type="button" data-subtab="shortcuts" aria-controls="subpanel-shortcuts" aria-selected="false">Shortcuts</button>
+                  <button class="subtab" id="subtab-run" role="tab" type="button" data-subtab="run" aria-controls="subpanel-run" aria-selected="false">Run</button>
+                </div>
+                <div class="subpanel" id="subpanel-general" role="tabpanel" aria-labelledby="subtab-general">
+                  <div class="field-rows">
+                    <label class="field-row-control" for="file-destination"><span>Destination</span>
+                      <select id="file-destination" disabled>
+                        <option value="{app}">App folder</option>
+                        <option value="{localappdata}">App data folder (per user)</option>
+                        <option value="{programdata}">Program data folder</option>
+                        <option value="{programfiles}">Program Files folder</option>
+                      </select>
+                    </label>
+                    <label class="field-row-control" for="file-name"><span>File name</span><input id="file-name" type="text" disabled autocomplete="off" spellcheck="false" /></label>
+                    <div class="field-row-control"><label for="file-role"><span>File role</span>
+                      <select id="file-role" disabled>
+                        <option value="main">Main app</option>
+                        <option value="support">Support file</option>
+                      </select>
+                    </label><small class="field-hint">Used by both outputs.</small></div>
+                  </div>
+                  <div class="source-row"><span class="source-label">Source folder</span><code id="file-source-path" class="source-path">—</code></div>
+                  <p id="file-status" class="file-status" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true" class="status-mark"><circle cx="10" cy="10" r="9"/><path class="check" d="M6 10.4 9 13.2 14.5 7.4"/></svg><span>File found.</span></p>
+                </div>
+                <div class="subpanel" id="subpanel-shortcuts" role="tabpanel" aria-labelledby="subtab-shortcuts" hidden>
+                  <p class="help">Shortcuts are declared per package as <code>[[install.shortcuts]]</code> in the definition — each names its location, target, arguments, icon, and platform condition. Per-file shortcut wiring ships after the installer’s shortcut engine is schema-complete.</p>
+                  <button class="button secondary small" id="shortcut-code-button" type="button">Open the Code view</button>
+                </div>
+                <div class="subpanel" id="subpanel-run" role="tabpanel" aria-labelledby="subtab-run" hidden>
+                  <label class="check-row"><input id="launch-after-install" type="checkbox" checked /> Launch the application after installation</label>
+                  <p class="help">Maps to <code>launch_after_install</code> in the definition. The finish page still asks before launching when silent mode is not used.</p>
+                </div>
+              </section>
+            </div>
           </section>
 
           <!-- ─────────── Wizard Texts ─────────── -->
@@ -290,7 +295,7 @@
           <!-- ─────────── Window ─────────── -->
           <section class="tab-page" id="window-step" role="tabpanel" aria-labelledby="tab-window" hidden>
             <section class="panel window-panel" aria-labelledby="window-heading">
-              <div class="panel-heading"><div><h2 id="window-heading">Installer window</h2><p>How the wizard window looks on the installed PC.</p></div><button id="setup-preview-window" class="button secondary small" type="button">Preview</button></div>
+              <div class="panel-heading"><div><h2 id="window-heading">Appearance</h2><p>How the installer looks on the installed PC.</p></div><button id="setup-preview-window" class="button secondary small" type="button">Preview</button></div>
               <fieldset class="window-frame">
                 <legend>Theme</legend>
                 <div class="theme-mode-row" role="radiogroup" aria-label="Theme mode">
@@ -323,6 +328,14 @@
                 <label class="check-row"><input id="install-dir-readonly" type="checkbox" /> Read-only — users cannot change the install folder</label>
                 <label class="check-row"><input id="install-as-admin" type="checkbox" /> Vista/7-style: always run as administrator (install for all users)</label>
               </div>
+            </section>
+            <section class="panel options-panel" aria-labelledby="architectures-heading">
+              <div class="panel-heading"><div><h2 id="architectures-heading">Apply to</h2><p>Which CPUs the installer accepts.</p></div></div>
+              <label for="target-architecture">Architecture<select id="target-architecture"><option value="x64">64-bit Windows (x64)</option><option value="x86">32-bit Windows (x86)</option><option value="arm64">Windows on ARM (arm64)</option><option value="">Any architecture</option></select><small>Empty list = install everywhere.</small></label>
+            </section>
+            <section class="panel options-panel" aria-labelledby="rollback-heading">
+              <div class="panel-heading"><div><h2 id="rollback-heading">Rollback</h2><p>How failed or repeated installs recover.</p></div></div>
+              <label for="keep-previous">Keep previous versions<input id="keep-previous" type="number" min="0" max="9" value="3" autocomplete="off" /><small>0–9 prior payloads are kept for rollback before the oldest is collected.</small></label>
             </section>
             <section class="panel options-panel" aria-labelledby="minimum-heading">
               <div class="panel-heading"><div><h2 id="minimum-heading">Minimum checking</h2><p>Oldest Windows the installer will accept.</p></div></div>
@@ -357,8 +370,50 @@
             </section>
           </section>
 
+          <!-- ─────────── PortableApps (builder lands in a later release) ─────────── -->
+          <section class="tab-page" id="portableapps-step" role="tabpanel" aria-labelledby="tab-portableapps" hidden>
+            <div class="paf-notice" role="note"><strong>PortableApps Builder is coming in a later release.</strong> This page previews the planned layout. The fields are placeholders — nothing on this tab builds a .paf.exe package yet.</div>
+            <div class="files-workspace">
+              <section class="panel source-panel" aria-labelledby="paf-heading">
+                <div class="panel-heading"><h2 id="paf-heading">PortableApps Builder</h2><span class="badge paf-badge">PAF only</span></div>
+                <div class="field-rows paf-form" aria-disabled="true">
+                  <label class="field-row-control" for="paf-source"><span>Source</span><select id="paf-source" disabled><option>Existing PAF folder</option></select></label>
+                  <label class="field-row-control" for="paf-folder"><span>App folder</span><span class="field-browse"><input id="paf-folder" type="text" value="SampleAppPortable" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the app folder">…</button></span></label>
+                  <label class="field-row-control" for="paf-icon"><span>App icon</span><span class="field-browse"><input id="paf-icon" type="text" value="appicon.ico" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the app icon">…</button></span></label>
+                  <label class="field-row-control" for="paf-banner"><span>Left banner</span><span class="field-browse"><input id="paf-banner" type="text" value="sample-banner.bmp" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the left banner">…</button></span></label>
+                </div>
+                <div class="paf-divider" aria-hidden="true"></div>
+                <label class="check-row paf-check"><input type="checkbox" checked disabled /> Keep user data on upgrade</label>
+              </section>
+              <section class="panel file-options-card" aria-labelledby="paf-preview-heading">
+                <div class="panel-heading"><h2 id="paf-preview-heading">Installer preview</h2><span class="badge">Illustrative</span></div>
+                <figure class="paf-preview" role="img" aria-label="Illustration of the planned portable installer: a navy left pane with a compass-star mark, an off-white right pane reading Sample App Portable — Welcome, and an amber Next button beside Cancel.">
+                  <div class="paf-mock" aria-hidden="true">
+                    <div class="paf-mock-art">
+                      <svg viewBox="0 0 120 128">
+                        <circle cx="60" cy="40" r="24" fill="none" stroke="#e8a33d" stroke-width="4"/>
+                        <polygon points="60,12 66,34 88,34 70,46 77,68 60,53 43,68 50,46 32,34 54,34" fill="#e8a33d" opacity="0.95"/>
+                        <path d="M30 128V78l30-14 30 14v50z" fill="#16233a"/>
+                        <path d="M38 124V84l22-10.5L82 84v40z" fill="#1e2f4c"/>
+                        <path d="M34 96h52l8 28H26z" fill="#f3ead8"/>
+                        <path d="M42 106h36M42 114h28" stroke="#1c2431" stroke-width="3" stroke-linecap="round"/>
+                      </svg>
+                    </div>
+                    <div class="paf-mock-body">
+                      <strong>Sample App Portable</strong>
+                      <span>Welcome</span>
+                      <div class="paf-mock-footer"><button class="paf-mock-cancel" type="button" tabindex="-1">Cancel</button><button class="paf-mock-next" type="button" tabindex="-1">Next</button></div>
+                    </div>
+                  </div>
+                </figure>
+                <p class="help paf-note">The illustration previews the planned wizard look. No portable package is produced on this tab.</p>
+              </section>
+            </div>
+          </section>
+
           <!-- ─────────── Build ─────────── -->
           <section class="tab-page" id="build-step" role="tabpanel" aria-labelledby="tab-build" hidden>
+            <details class="plan-details" id="planned-files"><summary>Planned files (virtual install preview)</summary><div class="panel files-section"><div class="panel-heading"><div><h2 id="preview-heading">Files to install</h2><p>Read-only preview. Simulation never changes Windows.</p></div><span id="preview-summary" class="muted"></span></div><div id="preview-tree" class="tree listview" role="tree" aria-label="Installation preview"></div></div></details>
             <section class="panel review-panel" aria-labelledby="review-heading">
               <div class="panel-heading"><div><h2 id="review-heading">Pre-build review</h2><p id="review-status" class="help">Checking the package, build machine, and install plan…</p></div><button id="refresh-review" class="button secondary small" type="button">Run checks again</button></div>
               <div id="review-issues" class="issue-list" aria-live="polite"></div>
@@ -485,10 +540,25 @@
       </section>
     </main>
 
+    <!-- ══════════ Output bar ══════════ -->
+    <div class="output-bar" aria-label="Output">
+      <span class="output-title">Output</span>
+      <div class="segmented" role="group" aria-label="What to build">
+        <button type="button" class="segmented-button active" id="output-mode-setup" aria-pressed="true">Setup</button>
+        <button type="button" class="segmented-button" id="output-mode-paf" disabled title="PortableApps Builder lands in a later release">PAF</button>
+        <button type="button" class="segmented-button" id="output-mode-both" disabled title="PortableApps Builder lands in a later release">Both</button>
+      </div>
+      <span class="output-divider" aria-hidden="true"></span>
+      <div class="output-paths">
+        <span class="output-pill" id="output-setup-pill" title=""><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-download" d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg><span id="output-setup-name">Sample-App-Setup.exe</span></span>
+      </div>
+      <span class="output-spacer" aria-hidden="true"></span>
+      <button class="build-button" id="output-build-button" type="button"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-hammer" d="M16.5 4.5 27.5 15.5l-4 4L12.5 8.5z"/><path class="tb-hammer-claw" d="M12.5 8.5 8 4 4.5 7.5 9 12z"/></svg><span id="header-build-label">Build installer</span></button>
+    </div>
+
     <!-- ══════════ Status bar ══════════ -->
     <footer class="statusbar" aria-label="Status bar">
-      <div class="status-cell status-message"><span id="save-status"><span class="status-dot" aria-hidden="true"></span><span id="compiler-status" role="status">Ready</span></span></div>
-      <div class="status-cell status-fit" aria-hidden="true"></div>
+      <div class="status-cell status-message"><span id="save-status"><span class="status-check" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="9"/><path d="M6 10.4 9 13.2 14.5 7.4"/></svg></span><span id="compiler-status" role="status">Ready</span></span></div>
       <div class="status-cell status-mode">Offline</div>
       <div class="status-cell status-platform">Windows x64</div>
     </footer>
@@ -509,9 +579,7 @@
               <option value="en-US">English</option><option value="de-DE">Deutsch</option><option value="es-ES">Español</option><option value="fr-FR">Français</option><option value="ja-JP">日本語</option><option value="pt-BR">Português</option><option value="zh-CN">简体中文</option>
             </select>
           </label>
-          <label for="theme-select">Theme
-            <select id="theme-select" aria-label="Color theme"><option value="nord">Classic</option><option value="porcelain">Porcelain</option><option value="graphite">Graphite</option><option value="mocha">Mocha</option><option value="custom">Custom…</option></select>
-          </label>
+          <p class="theme-note"><strong>AppWrap Dark</strong> is the built-in look. Custom JSON tokens or CSS can restyle the workspace for this computer.</p>
           <div class="preference-buttons">
             <label class="button secondary small" for="theme-json">Theme JSON</label><input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
             <label class="button secondary small" for="theme-css">Custom CSS</label><input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />

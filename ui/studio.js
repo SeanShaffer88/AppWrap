@@ -148,7 +148,7 @@
     }
     activateTab(stepTab[step]);
     refreshGuide();
-    $('header-build-label').textContent = step === 'build' ? (studio.currentReceipt ? 'Build again' : 'Build installer') : 'Review & build';
+    $('header-build-label').textContent = 'Build installer';
     if (options.scroll !== false) $('main-content').scrollTo({ top: 0, behavior: 'smooth' });
     if (step === 'review') refreshReview();
     if (step === 'configure') scanSource(true);
@@ -177,10 +177,12 @@
       if (blocked) blocked.hidden = status.complete;
     });
     if (document.body.dataset.modeLevel === 'expert') renderIdeDiagnostics();
-    const buildButton = $('start-build');
-    if (buildButton) {
-      buildButton.disabled = !reviewReady();
-      if (buildButton.disabled) buildButton.title = 'Run review and clear the blocking issues first'; else buildButton.removeAttribute('title');
+    for (const id of ['start-build', 'output-build-button']) {
+      const buildButton = $(id);
+      if (buildButton) {
+        buildButton.disabled = !reviewReady();
+        if (buildButton.disabled) buildButton.title = 'Run review and clear the blocking issues first'; else buildButton.removeAttribute('title');
+      }
     }
     const lockedTabs = new Set();
     if (basic && earliest !== -1) {
@@ -416,26 +418,151 @@
     }
     return output.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
   }
-  function replaceFiles(files, component = 'core') {
+  function pathParts(file) { return String(file.source).split(/[\\/]+/).filter(Boolean); }
+  function destinationsFor(files) {
+    const edits = studio.fileEdits || {};
+    return files.map((file) => {
+      const parts = pathParts(file);
+      const dir = parts.slice(0, -1).join('\\');
+      const base = parts.at(-1) || file.source;
+      const edit = edits[file.source] || {};
+      if (!edit.destination && !edit.name) {
+        return { ...file, destination: `{app}\\${file.source}` };
+      }
+      const name = edit.name || base;
+      const token = edit.destination || '{app}';
+      return { ...file, destination: `${token}\\${dir ? dir + '\\' : ''}${name}` };
+    });
+  }
+  function currentComponent() {
+    const text = $('manifest-editor').value;
+    if ($('manifest-format').value === 'json') {
+      try { return JSON.parse(text || '{}').components?.[0]?.id || 'core'; } catch { return 'core'; }
+    }
+    return text.match(/\[\[components\]\]\s*\nid\s*=\s*"([^"]+)"/)?.[1] || 'core';
+  }
+  function replaceFiles(files, component = currentComponent()) {
+    const withDest = destinationsFor(files);
     let text = $('manifest-editor').value;
     if ($('manifest-format').value === 'json') {
       const document = JSON.parse(text || '{}');
       if (!document.components?.length) document.components = [{ id: component, name: 'Application', required: true, default: true }];
-      document.files = files.map((file) => ({ source: file.source, destination: `{app}\\${file.source}`, component }));
+      document.files = withDest.map((file) => ({ source: file.source, destination: file.destination, component }));
       $('manifest-editor').value = `${JSON.stringify(document, null, 2)}\n`;
     } else {
       text = stripTomlFiles(text);
-      const ranges = tomlRange(text, 'package');
       const hasComponents = /^\s*\[\[components\]\]/m.test(text);
       if (!hasComponents) text += `\n\n[[components]]\nid = ${JSON.stringify(component)}\nname = "Application"\nrequired = true\ndefault = true\n`;
-      for (const file of files) {
-        text += `\n\n[[files]]\nsource = ${JSON.stringify(file.source)}\ndestination = ${JSON.stringify(`{app}\\${file.source}`)}\ncomponent = ${JSON.stringify(component)}\n`;
+      for (const file of withDest) {
+        text += `\n\n[[files]]\nsource = ${JSON.stringify(file.source)}\ndestination = ${JSON.stringify(file.destination)}\ncomponent = ${JSON.stringify(component)}\n`;
       }
       $('manifest-editor').value = `${text.trimEnd()}\n`;
     }
     syncVisualFromEditor();
     syncInstallFields();
     scheduleVisualValidation();
+  }
+
+  // ── Source files tree + File options panel (Files tab) ──────────────
+  function countFiles(node) {
+    let count = node.files.length;
+    for (const child of node.folders.values()) count += countFiles(child);
+    return count;
+  }
+  function buildSourceTree(files) {
+    const root = { folders: new Map(), files: [] };
+    for (const file of files) {
+      const parts = pathParts(file);
+      let node = root;
+      for (let index = 0; index < parts.length - 1; index += 1) {
+        const folder = parts[index];
+        if (!node.folders.has(folder)) node.folders.set(folder, { folders: new Map(), files: [] });
+        node = node.folders.get(folder);
+      }
+      node.files.push({ name: parts.at(-1), source: file.source, size: file.size });
+    }
+    return root;
+  }
+  function renderSourceTree() {
+    const host = $('source-tree');
+    if (!host) return;
+    const files = studio.sourceScan?.files || [];
+    if (!files.length) {
+      host.innerHTML = '<p class="muted empty-note">Add a folder to see the app files here.</p>';
+      studio.selectedFile = null;
+      updateFileOptions();
+      return;
+    }
+    const rows = [];
+    const emit = (node, depth) => {
+      const folders = [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+      const fileNodes = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
+      for (const [name, child] of folders) {
+        rows.push(`<button class="tree-row tree-folder" type="button" role="treeitem" aria-expanded="true" data-depth="${depth}" data-folder="${escapeHtml(name)}" style="--depth:${depth}"><svg class="tree-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3l6 5-6 5z"/></svg><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg><span class="tree-label">${escapeHtml(name)}</span><span class="tree-count">${countFiles(child)}</span></button>`);
+        rows.push(`<div class="tree-children" data-parent="${escapeHtml(name)}">`);
+        emit(child, depth + 1);
+        rows.push('</div>');
+      }
+      for (const file of fileNodes) {
+        const selected = file.source === studio.selectedFile;
+        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span></button>`);
+      }
+    };
+    emit(buildSourceTree(files), 0);
+    host.innerHTML = rows.join('');
+  }
+  function selectTreeFile(source) {
+    studio.selectedFile = source;
+    const host = $('source-tree');
+    host?.querySelectorAll('.tree-file').forEach((row) => {
+      const selected = row.dataset.source === source;
+      row.classList.toggle('selected', selected);
+      row.setAttribute('aria-selected', String(selected));
+    });
+    updateFileOptions();
+  }
+  function rootLabel(root) {
+    const parts = String(root).split(/[\\/]+/).filter(Boolean);
+    return parts.at(-1) || String(root) || 'Source';
+  }
+  function updateFileOptions() {
+    const source = studio.selectedFile;
+    const enable = Boolean(source);
+    for (const id of ['file-destination', 'file-name', 'file-role']) $(id).disabled = !enable;
+    $('file-options-empty').hidden = enable;
+    $('file-status').hidden = !enable;
+    if (!enable) { $('file-source-path').textContent = '—'; return; }
+    const manifestFile = state.manifest?.files?.find((file) => file.source === source);
+    const base = source.split(/[\\/]/).pop();
+    const destination = manifestFile?.destination || `{app}\\${source}`;
+    const tokenMatch = destination.match(/^\{(app|localappdata|programdata|programfiles)\}/i);
+    $('file-destination').value = tokenMatch ? `{${tokenMatch[1].toLowerCase()}}` : '{app}';
+    const destName = destination.split(/[\\/]/).pop() || base;
+    $('file-name').value = destName;
+    const mainExe = state.manifest?.package?.main_executable || '';
+    $('file-role').value = mainExe && destName === mainExe ? 'main' : 'support';
+    const root = $('source-root').value.trim();
+    const dir = source.includes('\\') || source.includes('/') ? source.replace(/[\\/][^\\/]+$/, '') : '';
+    $('file-source-path').textContent = dir ? `${rootLabel(root)}\\${dir}` : rootLabel(root);
+  }
+  function applyFileEdit() {
+    const source = studio.selectedFile;
+    if (!source) return;
+    const edits = studio.fileEdits || (studio.fileEdits = {});
+    edits[source] = { ...(edits[source] || {}), destination: $('file-destination').value, name: $('file-name').value.trim() || source.split(/[\\/]/).pop(), role: $('file-role').value };
+    const included = state.manifest?.files?.some((file) => file.source === source);
+    if (included) replaceFiles(studio.sourceScan?.files || []);
+    if (edits[source].role === 'main') {
+      const text = $('manifest-editor').value;
+      const name = edits[source].name;
+      const updated = writePackageField(text, 'main_executable', name);
+      if (updated !== text) { $('manifest-editor').value = updated; syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); updatePreview(); }
+    } else if (edits[source].role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable === edits[source].name) {
+      $('file-role').value = 'main';
+      toast('This file is the main app. Choose another main app first, then change this one.', true);
+      return;
+    }
+    markUnsaved();
   }
   async function loadTemplate(id) {
     try {
@@ -475,7 +602,7 @@
   }
   async function scanSource(quiet = false) {
     const root = $('source-root').value.trim();
-    if (!root) { studio.sourceScan = null; $('source-summary').textContent = 'Choose a folder to scan it locally.'; $('include-files').disabled = true; return; }
+    if (!root) { studio.sourceScan = null; studio.selectedFile = null; $('source-summary').textContent = 'Choose a folder to scan it locally.'; $('include-files').disabled = true; renderSourceTree(); return; }
     $('source-summary').textContent = 'Scanning the folder on this build machine…';
     try {
       studio.sourceScan = await invoke('scan_source_folder', { sourceRoot: root });
@@ -483,11 +610,14 @@
       $('source-summary').textContent = count ? `${plural(count, 'file')} · ${bytes(studio.sourceScan.totalBytes)} found locally.` : 'This folder is empty. Add your app files before building.';
       $('include-files').disabled = !count;
       $('include-files').textContent = count ? `Include all files (${count})` : 'Include all files';
+      renderSourceTree();
       if (!quiet && count) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
     } catch (error) {
       studio.sourceScan = null;
+      studio.selectedFile = null;
       $('source-summary').textContent = errorMessage(error);
       $('include-files').disabled = true;
+      renderSourceTree();
     }
     updateConfigureSummary();
     refreshGuide();
@@ -581,7 +711,7 @@
     if (setting.startsWith('package.files') || setting.startsWith('package.manifest') || setting.startsWith('package.asset') || setting.startsWith('package.prerequisites') || setting.startsWith('package.actions') || setting.startsWith('package.update')) return { step: 'package', code: true };
     return { step: 'package', id: setting.split('.').at(-1) };
   }
-  const settingTab = { 'install-as-admin': 'options', 'minimum-windows': 'options', 'target-architecture': 'files', 'install-dir': 'options' };
+  const settingTab = { 'install-as-admin': 'options', 'minimum-windows': 'options', 'target-architecture': 'options', 'install-dir': 'options', 'keep-previous': 'options' };
   function fixSetting(setting) {
     const target = settingTarget(setting);
     if (document.body.dataset.modeLevel === 'expert') {
@@ -1105,10 +1235,10 @@
     const asideWith = (id) => $(id)?.closest('aside') || null;
     return [
       [$('package-section'), $('ide-doc-manifest')],
-      [$('configure-section'), $('ide-doc-build')],
+      [document.querySelector('#files-step .source-panel'), $('ide-files-slot')],
+      [$('signing-details'), $('ide-doc-build')],
       [$('build-result'), $('ide-doc-receipt')],
       [$('receipt-panel'), $('ide-doc-receipt')],
-      [$('files-section'), $('ide-files-slot')],
       [$('builds-section'), $('ide-rec-slot')],
       [asideWith('setup-preview-button'), $('ide-props-slot')],
       [asideWith('review-input'), $('ide-summary-slot')],
@@ -1295,11 +1425,45 @@
     $('browse-output').addEventListener('click', browseOutput);
     $('browse-signing-key').addEventListener('click', browseKey);
     $('create-signing-key').addEventListener('click', createKey);
+    $('source-tree').addEventListener('click', (event) => {
+      const folder = event.target.closest('.tree-folder');
+      if (folder) {
+        folder.classList.toggle('collapsed');
+        const expanded = !folder.classList.contains('collapsed');
+        folder.setAttribute('aria-expanded', String(expanded));
+        const sibling = folder.nextElementSibling;
+        if (sibling?.classList.contains('tree-children')) sibling.classList.toggle('hidden', !expanded);
+        return;
+      }
+      const fileRow = event.target.closest('.tree-file');
+      if (fileRow) selectTreeFile(fileRow.dataset.source);
+    });
+    $('source-tree').addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      const fileRow = event.target.closest('.tree-file');
+      if (fileRow) { event.preventDefault(); selectTreeFile(fileRow.dataset.source); }
+    });
+    $('file-destination').addEventListener('change', applyFileEdit);
+    $('file-name').addEventListener('change', applyFileEdit);
+    $('file-role').addEventListener('change', applyFileEdit);
+    document.querySelectorAll('.subtab[data-subtab]').forEach((button) => {
+      button.addEventListener('click', () => {
+        document.querySelectorAll('.subtab[data-subtab]').forEach((node) => {
+          const on = node === button;
+          node.classList.toggle('active', on);
+          node.setAttribute('aria-selected', String(on));
+        });
+        document.querySelectorAll('.subpanel[id^="subpanel-"]').forEach((panel) => { panel.hidden = panel.id !== `subpanel-${button.dataset.subtab}`; });
+      });
+    });
+    $('shortcut-code-button').addEventListener('click', () => {
+      window.AppWrapStudio?.go?.('texts');
+      setEditorMode('toml');
+      toast('Shortcuts are declared in the definition’s [[install.shortcuts]] sections. Edit them here as code.');
+    });
     $('include-files').addEventListener('click', () => {
       if (!studio.sourceScan?.files.length) return;
-      const text = $('manifest-editor').value;
-      const component = $('manifest-format').value === 'json' ? (JSON.parse(text).components?.[0]?.id || 'core') : (text.match(/\[\[components\]\]\s*\nid\s*=\s*"([^"]+)"/)?.[1] || 'core');
-      replaceFiles(studio.sourceScan.files, component);
+      replaceFiles(studio.sourceScan.files, currentComponent());
       toast(`Added ${plural(studio.sourceScan.files.length, 'file')} to the editable package definition.`);
     });
     $('copy-output-path').addEventListener('click', () => copyText($('output-path').value, 'Output path copied.'));

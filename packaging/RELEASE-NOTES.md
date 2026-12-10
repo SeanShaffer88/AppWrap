@@ -1,9 +1,9 @@
 # AppWrap v1.12.0
 
-Design release: the desktop studio is rebuilt as an original, bespoke
-property-sheet interface in the classic Windows Install Creator tradition —
-menu bar, icon toolbar, six pages, and a status bar — while sharing the
-same compiler/runtime, package format, and offline guarantees as before.
+Design release: the desktop studio is rebuilt as an original dark interface —
+an AppWrap-branded workspace in the spirit of a modern design tool — while
+sharing the same compiler/runtime, package format, and offline guarantees as
+before.
 
 ## Included
 
@@ -13,19 +13,18 @@ same compiler/runtime, package format, and offline guarantees as before.
 
 ## Changed
 
-- **Classic Install Creator-style studio shell (bespoke, original).** Menu bar (File/View/Tools/Help), icon toolbar (New, Open, Save, Test, Review &amp; build, Help), six pages in classic raised tabs — **Files → Wizard Texts → Window → Options → Uninstaller → Build** — and an etched status bar. The design uses no third-party artwork, icons, logos, or branding; the ClickTeam screens served purely as visual references. AppWrap identity throughout.
-- **Basic mode hand-holding is now built into the pages.** The package page carries an inline 5-item checklist (name, version, description, publisher, validation) and the Files page a 3-item checklist (source folder scanned, output path, signing key), with live "n of N" counters and done-state icons. In Basic mode the **Files** and **Build** tabs stay locked until the package gate passes; Build additionally requires the review to be clear. Expert mode keeps every page available.
-- **Window title** is now `AppWrap Install Creator`.
-- **Workspace layout chooser** (Studio default, Wide Canvas, Two-Pane Split, Focus Mode) moved into the View menu; it is not removed.
-- **Theme presentation renamed without touching stored settings.** Preferences now offers Classic, Porcelain, Graphite, and Mocha; previously stored values (`nord`, `dracula`, `catppuccin`, `light`) remain valid and map onto the same faces. AppWrap also honors the Windows high-contrast setting (`forced-colors`).
-- **Accessibility and keyboard hardening.** Arrow-key/Home/End navigation with roving focus for the tab strip and the Files sub-tab strip; dialogs trap focus and restore it on close (the confirm dialog retains its trap instead of losing it after one keypress); menus open on hover, close on outside click and Escape.
-- **Fixed a boot crash in `app.js`** (`$('mode-label')` — the element was removed with the old chrome but still written to), a pair of `[hidden]` vs `display` conflicts (installer and dialog views could paint), and contrast failures on Graphite/Mocha primary buttons (WCAG 2.1 AA gate).
-- **Wizard Pages list** on the Wizard Texts page now explains the selected screen (Welcome, License, Components, Location, Ready, Progress, Finish), and a missing license page still hides itself at runtime as before.
+- **AppWrap Dark, a bespoke dark interface.** The studio now opens as a frameless window: an AppWrap cube logo and wordmark in the title bar with the project name and window controls (minimize, maximize/restore, close); a flat toolbar with New, Open, Save, Preview, and Test plus a "More actions" overflow menu (Basic/Expert mode, workspace layout, checks, preferences, about, exit); a text tab strip — **Files, Wizard Texts, Appearance, Options, Uninstaller, PortableApps, Build** — with an amber active indicator; and a full-width output dock with a Setup / PAF / Both target selector, the output file names, and an amber **Build installer** action. No third-party artwork, icons, or branding is used; the design is original to AppWrap.
+- **Files page rebuilt around a real source tree.** Adding a folder scans it locally (symlink-skipping, 10,000-file cap) and renders a collapsible tree — folders with chevrons and file counts, files with page icons. Selecting a file fills **File options** (General / Shortcuts / Run sub-tabs): destination root (App folder, per-user app data, Program data, Program Files), file name, file role (Main app sets `main_executable`), the source folder, and a teal "File found." confirmation. In Basic mode a checklist stays inline; the Files and Build tabs stay locked until the package passes validation.
+- **Output dock.** Setup builds are the supported path. **PAF** and **Both** are shown disabled, and the **PortableApps** tab is a labeled preview of the planned PortableApps Builder (PAF-only badge, inert form, illustrative wizard mock) — the builder itself lands in a later release and builds nothing today.
+- **Single built-in look.** Preferences no longer pretend to ship Classic/Porcelain/Graphite/Mocha themes; **AppWrap Dark** is the built-in theme. Stored legacy theme values still open the studio. Theme JSON/CSS file loaders remain, and AppWrap honors the Windows high-contrast setting (`forced-colors`).
+- **Accessibility and keyboard hardening.** Focus-trapping dialogs, Escape handling, arrow/Home/End navigation with roving focus on tab strips, an AA WCAG 2.1 contrast gate re-baselined on the dark palette (body/muted text on every surface, amber on panels, teal success, selected-row text), and the static accessibility gate — all wired into CI.
+- **Fixed a boot crash in `app.js`** (an element removed with the old chrome was still written to), `[hidden]` vs `display` conflicts, and stale wiring left over from the classic chrome.
+- **Wizard Pages list** on the Wizard Texts page still explains the selected screen, and a missing license page still hides itself at runtime as before.
 
 ## Verification
 
-- `node --check` on the shipped frontend; the static accessibility gate and the WCAG 2.1 AA contrast gate (themed token blocks including the alias namespaces, plus a forced-colors block) pass in CI scope; screenshots were **not** re-measured on this branch — see below.
-- A JSDOM smoke harness runs the real `index.html` + `studio.js` + `app.js`: first-run wizard → layout picker, Wizard Texts as the default page, Basic-mode tab/build locking, checklist counters following field input, menus, dialogs, theme switching, and the gated build path — ~44 assertions, no script errors.
+- `node --check` on the shipped frontend; the static accessibility gate and the WCAG 2.1 AA contrast gate (AppWrap Dark token block plus a forced-colors block) pass.
+- A JSDOM smoke harness runs the real `index.html` + `studio.js` + `app.js`: first-run wizard → layout picker, Wizard Texts as the default page, Basic-mode tab/build locking, checklist counters following field input, the overflow menu, dialogs, the gated build path, the Files tree/sub-tab/File-found behavior, the disabled PortableApps preview, and the output dock — ~60 assertions, no script errors.
 - **Honest limits (unchanged in substance):** the redesigned layout has not yet had a real-Chromium/WebView2 pass on this branch (no browser is runnable in the build sandbox), interactive installer UI, lifecycle on clean Windows 10/11, elevation, rollback/update flows, PAF upgrade behavior, and Authenticode remain unqualified; the importer shipped in v1.11.0 is automation-verified only. See `docs/VERIFICATION.md` and `docs/ui-layout.md` for what was and was not exercised.
 
 ## Engineering safeguards
