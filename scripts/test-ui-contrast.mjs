@@ -75,6 +75,8 @@ const pairs = [
   ['--teal', '--panel'],
   ['--teal', '--sunken'],
   ['--selection-text', '--row-selected'],
+  ['--stage-active-text', '--stage-active-bg'],
+  ['--stage-active-desc', '--stage-active-bg'],
 ];
 
 let failures = 0;

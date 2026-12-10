@@ -652,6 +652,20 @@ Layout-critical fixes found after the redesign pass:
   toggles) now exist; `.build-phases li.active/.complete` (likewise) are
   styled.
 
+Craft pass (same branch, after the user chose "keep the classic layout,
+raised to the mockups' finish" over restoring the dark mockup look): the whole
+chrome was pushed toward the reference screens' fit-and-finish without changing
+the classic brief or structure — panel headers now carry a rule under the
+group-box label, toolbar buttons have subtle always-on chrome, inputs get a
+faint recessed shadow, chrome bands (menubar/toolbar/output dock/status bar)
+open with an etched top highlight, active stage and tab items use a soft blue
+selection with an inset accent edge (Explorer NavView style, AA-checked tokens
+`--stage-active-*`), tree selection is a soft Explorer-style pill instead of a
+solid fill, primary/dock buttons use a raised classic gradient, and the
+installer preview card reads as a white hero card with a soft shadow. The AA
+gate gained the two new `--stage-active-*` pairs (16 checks total). All static
+gates still pass; pixels remain unverified from this sandbox.
+
 Verification envelope (unchanged honesty rules): `node --check` on
 `ui/studio.js`/`ui/app.js`; static a11y gate; AA contrast gate; JSDOM smoke
 (~60 assertions) and the Tauri-stubbed tree-check harness (20/20); Python

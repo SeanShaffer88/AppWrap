@@ -13,7 +13,13 @@ records and are unchanged.
 - `node scripts/test-ui-contrast.mjs` — pass, re-baselined on the new **Classic Desktop**
   token block (text/muted on `--bg`, `--panel`, `--panel-2`, `--sunken`; white on
   `--amber`/`--amber-hover`; `#0067b8` accent on panel/sunken; `#107c10` success on
-  panel/sunken; selected-row text; forced-colors block retained).
+  panel/sunken; selected-row text; the two `--stage-active-*` pairs introduced by the
+  craft pass; forced-colors block retained). 16 pairs total.
+- Craft pass (same branch): panel header rules, always-on toolbar chrome, recessed
+  input shadows, etched chrome-band highlights, soft Explorer-style selection for the
+  stage list and file tree, raised classic button gradients, white hero preview card.
+  Re-verified with the full static suite (a11y, contrast, JSDOM smoke, tree-check,
+  packaging test, CSS parse check, base-layer cascade check). Tokens remain literal hex.
 - `node /home/user/ui-smoke/smoke.mjs` — pass, ~60 assertions updated for the new
   shell (Project launch stage, wizard footer stage indicator and Back-disabled state,
   footer Next gated by Basic mode, File menu replacing the overflow menu, Shortcuts
