@@ -878,6 +878,20 @@ body[data-mode-level="basic"] .expert-only:not([open]) > summary .status-pill { 
 .recommendations { display: flex; flex-direction: column; gap: 8px; }
 .receipt-summary { font-size: 11px; }
 
+
+/* ───────────────────────── Remaining studio components ───────────────────────── */
+.build-console { display: flex; flex-direction: column; }
+.build-summary-panel { min-width: 0; }
+.ide-docs { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.ide-diagnostics-flash { animation: diag-flash 900ms ease; }
+@keyframes diag-flash { 0% { background: var(--amber-soft); } 100% { background: transparent; } }
+.step-list { display: flex; flex-direction: column; gap: 6px; list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.uninstaller-panel { max-width: 820px; }
+.visual-form .span-2 { grid-column: span 2; }
+.wizard-preview { position: relative; }
+.recommendations-panel { min-width: 0; }
+.menu-button { /* overflow toggle — visual styling comes from .toolbar-button */ }
+
 /* [hidden] must win over component display rules */
 .installer-view[hidden], .ide-view[hidden], .compiler-view[hidden], .dialog-backdrop[hidden], .tab-page[hidden], .subpanel[hidden], .ide-doc[hidden], .menu-popup[hidden], #health-dashboard[hidden], #installer-log[hidden], #receipt-panel[hidden] { display: none; }
 
