@@ -5,9 +5,9 @@ It is deliberately compact: the menu bar, toolbar, tab bar, property pages,
 and status bar all remain usable by scrolling instead of requiring a large
 desktop window.
 
-## The Classic Desktop wizard (unreleased rework — December 2026)
+## The Classic Desktop wizard (v1.13.0)
 
-On `arena/325b62c6-appwrap` the studio was reorganized again, this time as an
+In v1.13.0 the studio was reorganized again (branch `arena/325b62c6-appwrap`), this time as an
 **original classic Windows desktop setup-compiler application**: a 30px frameless
 caption bar (AppWrap logo, title, project, window controls), a flat classic menu bar
 (File/View/Tools/Help) and compact toolbar (New/Open/Save, Preview/Test, Build, Help)

@@ -542,6 +542,27 @@ described in section 12 was therefore replaced, not restyled:
 - Assets: AppWrap-v1.12.0-x64-Sample-Setup.exe f0107851220aa1e9cc1dee94e3067288a2ed5728ae41055945a262c08d97be12
 - Full evidence: docs/VERIFICATION.md (v1.12.0), packaging/RELEASE-NOTES.md.
 
+## v1.13.0 release — classic wizard rework ships
+
+- v1.13.0 publishes the Classic Desktop wizard redesign (§14 and §13-era
+  history retained): caption bar + classic menu bar (File/View/Tools/Help) +
+  compact toolbar; left "Setup stages" navigation (Project, Files,
+  Installation Options, Appearance, Welcome & Text Pages, Shortcuts,
+  Uninstaller, Build & Test, inert PortableApps preview); right work area;
+  bottom strip with the wizard footer (Back/Next/Cancel — "Build installer"
+  replaces Next on Build & Test), the output dock, and the recessed status bar.
+- Payload semantics unchanged relative to v1.12.0; v1.13.0 is a design
+  release and is published without Authenticode (no certificate is available);
+  the Setup and Sample overlays use Ed25519. Release notes:
+  packaging/RELEASE-NOTES.md (v1.13.0). Mechanics: cut from tag v1.13.0 by
+  .github/workflows/release-v1.13.0.yml (Windows MSVC build, CLI/MCP smoke,
+  portable-launcher lifecycle, overlay inspection, three-asset publish, then
+  this file receives the auto-generated record with SHA-256 digests);
+  verify-release.yml is dispatched with the published hashes afterwards.
+- Verification remains static-only for the redesigned chrome (no Chromium /
+  WebView2 / Windows pixel pass): see packaging/RELEASE-NOTES.md,
+  docs/VERIFICATION.md (v1.13.0 section), docs/ui-layout.md.
+
 ## 14. Classic Desktop: the wizard-based studio (unreleased, same branch)
 
 After v1.12.0 shipped (AppWrap Dark), the December 10, 2026 instruction asked

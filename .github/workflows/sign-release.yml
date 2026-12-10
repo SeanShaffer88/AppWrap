@@ -3,7 +3,7 @@ name: Sign release artifacts
 # Reusable, secret-gated Authenticode signing for AppWrap release artifacts.
 # Nothing is signed and nothing succeeds silently when the signing secrets are
 # missing: the job fails with an explicit message. v1.3.1, v1.4.0,
-# v1.5.0, v1.6.0, v1.7.0, v1.8.0, v1.9.0, v1.10.0, v1.11.0 and v1.12.0 were published unsigned; see docs/RELEASE-SIGNING.md before wiring this into a release.
+# v1.5.0, v1.6.0, v1.7.0, v1.8.0, v1.9.0, v1.10.0 through v1.13.0 were published unsigned; see docs/RELEASE-SIGNING.md before wiring this into a release.
 
 on:
   workflow_call:

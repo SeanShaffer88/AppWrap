@@ -107,6 +107,11 @@ jobs:
   interface). The installer payload semantics are unchanged relative to
   v1.11.0; the redesign was verified by static gates and a JSDOM smoke
   harness only — see docs/VERIFICATION.md and docs/ui-layout.md.
+- v1.13.0 is a design release (the Classic Desktop wizard: caption bar,
+  classic menu bar + toolbar, Setup stages list, Back/Next/Cancel/Build
+  footer). The installer payload semantics are unchanged relative to
+  v1.12.0; the redesign was verified by static gates and a JSDOM smoke
+  harness only — see docs/VERIFICATION.md and docs/ui-layout.md.
 
 ### v1.9.0
 

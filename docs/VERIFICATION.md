@@ -2,11 +2,12 @@
 
 Last updated: 2026-12-09.
 
-## Unreleased classic-wizard rework (branch `arena/325b62c6-appwrap`, 2026-12-10)
+## v1.13.0 release (classic wizard, branch `arena/325b62c6-appwrap`)
 
-No release, tag, or publish is authorized for this rework; this section documents
-static verification only. The v1.12.0 and earlier sections below/above are historical
-records and are unchanged.
+Static verification of the v1.13.0 classic-wizard rework on the release branch;
+the v1.12.0 and earlier sections below are historical records and are unchanged.
+The publish evidence for v1.13.0 (asset SHA-256 digests, run, tag, commit) is recorded
+automatically in docs/DEVELOPMENT-NOTES.md by the release workflow after publishing.
 
 - `node --check ui/studio.js ui/app.js` — pass.
 - `node scripts/test-ui-a11y.mjs` — pass (static accessibility gate).
