@@ -60,7 +60,7 @@ Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls
 
 #### Switch from an existing compiler
 
-Make it easy to switch from any installer compiler, even when AppWrap cannot open its project files. Keep one migration review with two ways to start:
+Make it easy to switch from any installer compiler, even when AppWrap cannot open its project files. See the [migration source map](docs/MIGRATION-SOURCES.md) for planned paths and limits. Keep one migration review with two ways to start:
 
 - **Import a supported project.** Build on the current importer. Show what came across, what needs a decision, and the original setting or line that caused the warning. Prioritize a safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path.
 - **Start with what you have.** If AppWrap cannot import the project, guide the developer from their app folder, build output, or file list. If they have only the old installer, show what AppWrap can inspect without running it. Say what it cannot recover, and ask the developer to supply anything essential. Never run imported scripts or guess missing settings.
