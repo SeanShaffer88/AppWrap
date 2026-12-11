@@ -1,0 +1,61 @@
+# Migration Assistant
+
+Use the Migration Assistant to review an existing installer project. It reads
+the project. It does not run the old installer or any code in the project.
+
+## Choose the project type
+
+| Project | What AppWrap can do |
+| --- | --- |
+| Inno Setup (`.iss`) | Review a supported part of the project and write an AppWrap draft. It reports settings and code it cannot convert. |
+| InstallForge (XML `.ifp`, project format 2.0) | Show the product name, version, publisher, default installation path, file and folder entries, and settings to review. It does not write a manifest or open the listed files. |
+| Other formats, or only an old setup file | Start with the app folder or build output. Check the old settings alongside the new project rather than guessing. |
+
+For an InstallForge review:
+
+```powershell
+AppWrap.exe --cli import .\MyApp.ifp --report .\installforge-review.json --json
+```
+
+AppWrap chooses the InstallForge reader for a `.ifp` filename. Use
+`--from installforge` to select it explicitly. Keep the report path new. The
+command does not replace an existing file. The other paths in the project
+are shown as written, including variables and folders. This does not prove
+the files exist or that the install path is correct.
+
+Open older binary `.ifp` files in InstallForge and save an XML copy before
+you try again. AppWrap does not convert InstallForge commands, registry
+changes, prerequisites, license or serial checks, or updater behavior.
+Use the review to rebuild the settings that your package needs.
+
+## Save the Inno Setup draft
+
+```powershell
+AppWrap.exe --cli import .\MyApp.iss --output .\draft.toml --report .\import-review.json --json
+```
+
+Choose two different paths that do not already exist. AppWrap saves the
+report first. If it cannot save the draft, the report remains available.
+A report can show that a draft is not ready even if the command writes it.
+
+## Read the result
+
+- **0:** AppWrap produced a draft with no blocked settings found. Review
+  it and test on Windows. It is not proof of a safe upgrade.
+- **6:** Manual work remains. An InstallForge review always needs manual
+  work because it does not make a project.
+- **7:** Stop. The report identifies a feature or section that needs
+  review before you continue.
+
+After you make an AppWrap project, test a clean install and an upgrade
+from the exact old package on a disposable Windows machine. Check that
+your data survives, only one app entry appears, and uninstall works.
+
+## Format evidence
+
+The [InstallForge release notes](https://docs.installforge.net/release-notes/)
+document the switch to XML. The [quick start guide](https://docs.installforge.net/getting-started/quick-start-guide/#program-files)
+explains the file list and default path. XML structure was checked against
+[an InstallForge 1.5.0 project](https://github.com/luomus/bird-identification/blob/89c4f4d08da5d1d6b9854d3f9f20d02cbf8bade5/app/app.ifp)
+and [an InstallForge 1.6.1 project](https://github.com/tobfd/vocabulary_trainer/blob/6255bfd0c3413d0ec6fcb53c9141412f271b3092/installer/main.ifp).
+Test fixtures are original, small samples. Neither external project was run.
