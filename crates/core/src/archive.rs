@@ -829,44 +829,69 @@ fn lexical_normalize(path: &std::path::Path) -> PathBuf {
     normalized
 }
 
+/// Joins a validated archive-relative path onto `root` and proves the result
+/// stays inside `root` on disk, not just lexically.
+///
+/// The nearest *existing* ancestor of the destination is canonicalized, so a
+/// junction or symlink planted anywhere below `root` (even one whose own
+/// children do not exist yet) is resolved before the containment check. A
+/// destination that is itself a link or reparse point is refused outright so
+/// writes cannot be redirected through it. When `root` does not exist (a
+/// dry-run), nothing below it can exist either and a lexical check suffices.
 pub fn safe_join(root: impl AsRef<Path>, relative: &str) -> Result<PathBuf> {
     validate_archive_path(relative)?;
     let root = root.as_ref();
     let joined = root.join(relative.replace('/', &std::path::MAIN_SEPARATOR.to_string()));
-    let parent = joined
-        .parent()
-        .ok_or_else(|| Error::Validation("invalid destination".into()))?;
-    match root.canonicalize() {
-        Ok(root_full) => {
-            if !parent.exists() {
-                // `relative` is already validated to be free of traversal,
-                // so a missing parent cannot escape the root.
-                return Ok(joined);
-            }
-            let parent_full = parent.canonicalize().context(parent)?;
-            if !parent_full.starts_with(&root_full) {
-                return Err(Error::Validation(
-                    "destination escapes the installation root".into(),
-                ));
-            }
-            Ok(joined)
-        }
+    let escapes = || Error::Validation("destination escapes the installation root".into());
+    let root_full = match root.canonicalize() {
+        Ok(full) => full,
         Err(_) => {
-            // The root does not exist (yet) — as in a dry-run, where the
-            // staging and install directories are never created. Fall back
-            // to lexical normalization for the containment check; `relative`
-            // is validated, and lexical normalization is deterministic, so a
-            // prefix comparison here is equally sound.
-            let root_full = lexical_normalize(root);
-            let parent_full = lexical_normalize(parent);
-            if !parent_full.starts_with(&root_full) {
-                return Err(Error::Validation(
-                    "destination escapes the installation root".into(),
-                ));
+            // `relative` is validated free of traversal and the root is
+            // absent, so lexical normalization is exact here.
+            if !lexical_normalize(&joined).starts_with(lexical_normalize(root)) {
+                return Err(escapes());
             }
-            Ok(joined)
+            return Ok(joined);
+        }
+    };
+    if let Ok(metadata) = std::fs::symlink_metadata(&joined) {
+        if is_link_or_reparse(&metadata) {
+            return Err(Error::Validation(format!(
+                "destination '{relative}' is a link or reparse point"
+            )));
         }
     }
+    // Walk up from the destination's parent to the nearest entry that exists
+    // (it may be a dangling link, which canonicalize then rejects).
+    let mut ancestor = joined
+        .parent()
+        .ok_or_else(|| Error::Validation("invalid destination".into()))?;
+    while std::fs::symlink_metadata(ancestor).is_err() {
+        ancestor = match ancestor.parent() {
+            Some(parent) if parent.starts_with(root) => parent,
+            _ => return Err(escapes()),
+        };
+    }
+    let ancestor_full = ancestor.canonicalize().map_err(|_| escapes())?;
+    if !ancestor_full.starts_with(&root_full) {
+        return Err(escapes());
+    }
+    Ok(joined)
+}
+
+fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn payload_archive_path(destination: &str) -> Result<String> {
@@ -1224,6 +1249,61 @@ mod tests {
         std::fs::write(&marked, bytes).unwrap();
         assert!(has_overlay(&marked).unwrap());
         assert!(read_overlay(&marked).is_err());
+    }
+
+    /// Creates a directory link at `link` pointing to `target`: a junction on
+    /// Windows (no privilege needed) or a symlink elsewhere.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn safe_join_rejects_link_below_root_with_missing_children() {
+        // A junction inside the root whose children do not exist yet used to
+        // skip the containment check entirely.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        link_dir(&outside, &root.join("evil"));
+        assert!(safe_join(&root, "evil/new/dir/payload.dll").is_err());
+        assert!(safe_join(&root, "evil/payload.dll").is_err());
+        assert!(!outside.join("new").exists());
+    }
+
+    #[test]
+    fn safe_join_rejects_destination_that_is_a_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let inside = root.join("real");
+        std::fs::create_dir_all(&inside).unwrap();
+        // Even a link that resolves inside the root is refused as a write
+        // target, since writes would follow it.
+        link_dir(&inside, &root.join("alias"));
+        assert!(safe_join(&root, "alias").is_err());
+        assert!(safe_join(&root, "real/file.txt").is_ok());
+    }
+
+    #[test]
+    fn safe_join_accepts_missing_children_below_real_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let joined = safe_join(&root, "app/new/deeper/file.txt").unwrap();
+        assert!(joined.starts_with(&root));
     }
 
     #[test]

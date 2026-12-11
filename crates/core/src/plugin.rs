@@ -34,8 +34,13 @@ pub fn validate_plugin_file(
     definition: &PluginDefinition,
     path: impl AsRef<std::path::Path>,
 ) -> Result<()> {
-    let path = path.as_ref();
-    let actual = sha256_file(path)?;
+    validate_plugin_digest(definition, &sha256_file(path.as_ref())?)
+}
+
+/// Checks an already-computed SHA-256 of the plugin image against the
+/// manifest. Loaders hash through a locked handle and call this, so the bytes
+/// that were verified are the bytes that get loaded.
+pub fn validate_plugin_digest(definition: &PluginDefinition, actual: &[u8; 32]) -> Result<()> {
     if hex::encode(actual) != definition.sha256.to_ascii_lowercase() {
         return Err(Error::Integrity(format!(
             "plugin '{}' hash mismatch",

@@ -262,6 +262,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     )?;
     validate_install_root(&paths.root, &loaded.manifest)?;
     request.install_root = Some(paths.root.clone());
+    // Lock down per-machine state before the journal or receipt in it is
+    // trusted: a standard user can pre-create folders under %ProgramData%.
+    executor.secure_state(&paths)?;
     let _mutex = platform::acquire_instance_mutex(
         &loaded.manifest.package.id,
         scope == InstallScope::PerMachine,
@@ -649,6 +652,9 @@ fn extract_payload(
     // animates identically for live installs and dry-runs.
     let extracted =
         executor.extract_archive(&paths.staging, reader, cipher, &selected, &callback)?;
+    // Staged scripts, executables, and plugins run next (elevated for
+    // per-machine installs); refuse anything swapped in since extraction began.
+    executor.verify_staging(paths)?;
     health.record(
         HealthLevel::Good,
         "extract",
@@ -1242,6 +1248,9 @@ pub fn uninstall(
         ));
     }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
+    // The receipt chooses which folder uninstall deletes and staging holds the
+    // uninstall scripts; neither is trusted until per-machine state is secured.
+    executor.secure_state(&paths)?;
     let mut paths = paths;
     let receipt: InstallReceipt = policy::load_validated_receipt(
         &paths.receipt(),
@@ -1395,6 +1404,8 @@ pub fn rollback_to(
         ));
     }
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
+    // Backups are copied back into the install root; secure them first.
+    executor.secure_state(&paths)?;
     let source = paths.version_backup(target);
     if !source.is_dir() {
         return Err(Error::message(
