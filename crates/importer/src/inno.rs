@@ -1970,6 +1970,7 @@ impl Converter {
             converted: self.summary,
             manifest_valid,
             manifest: manifest_text,
+            installforge_review: None,
             findings,
         }
     }
