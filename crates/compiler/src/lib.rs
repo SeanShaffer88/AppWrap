@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use appwrap_core::archive::{
-    append_overlay, asset_archive_path, payload_archive_path, ArchiveWriter,
+    append_overlay, asset_archive_path, payload_archive_path, read_overlay, ArchiveCipher,
+    ArchiveReader, ArchiveWriter,
 };
 use appwrap_core::crypto::{hardware_key, parse_signing_key};
 use appwrap_core::error::IoContext;
@@ -151,6 +152,17 @@ pub fn compile_text_with_progress(
     let archive_path = output_parent.join(format!(".appwrap-{work_id}.awpkg"));
     let payload_path = output_parent.join(format!(".appwrap-{work_id}.payload"));
     let temporary_output = output_parent.join(format!(".appwrap-{work_id}.exe"));
+    let temporary_record = output_parent.join(format!(".appwrap-{work_id}.build.tmp"));
+    // Removed on every exit path, so a failed or rejected build leaves only
+    // the previous installer behind. A crash leaves them for Studio's
+    // interrupted-build recovery, which matches the `.appwrap-<pid>-` prefix.
+    let _work_files = WorkFiles(vec![
+        archive_path.clone(),
+        payload_path.clone(),
+        temporary_output.clone(),
+        temporary_record.clone(),
+    ]);
+    let verify_cipher: Option<ArchiveCipher> = cipher.clone();
     let mut writer = ArchiveWriter::new(
         &payload_path,
         manifest.compression.algorithm,
@@ -229,12 +241,20 @@ pub fn compile_text_with_progress(
         &signing_key,
         &options.key_id,
     )?;
+    progress("verifying-output");
+    // Prove the finished installer is sound before it can replace a previous
+    // one: the signature verifies under the key used here, the embedded
+    // archive is the one just written, and every chunk hash checks out.
+    verify_built_installer(
+        &temporary_output,
+        &signing_key.verifying_key().to_bytes(),
+        &built.archive_hash,
+        verify_cipher.as_ref(),
+    )?;
     let output_hash = sha256_file(&temporary_output)?;
     let output_bytes = fs::metadata(&temporary_output)
         .context(&temporary_output)?
         .len();
-    publish_atomic(&temporary_output, &options.output, options.overwrite)?;
-    progress("writing-receipt");
     let build_record_path = options.output.with_extension("build.json");
     let record = BuildRecord {
         schema_version: 1,
@@ -257,8 +277,14 @@ pub fn compile_text_with_progress(
         payload_bytes: manifest.files.iter().filter_map(|file| file.size).sum(),
         inputs: input_records.clone(),
     };
+    // The record is written before publishing and moved into place right
+    // after, so the window in which installer and record disagree is a
+    // single rename; Studio's recovery reports a build stopped in it.
     let record_json = serde_json::to_vec_pretty(&record)?;
-    fs::write(&build_record_path, record_json).context(&build_record_path)?;
+    fs::write(&temporary_record, record_json).context(&temporary_record)?;
+    progress("writing-receipt");
+    publish_atomic(&temporary_output, &options.output, options.overwrite)?;
+    fs::rename(&temporary_record, &build_record_path).context(&build_record_path)?;
     let _ = fs::remove_file(&archive_path);
     progress("complete");
     Ok(CompileResult {
@@ -368,6 +394,37 @@ fn safe_source(root: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+/// Temporary build files, deleted when the build returns.
+struct WorkFiles(Vec<PathBuf>);
+
+impl Drop for WorkFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn verify_built_installer(
+    installer: &Path,
+    public_key: &[u8; 32],
+    archive_hash: &[u8; 32],
+    cipher: Option<&ArchiveCipher>,
+) -> Result<()> {
+    let overlay = read_overlay(installer)?;
+    if !overlay.verify_signature(&[*public_key])? {
+        return Err(Error::Integrity(
+            "the built installer is not signed by the selected key".into(),
+        ));
+    }
+    if &overlay.archive_hash != archive_hash {
+        return Err(Error::Integrity(
+            "the built installer does not embed the archive that was just written".into(),
+        ));
+    }
+    ArchiveReader::open_overlay(installer, &overlay)?.verify(cipher, None)
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
@@ -461,6 +518,117 @@ mod tests {
             reader.read_file("payload/app/App.exe", None).unwrap(),
             b"demo payload"
         );
+    }
+
+    fn fixture(temp: &Path) -> CompileOptions {
+        let source = temp.join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("App.exe"), b"demo payload").unwrap();
+        fs::write(source.join("extras.txt"), b"extras dem").unwrap();
+        fs::write(temp.join("runtime.exe"), b"MZ-runtime-template").unwrap();
+        let manifest_path = temp.join("package.toml");
+        fs::write(&manifest_path, include_str!("../../../tests/minimal.toml")).unwrap();
+        let key_path = temp.join("signing.key");
+        keygen(&key_path, false).unwrap();
+        CompileOptions {
+            manifest_path,
+            source_root: source,
+            output: temp.join("out").join("Demo-Setup.exe"),
+            runtime_template: temp.join("runtime.exe"),
+            signing_key: key_path,
+            key_id: "test".into(),
+            hardware_id: None,
+            hardware_secret: None,
+            overwrite: true,
+        }
+    }
+
+    fn work_files(folder: &Path) -> Vec<String> {
+        fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect()
+    }
+
+    #[test]
+    fn rebuild_publishes_installer_and_record_and_leaves_no_work_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let output = options.output.clone();
+        compile(options.clone()).unwrap();
+        let phases = std::cell::RefCell::new(Vec::new());
+        let manifest = fs::read_to_string(&options.manifest_path).unwrap();
+        let result =
+            compile_text_with_progress(options.clone(), &manifest, ManifestFormat::Toml, |phase| {
+                phases.borrow_mut().push(phase)
+            })
+            .unwrap();
+        let phases = phases.into_inner();
+        let verify = phases.iter().position(|phase| *phase == "verifying-output");
+        let publish = phases.iter().position(|phase| *phase == "writing-receipt");
+        assert!(verify.is_some() && verify < publish, "{phases:?}");
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&result.build_record).unwrap()).unwrap();
+        assert_eq!(record["output_sha256"], result.sha256);
+        assert_eq!(hex::encode(sha256_file(&output).unwrap()), result.sha256);
+        assert!(work_files(output.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_previous_installer_and_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let output = options.output.clone();
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&output).unwrap();
+        let record = fs::read(&first.build_record).unwrap();
+        // The second build fails partway: a payload file vanished.
+        fs::remove_file(options.source_root.join("extras.txt")).unwrap();
+        assert!(compile(options.clone()).is_err());
+        assert_eq!(fs::read(&output).unwrap(), installer);
+        assert_eq!(fs::read(&first.build_record).unwrap(), record);
+        assert!(work_files(output.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn verification_rejects_an_installer_signed_by_another_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let result = compile(options.clone()).unwrap();
+        let other = parse_signing_key(&{
+            let path = temp.path().join("other.key");
+            keygen(&path, false).unwrap();
+            path
+        })
+        .unwrap();
+        let overlay = read_overlay(&result.output).unwrap();
+        let error = verify_built_installer(
+            &result.output,
+            &other.verifying_key().to_bytes(),
+            &overlay.archive_hash,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("not signed by the selected key"));
+        let correct = hex::decode(&result.public_key).unwrap();
+        let mut wrong_archive = overlay.archive_hash;
+        wrong_archive[0] ^= 1;
+        assert!(verify_built_installer(
+            &result.output,
+            &correct.clone().try_into().unwrap(),
+            &wrong_archive,
+            None
+        )
+        .is_err());
+        verify_built_installer(
+            &result.output,
+            &correct.try_into().unwrap(),
+            &overlay.archive_hash,
+            None,
+        )
+        .unwrap();
     }
 
     #[test]

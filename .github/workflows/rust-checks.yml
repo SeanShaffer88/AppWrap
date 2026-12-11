@@ -57,6 +57,7 @@ jobs:
         run: |
           node --check ui/app.js
           node --check ui/studio.js
+          node --check ui/project.js
           node --check scripts/dev-server.mjs
 
   windows-workspace:

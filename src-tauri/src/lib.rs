@@ -229,7 +229,16 @@ async fn compile_package(
         let format = parse_format(&request.format)?;
         let manifest_path =
             PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
-        appwrap_compiler::compile_text_with_progress(
+        // The journal exists only while this build runs. If Studio dies
+        // mid-build, the next launch reports the interrupted step, removes the
+        // temporary files, and restores a half-replaced installer.
+        let store = appwrap_core::studio_project::ProjectStore::default_location().ok();
+        let journal = std::sync::Mutex::new(
+            store
+                .as_ref()
+                .and_then(|store| store.begin_build(Path::new(&request.output)).ok()),
+        );
+        let result = appwrap_compiler::compile_text_with_progress(
             appwrap_compiler::CompileOptions {
                 manifest_path,
                 source_root: request.source_root.into(),
@@ -244,10 +253,20 @@ async fn compile_package(
             &request.manifest_text,
             format,
             |stage| {
+                if let (Some(store), Ok(mut guard)) = (store.as_ref(), journal.lock()) {
+                    if let Some(journal) = guard.as_mut() {
+                        let _ = store.update_build_phase(journal, stage);
+                    }
+                }
                 let _ = app.emit("build://progress", stage);
             },
-        )
-        .map_err(|error| error.to_string())
+        );
+        if let (Some(store), Ok(guard)) = (store.as_ref(), journal.lock()) {
+            if let Some(journal) = guard.as_ref() {
+                store.end_build(journal);
+            }
+        }
+        result.map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -607,6 +626,13 @@ pub fn run() {
             studio::open_output_folder,
             studio::save_build_receipt,
             studio::verify_build_receipt,
+            studio::studio_open_project,
+            studio::studio_save_project,
+            studio::studio_write_draft,
+            studio::studio_discard_draft,
+            studio::studio_recovery_status,
+            studio::studio_known_good,
+            studio::choose_save_file,
             validate_manifest,
             compile_package,
             load_package,

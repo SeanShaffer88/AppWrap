@@ -3,12 +3,13 @@
 /* Guided studio orchestration. Compiler and installer behavior stays in app.js/Rust. */
 (() => {
   const steps = ['package', 'configure', 'review', 'build'];
-  const phaseOrder = ['validating', 'reading-inputs', 'compressing-archive', 'signing', 'writing-receipt'];
+  const phaseOrder = ['validating', 'reading-inputs', 'compressing-archive', 'signing', 'verifying-output', 'writing-receipt'];
   const phaseLabels = {
     validating: 'Validating the package and build settings',
     'reading-inputs': 'Reading and hashing files on this build machine',
     'compressing-archive': 'Creating the compressed, authenticated archive',
     signing: 'Binding the Ed25519 installer signature',
+    'verifying-output': 'Checking the signed installer before it replaces anything',
     'writing-receipt': 'Publishing the installer and writing its receipt',
     complete: 'Build complete',
   };
@@ -1603,6 +1604,8 @@
     onIdle: updateConfigureSummary,
     ide: { activateTab: ideActivateTab, showConsoleView: ideShowConsoleView, setFilter: ideSetFilter, refresh: ideRefresh },
     get analysis() { return studio.analysis; },
+    get fileEdits() { return studio.fileEdits || {}; },
+    setFileEdits(edits) { studio.fileEdits = edits && typeof edits === 'object' ? edits : {}; ideRefresh(); updateConfigureSummary(); },
     get mode() { return studio.mode; },
   };
 })();
