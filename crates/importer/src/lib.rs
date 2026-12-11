@@ -11,11 +11,13 @@
 //! result is never a compatibility pass.
 
 pub mod inno;
+pub mod installforge;
 pub mod parse;
 pub mod preprocess;
 pub mod report;
 
 pub use inno::{import_inno_project, ImportOptions};
+pub use installforge::preview_installforge_project;
 pub use report::{
     ConvertedSummary, Finding, ImportOutcome, ImportReport, OutcomeCounts, RecoveredIdentity,
     Severity, SourceLocation,

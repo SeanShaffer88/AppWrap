@@ -705,3 +705,21 @@ IDE view (re-themed light, logic untouched), the generated-installer preview.
 - Assets: AppWrap-v1.13.0-x64-Portable.paf.exe 95e218705c41b620a127e747dd803c3fa93c64cb55c1a0f60ac7c785d3d8d3d5
 - Assets: AppWrap-v1.13.0-x64-Sample-Setup.exe 06b038d7f8e4ef0c096ccfe019e617c27f5c9cd3279be86ce3216eea195d940c
 - Full evidence: docs/VERIFICATION.md (v1.13.0), packaging/RELEASE-NOTES.md.
+
+
+## InstallForge 2.0 project review
+
+- A current XML project is not an installer or an AppWrap manifest. Use the
+  source format version, not the InstallForge product version, to select the
+  reader. The inspected 1.5.0 and 1.6.1 samples both declare format 2.0.
+  The file list can include a trailing backslash and a [Folder] type. Display
+  these entries and InstallForge variables as written rather than treating
+  them as resolved paths or copying project payloads.
+- The CLI writes reports and any Inno draft by exclusive creation. The report
+  is written first so a failed second write cannot erase it. An Inno draft
+  may still be present with exit 7, so check the result before building.
+- Reference links and commands are in [Migration Assistant](MIGRATION-ASSISTANT.md).
+  The Windows CLI read three entries from each public sample without changing
+  either source or writing a manifest. The 1.5.0 sample returned manual work;
+  the 1.6.1 sample flagged an enabled license and returned blocked. These are
+  project review checks, not upgrade tests.
