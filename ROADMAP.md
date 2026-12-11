@@ -64,6 +64,7 @@ Make it easy to switch from any installer compiler, even when AppWrap cannot ope
 
 - **Import a supported project.** Build on the current importer. Show what came across, what needs a decision, and the original setting or line that caused the warning. Prioritize a safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path.
 - **Start with what you have.** If AppWrap cannot import the project, guide the developer from their app folder, build output, or file list. If they have only the old installer, show what AppWrap can inspect without running it. Say what it cannot recover, and ask the developer to supply anything essential. Never run imported scripts or guess missing settings.
+- **Clickteam Install Creator and Pro.** Start with the [guided rebuild](docs/MIGRATION-CLICKTEAM.md). It reuses the source folder and shows which settings to check. Add a direct project reader only after real files from both editions prove what it can recover.
 
 Before building, compare the old and new install location, app identity, shortcuts, settings to keep, and silent install commands. Call out anything that will work differently, including actions that need to be rebuilt by hand. Before recommending a switch, test an upgrade from the exact previously shipped installer on disposable Windows. Verify that settings survive, there is one valid Installed Apps entry, and uninstall works. If that test has not passed, label the migration unverified.
 
