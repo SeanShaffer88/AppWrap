@@ -59,3 +59,5 @@ explains the file list and default path. XML structure was checked against
 [an InstallForge 1.5.0 project](https://github.com/luomus/bird-identification/blob/89c4f4d08da5d1d6b9854d3f9f20d02cbf8bade5/app/app.ifp)
 and [an InstallForge 1.6.1 project](https://github.com/tobfd/vocabulary_trainer/blob/6255bfd0c3413d0ec6fcb53c9141412f271b3092/installer/main.ifp).
 Test fixtures are original, small samples. Neither external project was run.
+
+For other tools, see the [migration source map](MIGRATION-SOURCES.md) and the [Clickteam guided rebuild](MIGRATION-CLICKTEAM.md).
