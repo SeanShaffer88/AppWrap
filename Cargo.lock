@@ -87,6 +87,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 1.0.69",
 ]
 
@@ -104,17 +105,6 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "url",
-]
-
-[[package]]
-name = "appwrap-importer"
-version = "1.13.0"
-dependencies = [
- "appwrap-core",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -137,6 +127,18 @@ dependencies = [
  "toml 0.8.23",
  "url",
  "zstd",
+]
+
+[[package]]
+name = "appwrap-importer"
+version = "1.13.0"
+dependencies = [
+ "appwrap-core",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

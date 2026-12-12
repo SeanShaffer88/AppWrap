@@ -377,6 +377,7 @@ impl ArchiveReader {
         Ok(extracted)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract_group(
         &self,
         destination: &Path,
@@ -625,8 +626,7 @@ impl ArchiveWriter {
                 "chunk size must be between 1 and 64 MiB".into(),
             ));
         }
-        let chunk_count =
-            ((full_size + self.chunk_size as u64 - 1) / self.chunk_size as u64).max(1) as u32;
+        let chunk_count = full_size.div_ceil(self.chunk_size as u64).max(1) as u32;
         let mut file_hasher = Sha256::new();
         for chunk_index in 0..chunk_count {
             let offset_in_file = chunk_index as u64 * self.chunk_size as u64;
@@ -841,11 +841,17 @@ fn lexical_normalize(path: &std::path::Path) -> PathBuf {
 pub fn safe_join(root: impl AsRef<Path>, relative: &str) -> Result<PathBuf> {
     validate_archive_path(relative)?;
     let root = root.as_ref();
-    let joined = root.join(relative.replace('/', &std::path::MAIN_SEPARATOR.to_string()));
+    let joined = root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
     let escapes = || Error::Validation("destination escapes the installation root".into());
     let root_full = match root.canonicalize() {
         Ok(full) => full,
-        Err(_) => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Only a genuinely absent root is a dry-run candidate. Refuse
+            // paths we cannot inspect instead of assuming they are absent.
+            if !matches!(std::fs::symlink_metadata(root), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(escapes());
+            }
             // `relative` is validated free of traversal and the root is
             // absent, so lexical normalization is exact here.
             if !lexical_normalize(&joined).starts_with(lexical_normalize(root)) {
@@ -853,24 +859,34 @@ pub fn safe_join(root: impl AsRef<Path>, relative: &str) -> Result<PathBuf> {
             }
             return Ok(joined);
         }
+        Err(_) => return Err(escapes()),
     };
-    if let Ok(metadata) = std::fs::symlink_metadata(&joined) {
-        if is_link_or_reparse(&metadata) {
+    match std::fs::symlink_metadata(&joined) {
+        Ok(metadata) if is_link_or_reparse(&metadata) => {
             return Err(Error::Validation(format!(
                 "destination '{relative}' is a link or reparse point"
             )));
         }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(escapes()),
     }
     // Walk up from the destination's parent to the nearest entry that exists
     // (it may be a dangling link, which canonicalize then rejects).
     let mut ancestor = joined
         .parent()
         .ok_or_else(|| Error::Validation("invalid destination".into()))?;
-    while std::fs::symlink_metadata(ancestor).is_err() {
-        ancestor = match ancestor.parent() {
-            Some(parent) if parent.starts_with(root) => parent,
-            _ => return Err(escapes()),
-        };
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = match ancestor.parent() {
+                    Some(parent) if parent.starts_with(root) => parent,
+                    _ => return Err(escapes()),
+                };
+            }
+            Err(_) => return Err(escapes()),
+        }
     }
     let ancestor_full = ancestor.canonicalize().map_err(|_| escapes())?;
     if !ancestor_full.starts_with(&root_full) {

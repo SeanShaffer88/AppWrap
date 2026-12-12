@@ -120,6 +120,13 @@ appwrap --cli rollback to Sample-Setup.exe 1.0.0
 
 Updates are discovered from signed local feeds. Rollback never selects a version newer than the installed version.
 
+## Review an installer project
+
+Use [Migration Assistant](MIGRATION-ASSISTANT.md) to inspect a project without
+running the old installer. Inno Setup can produce a draft. InstallForge XML
+format 2.0 produces a review only. Use different new paths for the report and
+manifest. AppWrap saves the report first.
+
 ## Same-app migration from CrimsonInstall
 
 A package that declares `[migration.crimson_install]` (see the manifest reference) can adopt an existing CrimsonInstall installation of the same application in place instead of installing a duplicate:

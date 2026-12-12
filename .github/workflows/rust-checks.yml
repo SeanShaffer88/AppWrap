@@ -126,7 +126,7 @@ jobs:
       - name: Clippy
         shell: pwsh
         run: |
-          cmd /d /c "cargo clippy --locked --workspace --all-targets > windows-clippy-output.txt 2>&1"
+          cmd /d /c "cargo clippy --locked --workspace --all-targets -- -D warnings > windows-clippy-output.txt 2>&1"
           $clippyExit = $LASTEXITCODE
           Get-Content windows-clippy-output.txt | Write-Host
           if ($clippyExit -ne 0) {

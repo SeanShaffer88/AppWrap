@@ -47,6 +47,7 @@ pub struct FirewallSnapshot {
 }
 
 impl IntegrationSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub fn capture(
         executor: &dyn InstallerExecutor,
         manifest: &PackageManifest,
@@ -218,9 +219,8 @@ impl IntegrationSnapshot {
                 executor.remove_firewall(&rule.definition)?;
             }
         }
-        match &self.arp {
-            Some(receipt) => executor.register_arp(receipt)?,
-            None => {}
+        if let Some(receipt) = &self.arp {
+            executor.register_arp(receipt)?
         }
         Ok(())
     }
@@ -365,6 +365,16 @@ pub fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+fn component_selected(
+    component: &Option<String>,
+    selected: &std::collections::BTreeSet<String>,
+) -> bool {
+    component
+        .as_ref()
+        .map(|id| selected.contains(id))
+        .unwrap_or(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,14 +387,4 @@ mod tests {
             (RegistryHive::Hkcu, "Software\\Demo", "Value")
         );
     }
-}
-
-fn component_selected(
-    component: &Option<String>,
-    selected: &std::collections::BTreeSet<String>,
-) -> bool {
-    component
-        .as_ref()
-        .map(|id| selected.contains(id))
-        .unwrap_or(true)
 }

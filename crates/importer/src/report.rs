@@ -170,6 +170,23 @@ pub struct RecoveredIdentity {
     pub app_id_hint: Option<String>,
 }
 
+/// Observed InstallForge project data; none of these files was opened.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallForgeReview {
+    pub format_version: String,
+    pub compiler_version: Option<String>,
+    pub default_install_path: Option<String>,
+    pub allow_path_edit: Option<bool>,
+    pub files: Vec<SourceFileReference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceFileReference {
+    pub path: String,
+    pub directory: bool,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportReport {
     pub schema_version: u32,
@@ -188,5 +205,7 @@ pub struct ImportReport {
     /// requested and produced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installforge_review: Option<InstallForgeReview>,
     pub findings: Vec<Finding>,
 }

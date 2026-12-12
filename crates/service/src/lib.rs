@@ -112,12 +112,14 @@ fn parse_format(format: &str) -> Result<ManifestFormat> {
 pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value> {
     let format = parse_format(&request.format)?;
     let manifest = PackageManifest::parse(&request.manifest_text, format)?;
-    let mut context = EvaluationContext::default();
-    context.os_version = appwrap_runtime::platform::os_version();
-    context.architecture = appwrap_runtime::platform::architecture();
-    context.per_machine =
-        manifest.install.default_scope == appwrap_core::manifest::InstallScope::PerMachine;
-    context.elevated = appwrap_runtime::platform::is_elevated();
+    let context = EvaluationContext {
+        os_version: appwrap_runtime::platform::os_version(),
+        architecture: appwrap_runtime::platform::architecture(),
+        per_machine: manifest.install.default_scope
+            == appwrap_core::manifest::InstallScope::PerMachine,
+        elevated: appwrap_runtime::platform::is_elevated(),
+        ..EvaluationContext::default()
+    };
     let plan = create_plan(&manifest, &context, None)?;
     let mut issues = Vec::new();
     let mut files = Vec::new();
@@ -616,7 +618,7 @@ pub fn scan_source_folder(source_root: String) -> Result<serde_json::Value> {
 pub fn studio_environment() -> serde_json::Value {
     let signing_key = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir())
+        .unwrap_or_else(std::env::temp_dir)
         .join("AppWrap")
         .join("keys")
         .join("appwrap.key");

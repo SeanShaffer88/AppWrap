@@ -65,7 +65,7 @@ fn has_continuation(line: &str) -> bool {
             quotes += 1;
         }
     }
-    quotes % 2 == 0
+    quotes.is_multiple_of(2)
 }
 
 /// Join continuation lines (`... \` followed by the next line) before
