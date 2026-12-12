@@ -363,6 +363,7 @@ fn report(
         manifest: None,
         installforge_review: review,
         nsis_review: None,
+        wix_review: None,
         findings,
     }
 }

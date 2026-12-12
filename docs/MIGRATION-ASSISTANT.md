@@ -10,6 +10,7 @@ the project. It does not run the old installer or any code in the project.
 | Inno Setup (`.iss`) | Review a supported part of the project and write an AppWrap draft. It reports settings and code it cannot convert. |
 | InstallForge (XML `.ifp`, project format 2.0) | Show the product name, version, publisher, default installation path, file and folder entries, and settings to review. It does not write a manifest or open the listed files. |
 | NSIS (`.nsi`; development builds) | Review the declared product, install folder, requested permissions, and simple file references. It does not create a project or open the listed files. |
+| WiX (`.wxs` with the WiX v4 XML namespace; development builds) | Review declared package settings, directories, features, and explicit file references in one source file. It does not create a project or open the listed files. |
 | Other formats, or only an old setup file | Start with the app folder or build output. Check the old settings alongside the new project rather than guessing. |
 
 For an InstallForge review:
@@ -46,6 +47,32 @@ includes, expand variables or wildcards, or run scripts and plugins.
 It flags statements it cannot review. A report never creates a manifest
 or proves an upgrade will work.
 
+## Review a WiX source file
+
+```powershell
+AppWrap.exe --cli import .\Package.wxs --report .\wix-review.json --json
+```
+
+Use a UTF-8 WiX source file with the `http://wixtoolset.org/schemas/v4/wxs`
+namespace. The command recognizes `.wxs` and accepts `--from wix` explicitly.
+It lists the declared package name, publisher, version, scope, and upgrade
+code when present. It lists directory IDs and features, and shows explicit
+source files and their authored directory IDs. The IDs are not the actual
+install paths. A reference in a fragment may not be part of the final MSI.
+
+Review each source file on its own. The command does not load `.wixproj`
+files, WiX 3 source, or MSI packages. It does not follow includes, check
+referenced files, link fragments, expand variables, or run installer
+actions. If the source contains conditional branches, the report omits
+the inventory instead of mixing the branches. It does not write a new
+project or certify an upgrade.
+
+For WixSharp, use an existing `.wxs` file with the supported namespace,
+not the C# source or the WixSharp build command. See the official
+[WiX quick start](https://docs.firegiant.com/quick-start/) and
+[Package reference](https://docs.firegiant.com/wix/schema/wxs/package/) for
+the declarations shown here.
+
 ## Save the Inno Setup draft
 
 ```powershell
@@ -60,7 +87,7 @@ A report can show that a draft is not ready even if the command writes it.
 
 - **0:** AppWrap produced a draft with no blocked settings found. Review
   it and test on Windows. It is not proof of a safe upgrade.
-- **6:** Manual work remains. An InstallForge or NSIS review cannot
+- **6:** Manual work remains. An InstallForge, NSIS, or WiX review cannot
   produce a project.
 - **7:** Stop. The report identifies a feature or section that needs
   review before you continue.
