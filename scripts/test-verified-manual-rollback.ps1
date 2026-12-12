@@ -201,7 +201,8 @@ $arpCount = @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\Curre
 foreach ($key in $machineKeys) { if (Test-Path -LiteralPath $key) { $arpCount++ } }
 $identity = Invoke-Cli $binary @('verify', $after.uninstaller, '--trusted-key', $signer)
 $receiptOk = (Hash $receipt) -ceq $oldReceipt -and $after.component_ids -contains 'first-component' -and $after.publisher -ceq $old.publisher
-$arpOk = $arpCount -eq 1 -and $arp.DisplayVersion -eq '1.0.0' -and $arp.DisplayName -ceq $old.name -and $arp.Publisher -ceq $old.publisher -and $arp.InstallLocation -eq $root
+$arpOk = $arpCount -eq 1 -and $arp.DisplayVersion -eq '1.0.0' -and $arp.DisplayName -ceq $old.name -and
+    $arp.Publisher -ceq $old.publisher -and $arp.InstallLocation -eq $root -and $arp.EstimatedSize -eq [math]::Floor($old.estimated_size / 1024)
 $journalOk = ($afterJournal.stage -eq 'complete' -and $afterJournal.version -eq '1.0.0') -or
     ($afterJournal.stage -eq 'rolled_back' -and $afterJournal.previous_version -eq '1.0.0')
 $imageOk = $identity.trusted -and $identity.version -eq '1.0.0' -and (Hash $after.uninstaller) -ceq $oldBinary

@@ -14,7 +14,7 @@ use appwrap_core::integrity::{sha256, sha256_file};
 use appwrap_core::journal::{
     atomic_write_bytes, InstallJournal, InstallReceipt, JournalStage, RecoveryRecord,
 };
-use appwrap_core::manifest::{InstallScope, PackageManifest};
+use appwrap_core::manifest::{InstallScope, PackageManifest, RegistryValue};
 use appwrap_core::paths::InstallPaths;
 use appwrap_core::{Error, Result, Version};
 
@@ -75,6 +75,7 @@ pub(crate) fn capture_predecessor(
         || receipt.uninstaller != paths.state.join("uninstall.exe")
         || receipt.scope != InstallScope::PerUser.label()
         || bytes.len() > 1024 * 1024
+        || verify_registration(receipt).is_err()
         || verify_image(&receipt.uninstaller, receipt, trusted_keys).is_err()
     {
         return Ok(None);
@@ -260,6 +261,17 @@ fn verify_registration(receipt: &InstallReceipt) -> Result<()> {
         receipt.uninstaller.display(),
         receipt.app_id
     );
+    let machine32 = format!(
+        "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
+        receipt.app_id
+    );
+    if platform::read_registry(RegistryHive::Hklm, &key, "DisplayVersion")?.is_some()
+        || platform::read_registry(RegistryHive::Hklm, &machine32, "DisplayVersion")?.is_some()
+    {
+        return Err(refusal(
+            "A second Windows install is registered for this application.",
+        ));
+    }
     for (name, value) in [
         ("DisplayVersion", receipt.version.to_string()),
         ("DisplayName", receipt.name.clone()),
@@ -278,6 +290,15 @@ fn verify_registration(receipt: &InstallReceipt) -> Result<()> {
                 "The Installed Apps entry does not match the recorded package.",
             ));
         }
+    }
+    let size = (receipt.estimated_size / 1024).min(u32::MAX as u64) as u32;
+    if !matches!(
+        platform::read_registry_value(RegistryHive::Hkcu, &key, "EstimatedSize")?,
+        Some(RegistryValue::DWord(recorded)) if recorded == size
+    ) {
+        return Err(refusal(
+            "The Installed Apps size does not match the recorded package.",
+        ));
     }
     Ok(())
 }
