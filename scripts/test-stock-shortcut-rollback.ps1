@@ -261,3 +261,77 @@ if ($next.isDryRun -or $next.version -ne '1.13.2' -or $next.previousVersion -ne 
 }
 Write-Output 'The subsequent stock-manifest upgrade used the restored predecessor and kept the default shortcut working.'
 Write-Output 'Test-only builds from the stock production manifest; no application, shortcut target, or uninstaller was launched.'
+
+# The next Setup carries an inert text file under the ordinary application
+# name. It cannot execute; Windows refuses the optional launch only after
+# Setup has copied files and the new registered image, written the new
+# receipt, and recorded ownership of the newly created default shortcut.
+$fixtureExe = Join-Path $payload 'AppWrap.exe'
+[IO.File]::WriteAllText($fixtureExe, 'Inert text; this is not a Windows executable.')
+$failedV4 = Package '1.13.3'
+Copy-Item -LiteralPath $binary -Destination $fixtureExe -Force
+$v5 = Package '1.13.4'
+$expectedImage = Hash $v3
+$replacementImage = Hash $failedV4
+if ($expectedImage -ceq $replacementImage -or (Hash $v5) -cin @($expectedImage, $replacementImage)) {
+    throw 'The old, failed, and later signed Setup images must be different.'
+}
+$oldReceiptHash = Hash $receipt
+$oldMarker = Join-Path $state "stock-shortcut-$oldReceiptHash.json"
+$expectedOldMarker = Hash $oldMarker
+$expectedLink = Hash $shortcutPath
+function App-Hashes {
+    @(Get-ChildItem -LiteralPath $root -Recurse -File | Sort-Object FullName | ForEach-Object {
+        "$($_.FullName.Substring($root.Length)) $(Hash $_.FullName)"
+    })
+}
+$expectedApp = @(App-Hashes)
+$expectedEntry = Get-ItemProperty -LiteralPath $arp
+$failed = Invoke-Cli $failedV4 @('install', $failedV4, '--scope', 'user', '--silent', '--launch', '--trusted-key', $signer) 1
+if ($failed.message -notlike '*AppWrap.exe*') { throw "Expected the late optional launch failure: $($failed.message)" }
+
+$rolledRecord = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+$rolledProgress = Get-Content -Raw -LiteralPath $journal | ConvertFrom-Json
+$rolledEntry = Get-ItemProperty -LiteralPath $arp
+$rolledCount = @(Get-ChildItem -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object PSChildName -CEQ 'appwrap').Count
+foreach ($path in $machine) { if (Test-Path -LiteralPath $path) { $rolledCount++ } }
+$actualImage = Hash $rolledRecord.uninstaller
+$recordedImage = Invoke-Cli $binary @('verify', $rolledRecord.uninstaller, '--trusted-key', $signer)
+$activeMarker = Join-Path $state "stock-shortcut-$(Hash $receipt).json"
+$failedMarkerFound = @(Get-ChildItem -LiteralPath $state -File -Filter 'stock-shortcut-*.json' | ForEach-Object {
+    $identity = Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json
+    [Convert]::ToHexString([byte[]]$identity.package_sha256).ToLowerInvariant()
+}) -ccontains $replacementImage
+$oldAppOk = -not (Compare-Object $expectedApp @(App-Hashes) -SyncWindow 0) -and (Hash $userFile) -ceq $userHash
+$oldReceiptOk = (Hash $receipt) -ceq $oldReceiptHash -and $rolledRecord.version -ceq '1.13.2'
+$oldLinkOk = (Hash $shortcutPath) -ceq $expectedLink
+$oldMarkerOk = $activeMarker -ceq $oldMarker -and (Hash $activeMarker) -ceq $expectedOldMarker
+$oldArpOk = $rolledCount -eq 1 -and $rolledEntry.DisplayVersion -ceq '1.13.2' -and
+    -not (@('DisplayName', 'Publisher', 'InstallLocation', 'EstimatedSize', 'UninstallString', 'QuietUninstallString') |
+        Where-Object { $expectedEntry.$_ -cne $rolledEntry.$_ })
+$journalOk = $rolledProgress.stage -ceq 'rolled_back' -and $rolledProgress.version -ceq '1.13.3' -and
+    $rolledProgress.previous_version -ceq '1.13.2' -and $null -eq $rolledProgress.recovery
+$imageOk = $actualImage -ceq $expectedImage -and $recordedImage.trusted -and $recordedImage.version -ceq '1.13.2'
+Write-Output "Post-copy launch failure reached the replacement image and new stock marker: $failedMarkerFound."
+Write-Output "Automatic recovery: app and user bytes=$oldAppOk; exact receipt=$oldReceiptOk; original link=$oldLinkOk; active shortcut marker=$oldMarkerOk; one original registration=$oldArpOk; terminal journal=$journalOk."
+Write-Output "Registered image after failure: verified version $($recordedImage.version); exact original image=$imageOk; exact failed candidate image=$($actualImage -ceq $replacementImage)."
+Check-DefaultLink
+
+if (-not ($failedMarkerFound -and $oldAppOk -and $oldReceiptOk -and $oldLinkOk -and $oldMarkerOk -and $oldArpOk -and $journalOk -and $imageOk)) {
+    throw 'Automatic recovery did not restore the complete prior signed installation. See independent assertions above.'
+}
+
+$later = Invoke-Cli $v5 (@('install', $v5) + $flags)
+$laterReceipt = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+$laterJournal = Get-Content -Raw -LiteralPath $journal | ConvertFrom-Json
+$laterEntry = Get-ItemProperty -LiteralPath $arp
+$previewRestored = Invoke-Cli $v5 @('rollback', 'to', $v5, '1.13.2', '--dry-run', '--trusted-key', $signer)
+Check-DefaultLink
+if ($later.version -cne '1.13.4' -or $later.previousVersion -cne '1.13.2' -or
+    $laterReceipt.version -cne '1.13.4' -or (Hash $laterReceipt.uninstaller) -cne (Hash $v5) -or
+    $laterJournal.stage -cne 'complete' -or $laterJournal.version -cne '1.13.4' -or
+    $laterEntry.DisplayVersion -cne '1.13.4' -or (Hash $userFile) -cne $userHash -or
+    $previewRestored.planned_rollback -cne '1.13.2' -or -not $previewRestored.dry_run) {
+    throw 'A later upgrade did not retain a verifiable exact predecessor after automatic recovery.'
+}
+Write-Output 'The later upgrade used recovered 1.13.2 as its exact verified predecessor, and its stock rollback preview succeeded.'
