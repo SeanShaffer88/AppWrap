@@ -66,10 +66,10 @@ Commands:
           verified same-app CrimsonInstall installation; prints whether
           an install through this package would adopt it in place.
           Changes nothing.
-  import <project.iss|project.ifp> [--from inno|installforge] [--root <folder>]
+  import <project.iss|project.ifp|project.nsi> [--from inno|installforge|nsis] [--root <folder>]
           [--output <new-manifest.toml>] [--report <new-report.json>] [--json]
           Review an existing installer project without running it.
-          Inno .iss can produce a draft. InstallForge XML .ifp is review only.
+          Inno .iss can produce a draft. InstallForge .ifp and NSIS .nsi are review only.
           Use two different paths for output and report. Neither can exist.
           Exit codes: 0 ready, 6 manual work required, 7 blocked.
   delta create <base> <target> <patch.awdelta>
@@ -785,13 +785,10 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
         }
         "import" => {
             let path = PathBuf::from(positional(parsed, 0)?);
-            let default_format = if path
-                .extension()
-                .is_some_and(|value| value.eq_ignore_ascii_case("ifp"))
-            {
-                "installforge"
-            } else {
-                "inno"
+            let default_format = match path.extension() {
+                Some(ext) if ext.eq_ignore_ascii_case("ifp") => "installforge",
+                Some(ext) if ext.eq_ignore_ascii_case("nsi") => "nsis",
+                _ => "inno",
             };
             let format = parsed
                 .options
@@ -804,9 +801,10 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
             let mut report = match format {
                 "inno" => appwrap_importer::import_inno_project(&options),
                 "installforge" => appwrap_importer::preview_installforge_project(&options),
+                "nsis" => appwrap_importer::preview_nsis_project(&options),
                 _ => {
                     return Err(Error::message(format!(
-                        "importer '{format}' is not available; choose inno or installforge"
+                        "importer '{format}' is not available; choose inno, installforge, or nsis"
                     )))
                 }
             }
@@ -888,7 +886,7 @@ fn write_new_import_file(path: &Path, text: &str) -> Result<()> {
 
 // Keep source text on one line and do not let a project send terminal control
 // sequences or change the displayed reading order of later report text.
-fn format_installforge_field(value: &str) -> String {
+fn format_preview_field(value: &str) -> String {
     let mut plain = String::with_capacity(value.len());
     for ch in value.chars() {
         if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
@@ -908,16 +906,27 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
         appwrap_importer::ImportOutcome::ManualWork => "MANUAL WORK REQUIRED",
         appwrap_importer::ImportOutcome::Blocked => "BLOCKED",
     };
-    let _ = writeln!(out, "AppWrap import report — {}", report.source);
+    let preview_only = matches!(report.tool.as_str(), "installforge" | "nsis");
+    let _ = writeln!(
+        out,
+        "AppWrap import report — {}",
+        format_preview_field(&report.source)
+    );
     let _ = writeln!(out, "Outcome: {outcome}");
     if let Some(identity) = &report.identity {
-        if report.tool == "installforge" {
+        if report.tool == "nsis" {
+            let _ = writeln!(
+                out,
+                "Declared product: {}",
+                format_preview_field(&identity.name)
+            );
+        } else if preview_only {
             let _ = writeln!(
                 out,
                 "Declared product: {} / {} / {}",
-                format_installforge_field(&identity.name),
-                format_installforge_field(&identity.version),
-                format_installforge_field(&identity.publisher),
+                format_preview_field(&identity.name),
+                format_preview_field(&identity.version),
+                format_preview_field(&identity.publisher),
             );
         } else {
             let _ = writeln!(
@@ -929,11 +938,7 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
     }
     if let Some(review) = &report.installforge_review {
         if let Some(path) = &review.default_install_path {
-            let _ = writeln!(
-                out,
-                "Declared install path: {}",
-                format_installforge_field(path)
-            );
+            let _ = writeln!(out, "Declared install path: {}", format_preview_field(path));
         }
         if let Some(editable) = review.allow_path_edit {
             let answer = if editable { "yes" } else { "no" };
@@ -950,7 +955,38 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
                 out,
                 "  line {} ({kind}): {}",
                 item.line,
-                format_installforge_field(&item.path)
+                format_preview_field(&item.path)
+            );
+        }
+    }
+    if let Some(review) = &report.nsis_review {
+        for (caption, value) in [
+            ("Declared install folder", &review.declared_install_dir),
+            ("Declared installer file", &review.declared_out_file),
+            (
+                "Requested execution level",
+                &review.requested_execution_level,
+            ),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{caption}: {}", format_preview_field(value));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "Direct file references: {} (not opened)",
+            review.files.len()
+        );
+        for item in &review.files {
+            let preceding = item
+                .preceding_out_path
+                .as_deref()
+                .map_or_else(|| "not identified".into(), format_preview_field);
+            let _ = writeln!(
+                out,
+                "  line {}: {} (preceding SetOutPath: {preceding})",
+                item.line,
+                format_preview_field(&item.path),
             );
         }
     }
@@ -965,7 +1001,7 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
         converted.environment,
         converted.finish_actions
     );
-    if report.tool == "installforge" {
+    if preview_only {
         let _ = writeln!(out, "Manifest: not created (review only)");
     } else if report.manifest_valid {
         let _ = writeln!(out, "Manifest: valid");
@@ -987,12 +1023,12 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
             .location
             .as_ref()
             .map(|location| {
-                if report.tool == "installforge" {
+                if preview_only {
                     format!(
                         " at {}:{} [{}]",
-                        format_installforge_field(&location.file),
+                        format_preview_field(&location.file),
                         location.line,
-                        format_installforge_field(&location.section),
+                        format_preview_field(&location.section),
                     )
                 } else {
                     format!(
@@ -1008,7 +1044,7 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
             finding.code, finding.message
         );
     }
-    if report.tool == "installforge" {
+    if preview_only {
         let _ = writeln!(out, "Next: use the app folder to make a new AppWrap project. Use this report to review the old settings.");
         return out;
     }
@@ -1667,9 +1703,37 @@ Source: "app.exe"; DestDir: "{app}"
     }
 
     #[test]
+    fn cli_nsis_review_infers_format_and_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.NSI");
+        let output = root.path().join("must-not-exist.toml");
+        let project =
+            b"Name \"Desk Note\"\nSection\nSetOutPath $INSTDIR\nFile \"app.exe\"\nSectionEnd\n";
+        fs::write(&source, project).unwrap();
+
+        for (i, extra) in [&[][..], &["--from", "nsis"][..]].into_iter().enumerate() {
+            let report = root.path().join(format!("nsis-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "nsis");
+            assert_eq!(data.nsis_review.as_ref().unwrap().files.len(), 1);
+            assert!(!data.manifest_valid);
+            assert!(data.manifest.is_none());
+            let formatted = format_import_report(&data);
+            assert!(formatted.contains("Direct file references: 1 (not opened)"));
+            assert!(formatted.contains("Manifest: not created (review only)"));
+            assert!(!output.exists());
+        }
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
     fn installforge_text_keeps_paths_visible_without_terminal_controls() {
         assert_eq!(
-            format_installforge_field("payload\\app.exe\n\u{1b}\u{202e}"),
+            format_preview_field("payload\\app.exe\n\u{1b}\u{202e}"),
             r"payload\app.exe\n\u{1b}\u{202e}"
         );
     }

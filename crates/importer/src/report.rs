@@ -187,6 +187,23 @@ pub struct SourceFileReference {
     pub line: usize,
 }
 
+/// NSIS script declarations, not evaluated install behavior.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NsisReview {
+    pub declared_install_dir: Option<String>,
+    pub declared_out_file: Option<String>,
+    pub requested_execution_level: Option<String>,
+    pub files: Vec<NsisFileReference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NsisFileReference {
+    pub path: String,
+    /// The adjacent setting before this reference, not an evaluated destination.
+    pub preceding_out_path: Option<String>,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportReport {
     pub schema_version: u32,
@@ -207,5 +224,7 @@ pub struct ImportReport {
     pub manifest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installforge_review: Option<InstallForgeReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nsis_review: Option<NsisReview>,
     pub findings: Vec<Finding>,
 }

@@ -9,6 +9,7 @@ the project. It does not run the old installer or any code in the project.
 | --- | --- |
 | Inno Setup (`.iss`) | Review a supported part of the project and write an AppWrap draft. It reports settings and code it cannot convert. |
 | InstallForge (XML `.ifp`, project format 2.0) | Show the product name, version, publisher, default installation path, file and folder entries, and settings to review. It does not write a manifest or open the listed files. |
+| NSIS (`.nsi`; development builds) | Review the declared product, install folder, requested permissions, and simple file references. It does not create a project or open the listed files. |
 | Other formats, or only an old setup file | Start with the app folder or build output. Check the old settings alongside the new project rather than guessing. |
 
 For an InstallForge review:
@@ -28,6 +29,23 @@ you try again. AppWrap does not convert InstallForge commands, registry
 changes, prerequisites, license or serial checks, or updater behavior.
 Use the review to rebuild the settings that your package needs.
 
+## Review an NSIS script
+
+```powershell
+AppWrap.exe --cli import .\MyApp.nsi --report .\nsis-review.json --json
+```
+
+The command picks the NSIS reader from the `.nsi` extension. You can also
+use `--from nsis`. Choose an existing script saved as UTF-8 or UTF-16 LE
+with a byte order mark. Use a new file name for the report.
+
+A file row shows the reference as written. When possible, it also shows
+the preceding `SetOutPath` setting. Neither proves that the file exists
+or that NSIS uses that folder at run time. AppWrap does not follow
+includes, expand variables or wildcards, or run scripts and plugins.
+It flags statements it cannot review. A report never creates a manifest
+or proves an upgrade will work.
+
 ## Save the Inno Setup draft
 
 ```powershell
@@ -42,8 +60,8 @@ A report can show that a draft is not ready even if the command writes it.
 
 - **0:** AppWrap produced a draft with no blocked settings found. Review
   it and test on Windows. It is not proof of a safe upgrade.
-- **6:** Manual work remains. An InstallForge review always needs manual
-  work because it does not make a project.
+- **6:** Manual work remains. An InstallForge or NSIS review cannot
+  produce a project.
 - **7:** Stop. The report identifies a feature or section that needs
   review before you continue.
 
@@ -59,5 +77,10 @@ explains the file list and default path. XML structure was checked against
 [an InstallForge 1.5.0 project](https://github.com/luomus/bird-identification/blob/89c4f4d08da5d1d6b9854d3f9f20d02cbf8bade5/app/app.ifp)
 and [an InstallForge 1.6.1 project](https://github.com/tobfd/vocabulary_trainer/blob/6255bfd0c3413d0ec6fcb53c9141412f271b3092/installer/main.ifp).
 Test fixtures are original, small samples. Neither external project was run.
+
+The [NSIS scripting reference](https://nsis.sourceforge.io/Docs/Chapter4.html)
+explains script format, output folders, file commands, and scope. Original
+AppWrap test scripts cover these declarations and cases that need manual
+review. No NSIS source is bundled or run.
 
 For other tools, see the [migration source map](MIGRATION-SOURCES.md) and the [Clickteam guided rebuild](MIGRATION-CLICKTEAM.md).

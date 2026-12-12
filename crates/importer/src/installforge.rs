@@ -362,6 +362,7 @@ fn report(
         manifest_valid: false,
         manifest: None,
         installforge_review: review,
+        nsis_review: None,
         findings,
     }
 }
