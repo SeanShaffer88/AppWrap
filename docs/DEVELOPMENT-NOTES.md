@@ -9,6 +9,13 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
+## Unreleased: NSIS script review
+
+- [PR #75](https://github.com/SeanShaffer88/AppWrap/pull/75) adds a bounded static reader in `crates/importer/src/nsis.rs` and a new optional `nsis_review` field in the version-1 import report. Normal NSIS preview exits with 6 (manual work). If the script uses unsupported behavior, it exits with 7 (blocked) and still returns the review. Neither state produces a manifest. Do not treat either as a shell failure without reading the report.
+- Read only the source text the developer selects. Do not compile it, open file references, expand variables, read includes, or interpret macros. `preceding_out_path` is a script declaration, not a resolved destination. Clear it on unknown instructions, since a jump or function call may change the effective folder. Reports omit command arguments and bound file size, line length, nesting, and inventory size.
+- Keep `docs/MIGRATION-ASSISTANT.md` aligned with the CLI. The command line supplies JSON, but the generic MCP command currently does not allow the `import` command. Do not advertise a Studio or MCP importer. Extending MCP also requires preserving the report for exit codes 6 and 7; the generic error path discards stdout on non-zero exit.
+- Verification: 104 local Windows library tests, strict Clippy for both changed crates, format, and both GitHub Linux and Windows Rust check runs passed for `d9e6e9b`. The Windows command reviewed two unchanged [NSIS examples](https://github.com/NSIS-Dev/nsis/tree/a96303eae3115221471bb127fa916a13d8bf9ecd/Examples) as text. Both identified one direct file reference, blocked automatic conversion, and left the original SHA-256 unchanged. No installer or script was run in these tests. This does not qualify installed-app migration, the native Windows lifecycle, or the PortableApps builder.
+
 ## 1. Repository & workflow basics
 
 - The session/development branch is fixed for the session
