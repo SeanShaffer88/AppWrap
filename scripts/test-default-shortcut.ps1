@@ -110,7 +110,7 @@ $link = $shell.CreateShortcut($active)
 if ($link.TargetPath -ne $installed -or $link.Arguments -cne $arguments -or $link.WorkingDirectory -ne $root) {
     throw 'The saved shortcut does not point to the exact installed binary with literal arguments.'
 }
-Write-Output 'A real default Start Menu link opens the hash-verified installed executable, with literal arguments and the correct working directory.'
+Write-Output 'A real default Start Menu link points to the hash-verified installed executable, with literal arguments and the correct working directory.'
 
 $other = $shell.CreateShortcut($foreign)
 $other.TargetPath = Join-Path $source $exe

@@ -1470,6 +1470,9 @@ pub fn run_powershell_text(
     let path = directory.join(format!("appwrap-{}-{unique}.ps1", std::process::id()));
     let mut file = fs::File::create(&path).context(&path)?;
     file.write_all(script.as_bytes()).context(&path)?;
+    // Windows PowerShell opens the script for reading without sharing
+    // writes. Close our writer before starting the child.
+    drop(file);
     let result = run_powershell(&path, arguments, timeout);
     let _ = fs::remove_file(&path);
     result
