@@ -1,0 +1,50 @@
+name: AppWrap manual rollback qualification
+
+on:
+  push:
+    branches:
+      - test/manual-rollback-qualification
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  hosted-replay:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - name: 'Recover the exact hosted #87 app build'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'PowerShell 7.4 is required for native binary redirection.' }
+          $commit = 'eb645db51d658f7692debe0384f30290bec4c4aa'
+          $run = gh run view 49015848046 --repo SeanShaffer88/AppWrap --json headSha,conclusion | ConvertFrom-Json
+          if ($run.headSha -cne $commit -or $run.conclusion -ne 'success') { throw 'The expected #87 CI run is not available.' }
+          $diff = git diff --name-only $commit HEAD
+          if ($diff | Where-Object { $_ -notin @('.github/workflows/rust-checks.yml', '.github/workflows/qualification-manual-rollback.yml', 'scripts/test-manual-rollback-qualification.ps1') }) {
+            throw 'Qualification cannot reuse a binary from a different product source tree.'
+          }
+          $artifact = gh api repos/SeanShaffer88/AppWrap/actions/artifacts/16634254062 | ConvertFrom-Json
+          $want = 'f97d03003bec8ce42cf404ce8b50cce3a324fe5812f60519fd746fbc185816e9'
+          if ($artifact.expired -or $artifact.workflow_run.id -ne 49015848046 -or $artifact.digest -cne "sha256:$want") {
+            throw 'The exact hosted build artifact is unavailable.'
+          }
+          $zip = Join-Path $env:RUNNER_TEMP 'appwrap-qualification-source.zip'
+          $extract = Join-Path $env:RUNNER_TEMP 'appwrap-qualification-source'
+          gh api repos/SeanShaffer88/AppWrap/actions/artifacts/16634254062/zip > $zip
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne $want) { throw 'Downloaded hosted app ZIP does not match its recorded digest.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          Write-Output "Verified exact #87 runtime artifact ($digest) from Windows job 150765653469."
+      - name: Verify manual rollback and a subsequent upgrade
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-manual-rollback-qualification.ps1 -Executable (Join-Path $env:RUNNER_TEMP 'appwrap-qualification-source/appwrap.exe')

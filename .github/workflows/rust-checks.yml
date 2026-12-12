@@ -2,6 +2,8 @@ name: Rust checks
 
 on:
   push:
+    branches-ignore:
+      - test/manual-rollback-qualification
   pull_request:
 
 permissions:
