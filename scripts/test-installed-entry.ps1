@@ -39,11 +39,41 @@ $setup = Join-Path $fixture 'Fixture Setup.exe'
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding utf8
 
 function Invoke-FixtureCli([string]$BinaryPath, [string[]]$Arguments) {
-    $stdout = & $BinaryPath --cli @Arguments --json
-    if ($LASTEXITCODE -ne 0) {
-        throw "Fixture command '$($Arguments[0])' did not finish successfully: $stdout"
+    # The shipped app is a Windows-subsystem executable. Piping it through
+    # PowerShell does not reliably wait or populate LASTEXITCODE.
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $BinaryPath
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $info.ArgumentList.Add('--cli')
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    $info.ArgumentList.Add('--json')
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(90000)) {
+            $process.Kill($true)
+            $process.WaitForExit()
+            throw "Fixture command '$($Arguments[0])' timed out."
+        }
+        $output = $stdout.GetAwaiter().GetResult()
+        $diagnostic = $stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            throw "Fixture command '$($Arguments[0])' returned $($process.ExitCode): $diagnostic"
+        }
+        if ([string]::IsNullOrWhiteSpace($output)) {
+            throw "Fixture command '$($Arguments[0])' did not return its JSON result: $diagnostic"
+        }
+        return ($output | ConvertFrom-Json)
     }
-    return (($stdout -join "`n") | ConvertFrom-Json)
+    finally {
+        $process.Dispose()
+    }
 }
 
 $previousLocal = $env:LOCALAPPDATA
