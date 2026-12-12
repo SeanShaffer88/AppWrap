@@ -4,10 +4,10 @@ Goal: help a developer bring an existing installer project into AppWrap without 
 
 ## Status and order
 
-AppWrap 1.13.0 has a limited command-line Inno Setup importer. Current development builds also have read-only InstallForge XML, NSIS, and WiX source reviews. Other paths below are development targets unless explicitly marked available. A guided rebuild uses existing Studio controls; it does not parse the old project. Same-app CrimsonInstall adoption and a safe upgrade of a real installed app are separate tests.
+AppWrap 1.13.0 has a limited command-line Inno Setup importer. Current development builds also have read-only InstallForge XML, NSIS, WiX, and Advanced Installer source reviews. Other paths below are development targets unless explicitly marked available. A guided rebuild uses existing Studio controls; it does not parse the old project. Same-app CrimsonInstall adoption and a safe upgrade of a real installed app are separate tests.
 
 1. Keep the common review safe. Leave inputs unchanged. Do not overwrite a project or report. Always show blockers, including when no project can be created. Present one path from an app folder or file list that works without the old compiler.
-2. Build on the InstallForge XML, NSIS, and WiX source reviews while preserving Inno Setup support. Qualify the simplest conversions and add a fixture-backed Advanced Installer review next. Expand by measured coverage, not by the number of recognizable extensions.
+2. Build on the source reviews while preserving Inno Setup support. Qualify the simplest conversions first. Expand by measured coverage, not by the number of recognizable extensions.
 3. Reuse an import path when a tool exports a known format. Use guided options when it does not. Offer a separate read-only MSI/MSIX inventory. Never treat a compiled package as a recovered authoring project or execute an old installer to inspect it.
 
 ## Source support map
@@ -18,7 +18,7 @@ AppWrap 1.13.0 has a limited command-line Inno Setup importer. Current developme
 | NSIS | [Review `.nsi` declarations](MIGRATION-ASSISTANT.md#review-an-nsis-script). Read simple file references without opening them. Do not generate a project. | Includes, macros, plugins, scripted control flow, and actual destinations. |
 | [InstallForge](https://docs.installforge.net/release-notes/) | Read current XML `.ifp` versions in a limited adapter. Offer a guided rebuild for the older format. | Commands, registry values, conditional paths, signing, and updater settings. |
 | Clickteam Install Creator and Pro | [Guided rebuild](MIGRATION-CLICKTEAM.md) from app files and reviewed old settings. | Direct project reading, Pro features, and existing-install identity need separate proof. |
-| [Advanced Installer](https://docs.advancedinstaller.com/projects.html) | Read selected literal settings from tested XML `.aip` versions, or use a file/setting export. | Product types, custom tables, unresolved properties, prerequisites, and actions. |
+| [Advanced Installer](https://docs.advancedinstaller.com/projects.html) | [Review XML `.aip` declarations](MIGRATION-ASSISTANT.md#review-an-advanced-installer-project), or use a file and settings export. | Product types, custom tables, unresolved properties, prerequisites, and actions. |
 | [WiX Toolset](https://docs.firegiant.com/wix/tutorial/sprint1/spike-explore-package/) | [Review `.wxs` declarations](MIGRATION-ASSISTANT.md#review-a-wix-source-file) in the WiX v4 XML namespace. Do not link files or generate a project. | Preprocessor inputs, fragments, extensions, custom actions, and Burn bundles. |
 | [WixSharp](https://github.com/oleg-shilo/wixsharp/wiki/Developer%27s-Guide) | Review the `.wxs` output with the WiX v4 namespace that the developer already generated. | C# source is executable code. Do not run it or infer the output of arbitrary code. |
 | [InstallShield](https://docs.revenera.com/installshield/helplibrary/ExportProj2Text.htm) | Start with a tested Basic MSI project saved as XML `.ism`. For a binary project, use the vendor's XML save option or rebuild from a file list. | InstallScript, Suites, bundled dependencies, custom actions, and unsupported project types. |

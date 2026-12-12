@@ -131,6 +131,22 @@ try {
         throw 'MCP migration review did not reject report output.'
     }
 
+    $aip = Join-Path $temporary 'Advanced Installer Review.aip'
+    @(
+        '<DOCUMENT Type="Advanced Installer" version="18.9.1" Modules="enterprise">'
+        '<COMPONENT cid="caphyon.advinst.msicomp.MsiFilesComponent"><ROW File="proof.txt" SourcePath="not-present.txt"/></COMPONENT>'
+        '<COMPONENT cid="caphyon.advinst.msicomp.MsiRemoveFileComponent"><ROW FileName="*.tmp"/></COMPONENT>'
+        '</DOCUMENT>'
+    ) | Set-Content -LiteralPath $aip -Encoding utf8
+    $aipHash = (Get-FileHash -LiteralPath $aip).Hash
+    $process.StandardInput.WriteLine((@{ jsonrpc='2.0'; id=16; method='tools/call'; params=@{ name='appwrap_command'; arguments=@{ command='import'; arguments=@($aip, '--from', 'advanced-installer'); timeout_seconds=30 } } } | ConvertTo-Json -Depth 8 -Compress))
+    $aipReview = Read-Response $process 16
+    $aipData = $aipReview.result.structuredContent
+    if ($aipReview.result.isError -or $aipData.outcome -ne 'blocked' -or $aipData.advanced_installer_review.files.Count -ne 1 -or $aipData.findings.code -notcontains 'aip.removal' -or $null -ne $aipData.manifest) {
+        throw 'MCP did not preserve the Advanced Installer review and removal blocker.'
+    }
+    if ((Get-FileHash -LiteralPath $aip).Hash -ne $aipHash) { throw 'MCP changed the Advanced Installer project.' }
+
     $process.StandardInput.Close()
     if (-not $process.WaitForExit(15000)) { throw 'MCP server did not stop on EOF.' }
     if ($process.ExitCode -ne 0) { throw "MCP exited with $($process.ExitCode)." }

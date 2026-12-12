@@ -66,10 +66,11 @@ Commands:
           verified same-app CrimsonInstall installation; prints whether
           an install through this package would adopt it in place.
           Changes nothing.
-  import <project.iss|project.ifp|project.nsi|project.wxs> [--from inno|installforge|nsis|wix] [--root <folder>]
+  import <project.iss|project.ifp|project.nsi|project.wxs|project.aip>
+          [--from inno|installforge|nsis|wix|advanced-installer] [--root <folder>]
           [--output <new-manifest.toml>] [--report <new-report.json>] [--json]
           Review an existing installer project without running it.
-          Inno .iss can produce a draft. InstallForge .ifp, NSIS .nsi, and WiX .wxs are review only.
+          Inno .iss can produce a draft. InstallForge, NSIS, WiX, and Advanced Installer are review only.
           Use two different paths for output and report. Neither can exist.
           Exit codes: 0 ready, 6 manual work required, 7 blocked.
   delta create <base> <target> <patch.awdelta>
@@ -800,6 +801,7 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                 Some(ext) if ext.eq_ignore_ascii_case("ifp") => "installforge",
                 Some(ext) if ext.eq_ignore_ascii_case("nsi") => "nsis",
                 Some(ext) if ext.eq_ignore_ascii_case("wxs") => "wix",
+                Some(ext) if ext.eq_ignore_ascii_case("aip") => "advanced-installer",
                 _ => "inno",
             };
             let format = parsed
@@ -815,9 +817,10 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                 "installforge" => appwrap_importer::preview_installforge_project(&options),
                 "nsis" => appwrap_importer::preview_nsis_project(&options),
                 "wix" => appwrap_importer::preview_wix_project(&options),
+                "advanced-installer" => appwrap_importer::preview_advanced_installer_project(&options),
                 _ => {
                     return Err(Error::message(format!(
-                    "importer '{format}' is not available; choose inno, installforge, nsis, or wix"
+                    "importer '{format}' is not available; choose inno, installforge, nsis, wix, or advanced-installer"
                 )))
                 }
             }
@@ -919,7 +922,10 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
         appwrap_importer::ImportOutcome::ManualWork => "MANUAL WORK REQUIRED",
         appwrap_importer::ImportOutcome::Blocked => "BLOCKED",
     };
-    let preview_only = matches!(report.tool.as_str(), "installforge" | "nsis" | "wix");
+    let preview_only = matches!(
+        report.tool.as_str(),
+        "installforge" | "nsis" | "wix" | "advanced-installer"
+    );
     let _ = writeln!(
         out,
         "AppWrap import report — {}",
@@ -1042,6 +1048,39 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
                 "  line {}: {} (directory ID: {directory})",
                 file.line,
                 format_preview_field(&file.source)
+            );
+        }
+    }
+    if let Some(review) = &report.advanced_installer_review {
+        let _ = writeln!(
+            out,
+            "Declared project version: {}; module: {}",
+            format_preview_field(&review.format_version),
+            format_preview_field(&review.declared_module)
+        );
+        if let Some(code) = &review.declared_upgrade_code {
+            let _ = writeln!(out, "Declared upgrade code: {}", format_preview_field(code));
+        }
+        let _ = writeln!(out, "Declared directory rows: {}", review.directories.len());
+        for item in &review.directories {
+            let _ = writeln!(
+                out,
+                "  line {}: {}",
+                item.line,
+                format_preview_field(&item.id)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "Direct file references: {} (not opened)",
+            review.files.len()
+        );
+        for item in &review.files {
+            let _ = writeln!(
+                out,
+                "  line {}: {}",
+                item.line,
+                format_preview_field(&item.source)
             );
         }
     }
@@ -1810,6 +1849,40 @@ Source: "app.exe"; DestDir: "{app}"
             assert!(!output.exists());
         }
 
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
+    fn cli_advanced_installer_review_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.AIP");
+        let output = root.path().join("must-not-exist.toml");
+        let project = br#"<DOCUMENT Type="Advanced Installer" version="18.9.1" Modules="simple">
+ <COMPONENT cid="caphyon.advinst.msicomp.MsiFilesComponent">
+  <ROW File="app.txt" SourcePath="absent.txt"/>
+ </COMPONENT>
+</DOCUMENT>"#;
+        fs::write(&source, project).unwrap();
+        for (i, extra) in [&[][..], &["--from", "advanced-installer"][..]]
+            .into_iter()
+            .enumerate()
+        {
+            let report = root.path().join(format!("aip-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "advanced-installer");
+            assert_eq!(
+                data.advanced_installer_review.as_ref().unwrap().files.len(),
+                1
+            );
+            let printed = format_import_report(&data);
+            assert!(printed.contains("Direct file references: 1 (not opened)"));
+            assert!(printed.contains("Manifest: not created (review only)"));
+            assert!(!output.exists());
+        }
         assert_eq!(fs::read(&source).unwrap(), project);
     }
 

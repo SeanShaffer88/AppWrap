@@ -364,6 +364,7 @@ fn report(
         installforge_review: review,
         nsis_review: None,
         wix_review: None,
+        advanced_installer_review: None,
         findings,
     }
 }
