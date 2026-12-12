@@ -78,7 +78,7 @@ function Invoke-Cli([string[]]$Arguments, [int]$ExpectedExit = 0) {
     }
 }
 
-function Package([string]$Name, [string]$Version, [switch]$FailLaunch) {
+function Package([string]$Name, [string]$Version, [switch]$FailLaunch, [switch]$FinishRollback) {
     $source = Join-Path $fixture "$Name-source"
     [IO.Directory]::CreateDirectory($source) | Out-Null
     [IO.File]::WriteAllText((Join-Path $source 'proof.txt'), "Fixture $Version")
@@ -88,6 +88,9 @@ function Package([string]$Name, [string]$Version, [switch]$FailLaunch) {
         install = @{ default_scope = 'per_user'; default_dir = '{localappdata}\Programs\{app.id}'; architectures = @('x64'); launch_after_install = $FailLaunch.IsPresent }
         components = @(@{ id = 'core'; name = 'Core'; required = $true; default = $true })
         files = @(@{ source = 'proof.txt'; destination = '{app}\proof.txt'; component = 'core' })
+    }
+    if ($FinishRollback) {
+        $manifest.finish = @(@{ type = 'rollback'; description = 'Roll back' })
     }
     if ($FailLaunch) {
         # Deliberately not a PE. Windows refuses to launch it; no test program
@@ -216,7 +219,7 @@ $head = '2.2.4'
 $preImage = Package 'Exact pre' $pre
 $lowerImage = Package 'Exact lower' $lower
 $upperImage = Package 'Exact upper' $upper
-$headImage = Package 'Exact head' $head
+$headImage = Package 'Exact head' $head -FinishRollback
 
 function Bucket([string]$Version) {
     $keyHex = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Version))).ToLowerInvariant()
@@ -259,6 +262,11 @@ foreach ($version in @($pre, $lower, $upper)) {
 $uniqueBuckets = @( @($pre, $lower, $upper) | ForEach-Object { Bucket $_ } | Select-Object -Unique )
 if ($uniqueBuckets.Count -ne 3) { throw 'Different exact versions used the same Windows directory.' }
 $oldHashes = @(Active-Hashes)
+$ambiguousFinish = Invoke-Cli @('finish', $headImage, '0', '--dry-run', '--trusted-key', $keyResult.public_key) 1
+if ($ambiguousFinish.message -notlike '*Select the exact version*did not start rollback*' -or
+    (Compare-Object $oldHashes @(Active-Hashes) -SyncWindow 0)) {
+    throw 'The implicit rollback finish action guessed a version or changed the install.'
+}
 foreach ($version in @($pre, $lower, $upper)) {
     $dry = Restore $headImage $version -Preview
     if ($dry.planned_rollback -cne $version -or -not $dry.dry_run) {

@@ -310,7 +310,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     // The old resume logic could back up a partly applied install as if it
     // were the intact predecessor. Keep both original files and recovery
     // state until that path can prove the original backup for this attempt.
-    if request.resume && journal.previous_version.is_some() {
+    if request.resume
+        && (journal.previous_version.is_some()
+            || migration_adoption.is_some()
+            || (loaded.manifest.migration.crimson_install.is_some() && paths.root.exists()))
+    {
         return Err(Error::Validation(
             "AppWrap cannot verify the original backup for this interrupted upgrade. AppWrap kept the files and recovery records unchanged.".into(),
         ));
@@ -1662,9 +1666,15 @@ pub fn run_finish_action(
         }
         FinishAction::Rollback { .. } => {
             let versions = list_rollback_versions(&loaded.manifest.package.id, scope, version)?;
-            let previous = versions
-                .last()
+            let mut latest = versions.iter().rev();
+            let previous = latest
+                .next()
                 .ok_or_else(|| Error::message("no previous version is available for rollback"))?;
+            if latest.next().is_some_and(|version| version == previous) {
+                return Err(Error::Validation(
+                    "More than one backup has the same version precedence. Select the exact version with rollback to. AppWrap did not start rollback.".into(),
+                ));
+            }
             rollback_to(loaded, scope, previous, &[], dry_run, sink)?;
         }
         FinishAction::Custom { action, .. } => {

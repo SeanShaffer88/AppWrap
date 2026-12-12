@@ -56,7 +56,15 @@ pub(crate) fn reserve(
 ) -> Result<PathBuf> {
     let bucket = paths.version_backup(version);
     reject_linked_path(&bucket)?;
-    let maximum = entries(&bucket)?
+    let bucket_entries = entries(&bucket)?;
+    if bucket_entries.len() >= MAX_ENTRIES
+        || (!bucket.exists() && entries(&paths.backup_generations())?.len() >= MAX_ENTRIES)
+    {
+        return Err(Error::Validation(
+            "The backup folder is full. AppWrap kept the existing backups and did not start the upgrade.".into(),
+        ));
+    }
+    let maximum = bucket_entries
         .iter()
         .filter_map(|entry| number(&entry.path()))
         .max()
