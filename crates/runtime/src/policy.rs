@@ -196,6 +196,7 @@ mod tests {
             state: base.join("state"),
             rollback: base.join("versions"),
             logs: base.join("logs"),
+            per_machine: false,
         }
     }
 
