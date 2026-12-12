@@ -503,7 +503,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
-            uninstaller: ensure_uninstaller(executor.as_ref(), &paths.state)?,
+            uninstaller: ensure_uninstaller(
+                executor.as_ref(),
+                &paths.state,
+                &loaded.path,
+                &overlay,
+            )?,
             estimated_size: installed.1,
             component_ids: plan.components.iter().cloned().collect(),
             previous_version: previous_receipt
@@ -1827,14 +1832,49 @@ fn stop_for_update(
     Ok(())
 }
 
-fn ensure_uninstaller(executor: &dyn InstallerExecutor, state: &Path) -> Result<PathBuf> {
-    let current = std::env::current_exe().map_err(|source| Error::Io {
-        path: PathBuf::from("current_exe"),
-        source,
-    })?;
+fn ensure_uninstaller(
+    executor: &dyn InstallerExecutor,
+    state: &Path,
+    installer: &Path,
+    expected: &OverlayInfo,
+) -> Result<PathBuf> {
     let destination = state.join("uninstall.exe");
-    if current != destination {
-        executor.copy_file(&current, &destination)?;
+    if executor.mode().is_dry_run() {
+        executor.copy_file(installer, &destination)?;
+        return Ok(destination);
+    }
+    let matches_package = |path: &Path| -> Result<()> {
+        // The signature covers the runtime and archive as well as the manifest.
+        // Verify the copied package before making it the registered uninstaller.
+        let actual = read_overlay(path)?;
+        if actual.runtime_hash != expected.runtime_hash
+            || actual.archive_hash != expected.archive_hash
+            || actual.manifest_hash != expected.manifest_hash
+            || actual.public_key != expected.public_key
+            || actual.key_id != expected.key_id
+        {
+            return Err(Error::Integrity(
+                "The uninstaller copy does not match the verified installer package.".into(),
+            ));
+        }
+        Ok(())
+    };
+    if fs::canonicalize(installer)
+        .ok()
+        .zip(fs::canonicalize(&destination).ok())
+        .is_some_and(|(source, target)| source == target)
+    {
+        matches_package(&destination)?;
+        return Ok(destination);
+    }
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pending = state.join(format!(".uninstall-{}-{sequence}.exe", std::process::id()));
+    executor.copy_file(installer, &pending)?;
+    let replace = matches_package(&pending).and_then(|()| executor.rename(&pending, &destination));
+    if let Err(error) = replace {
+        let _ = executor.remove_file(&pending);
+        return Err(error);
     }
     Ok(destination)
 }

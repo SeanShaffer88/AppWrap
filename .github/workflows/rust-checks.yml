@@ -178,6 +178,16 @@ jobs:
             }
             exit $smokeExit
           }
+      - name: Per-user install and registered uninstaller smoke test
+        shell: pwsh
+        run: |
+          try {
+            & ./scripts/test-installed-entry.ps1 -Executable ./target/release/appwrap.exe
+          } catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$message"
+            exit 1
+          }
       - name: Build portable job fixture
         shell: pwsh
         run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
