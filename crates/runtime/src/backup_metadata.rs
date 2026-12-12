@@ -17,9 +17,17 @@ struct Metadata<T> {
     /// None records that this is a new-layout backup still in preparation.
     /// A failed or interrupted write must not enable the legacy reader.
     snapshot: Option<T>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    predecessor: Option<PredecessorProof>,
 }
 
-fn metadata_dir(backup: &Path) -> Result<PathBuf> {
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PredecessorProof {
+    pub(crate) receipt_sha256: [u8; 32],
+    pub(crate) uninstall_sha256: [u8; 32],
+}
+
+pub(crate) fn metadata_dir(backup: &Path) -> Result<PathBuf> {
     let mut name = backup
         .file_name()
         .ok_or_else(|| Error::Validation("the version backup does not name a folder".into()))?
@@ -29,21 +37,23 @@ fn metadata_dir(backup: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn mark_pending(executor: &dyn InstallerExecutor, backup: &Path) -> Result<()> {
-    write_snapshot(executor, backup, None)
+    write_snapshot(executor, backup, None, None)
 }
 
 pub(crate) fn save(
     executor: &dyn InstallerExecutor,
     backup: &Path,
     snapshot: &IntegrationSnapshot,
+    predecessor: Option<PredecessorProof>,
 ) -> Result<()> {
-    write_snapshot(executor, backup, Some(snapshot))
+    write_snapshot(executor, backup, Some(snapshot), predecessor)
 }
 
 fn write_snapshot(
     executor: &dyn InstallerExecutor,
     backup: &Path,
     snapshot: Option<&IntegrationSnapshot>,
+    predecessor: Option<PredecessorProof>,
 ) -> Result<()> {
     // This directory also marks the layout. Keep it in place when the
     // snapshot is replaced so a missing snapshot cannot enable fallback.
@@ -57,6 +67,7 @@ fn write_snapshot(
         &Metadata {
             schema_version: 1,
             snapshot,
+            predecessor,
         },
     )
 }
@@ -97,6 +108,28 @@ pub(crate) fn load(backup: &Path) -> Result<IntegrationSnapshot> {
         return Err(Error::Format("unsupported version backup metadata".into()));
     }
     metadata.snapshot.ok_or_else(incomplete)
+}
+
+/// The new manual rollback entry point never guesses a signed uninstall
+/// identity from a legacy snapshot or a same-named file in the backup.
+pub(crate) fn predecessor(backup: &Path) -> Result<PredecessorProof> {
+    let path = metadata_dir(backup)?.join("snapshot.json");
+    reject_linked_path(&path)?;
+    let missing = || {
+        Error::Validation(
+        "The backup has no verified previous installer and receipt. AppWrap did not start rollback.".into(),
+    )
+    };
+    let metadata = fs::symlink_metadata(&path).map_err(|_| missing())?;
+    if !metadata.is_file() || metadata.len() > 4 * 1024 * 1024 {
+        return Err(missing());
+    }
+    let value: Metadata<IntegrationSnapshot> =
+        serde_json::from_slice(&fs::read(&path).context(&path)?)?;
+    if value.schema_version != 1 || value.snapshot.is_none() {
+        return Err(missing());
+    }
+    value.predecessor.ok_or_else(missing)
 }
 
 #[cfg(test)]
@@ -162,7 +195,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("not complete"));
-        save(executor.as_ref(), &backup, &snapshot()).unwrap();
+        save(executor.as_ref(), &backup, &snapshot(), None).unwrap();
         assert!(load(&backup).is_ok());
         assert_eq!(fs::read(&user_file).unwrap(), old_file);
         assert!(metadata.is_file());
