@@ -29,20 +29,24 @@ impl NativeImage {
         proof: Option<&PredecessorProof>,
     ) -> Result<Option<Self>> {
         let scope = InstallScope::PerUser;
+        let refusal = || {
+            Error::Validation(
+            "Setup cannot prove it can restore the original registered installer. The existing app files were not changed.".into()
+        )
+        };
+        // The named format is required for every native predecessor before
+        // any stop or file replacement. The recovery guarantee below is
+        // scoped more narrowly, to the default per-user install only.
+        crate::registered_image::verify_slot_shape(&paths.state, &receipt.uninstaller)
+            .map_err(|_| refusal())?;
         if paths.per_machine
             || paths.root
                 != InstallPaths::resolve(scope, &receipt.app_id, None, &receipt.version)?.root
         {
             return Ok(None);
         }
-        // This proof exists only when the prior receipt and Windows registration
-        // match the signed package's immutable slot. Never adopt a legacy fixed
-        // path or publish it through automatic recovery with the new ABI.
-        let refusal = || {
-            Error::Validation(
-            "Setup cannot prove it can restore the original registered installer. The existing app files were not changed.".into()
-        )
-        };
+        // This proof exists only when receipt and Windows registration
+        // match the signed package's immutable slot.
         let proof = proof.ok_or_else(refusal)?;
         let saved = backup_metadata::metadata_dir(backup)?.join(OLD_INSTALLER);
         reject_linked_path(&saved)?;
