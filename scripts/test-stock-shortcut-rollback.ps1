@@ -312,12 +312,15 @@ $oldArpOk = $rolledCount -eq 1 -and $rolledEntry.DisplayVersion -ceq '1.13.2' -a
 $journalOk = $rolledProgress.stage -ceq 'rolled_back' -and $rolledProgress.version -ceq '1.13.3' -and
     $rolledProgress.previous_version -ceq '1.13.2' -and $null -eq $rolledProgress.recovery
 $imageOk = $actualImage -ceq $expectedImage -and $recordedImage.trusted -and $recordedImage.version -ceq '1.13.2'
-Write-Output "Post-copy launch failure reached the replacement image and new stock marker: $failedMarkerFound."
+$separateFailedImage = @(Get-ChildItem -LiteralPath $state -File -Filter 'uninstall-*.exe' | Where-Object {
+    $_.FullName -cne $rolledRecord.uninstaller -and (Hash $_.FullName) -ceq $replacementImage
+}).Count -eq 1
+Write-Output "Post-copy launch failure left a separate named candidate image=$separateFailedImage and its unused stock marker=$failedMarkerFound."
 Write-Output "Automatic recovery: app and user bytes=$oldAppOk; exact receipt=$oldReceiptOk; original link=$oldLinkOk; active shortcut marker=$oldMarkerOk; one original registration=$oldArpOk; terminal journal=$journalOk."
 Write-Output "Registered image after failure: verified version $($recordedImage.version); exact original image=$imageOk; exact failed candidate image=$($actualImage -ceq $replacementImage)."
 Check-DefaultLink
 
-if (-not ($failedMarkerFound -and $oldAppOk -and $oldReceiptOk -and $oldLinkOk -and $oldMarkerOk -and $oldArpOk -and $journalOk -and $imageOk)) {
+if (-not ($separateFailedImage -and $failedMarkerFound -and $oldAppOk -and $oldReceiptOk -and $oldLinkOk -and $oldMarkerOk -and $oldArpOk -and $journalOk -and $imageOk)) {
     throw 'Automatic recovery did not restore the complete prior signed installation. See independent assertions above.'
 }
 

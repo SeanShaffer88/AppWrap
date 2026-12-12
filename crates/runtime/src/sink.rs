@@ -147,6 +147,7 @@ pub trait InstallerExecutor {
     fn copy_file(&self, source: &Path, destination: &Path) -> Result<()>;
     fn copy_tree(&self, source: &Path, destination: &Path) -> Result<()>;
     fn rename(&self, from: &Path, to: &Path) -> Result<()>;
+    fn remove_empty_dir(&self, path: &Path) -> Result<()>;
     fn remove_dir_all(&self, path: &Path) -> Result<()>;
     fn remove_file(&self, path: &Path) -> Result<()>;
     /// Creates or locks down per-machine state (`%ProgramData%\AppWrap\State\<id>`)
@@ -363,6 +364,14 @@ impl InstallerExecutor for SystemExecutor {
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         fs::rename(from, to).context(to)?;
         Ok(())
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context(path),
+        }
     }
 
     fn remove_dir_all(&self, path: &Path) -> Result<()> {
@@ -848,6 +857,17 @@ impl InstallerExecutor for DryRunExecutor {
             "rename",
             display(&to),
             Some(format!("from {}", display(&from))),
+            None,
+            PACING_PER_ACTION,
+        )
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+        let target = plan_path(path)?;
+        self.record(
+            "remove_empty_dir",
+            display(&target),
+            None,
             None,
             PACING_PER_ACTION,
         )

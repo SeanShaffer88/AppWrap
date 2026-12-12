@@ -33,7 +33,13 @@ fn refusal(detail: &str) -> Error {
     Error::Validation(format!("{detail} AppWrap did not start rollback."))
 }
 
-fn verify_image(path: &Path, receipt: &InstallReceipt, pins: &[[u8; 32]]) -> Result<ArchiveReader> {
+fn verify_image(
+    path: &Path,
+    receipt: &InstallReceipt,
+    pins: &[[u8; 32]],
+    paths: &InstallPaths,
+) -> Result<ArchiveReader> {
+    crate::registered_image::verify_slot_shape(&paths.state, &receipt.uninstaller)?;
     reject_linked_path(path)?;
     let meta = fs::symlink_metadata(path).context(path)?;
     if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
@@ -42,6 +48,7 @@ fn verify_image(path: &Path, receipt: &InstallReceipt, pins: &[[u8; 32]]) -> Res
         ));
     }
     let overlay = read_overlay(path)?;
+    crate::registered_image::verify_slot(&paths.state, &receipt.uninstaller, &overlay)?;
     if !overlay.verify_signature(pins)? {
         return Err(refusal("The recorded installer signer is not trusted."));
     }
@@ -73,14 +80,14 @@ pub(crate) fn capture_predecessor(
 ) -> Result<Option<PredecessorProof>> {
     if executor.mode().is_dry_run()
         || paths.per_machine
-        || receipt.uninstaller != paths.state.join("uninstall.exe")
         || receipt.scope != InstallScope::PerUser.label()
         || bytes.len() > 1024 * 1024
         || verify_registration(receipt).is_err()
     {
         return Ok(None);
     }
-    let Ok(previous_image) = verify_image(&receipt.uninstaller, receipt, trusted_keys) else {
+    let Ok(previous_image) = verify_image(&receipt.uninstaller, receipt, trusted_keys, paths)
+    else {
         return Ok(None);
     };
     let directory = backup_metadata::metadata_dir(backup)?;
@@ -338,17 +345,10 @@ pub(crate) fn restore(
     }
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
     let _mutex = platform::acquire_instance_mutex(app_id, false)?;
-    let uninstall = paths.state.join("uninstall.exe");
     let receipt_path = paths.receipt();
     let journal_path = paths.journal();
     let backup = crate::version_backups::select(&paths, app_id, scope, target)?;
-    for path in [
-        &uninstall,
-        &receipt_path,
-        &journal_path,
-        &backup,
-        &paths.root,
-    ] {
+    for path in [&receipt_path, &journal_path, &backup, &paths.root] {
         reject_linked_path(path)?;
     }
     let Some((receipt, current_bytes)) =
@@ -360,7 +360,6 @@ pub(crate) fn restore(
     let journal: InstallJournal = serde_json::from_slice(&saved_journal)?;
     if receipt.install_root != paths.root
         || receipt.scope != scope.label()
-        || receipt.uninstaller != uninstall
         || journal.schema_version != 1
         || select_attempt(
             Some(journal.clone()),
@@ -377,8 +376,10 @@ pub(crate) fn restore(
             "The current install, registration, and journal do not agree.",
         ));
     }
+    let uninstall = &receipt.uninstaller;
+    crate::registered_image::verify_slot_shape(&paths.state, uninstall)?;
     let same_app_uninstall = std::env::current_exe()
-        .is_ok_and(|path| fs::canonicalize(path).ok() == fs::canonicalize(&uninstall).ok());
+        .is_ok_and(|path| fs::canonicalize(path).ok() == fs::canonicalize(uninstall).ok());
     if same_app_uninstall {
         return Err(refusal(
             "Run rollback from the original Setup, not the registered uninstall program.",
@@ -387,8 +388,8 @@ pub(crate) fn restore(
     verify_registration(&receipt)?;
     let mut pins = trusted_keys.to_vec();
     pins.push(appwrap_core::crypto::parse_public_key(&loaded.public_key)?.to_bytes());
-    let current_image = verify_image(&uninstall, &receipt, &pins)?;
-    let current_uninstall_hash = sha256_file(&uninstall)?;
+    let current_image = verify_image(uninstall, &receipt, &pins, &paths)?;
+    let current_uninstall_hash = sha256_file(uninstall)?;
     if current_uninstall_hash != sha256_file(&loaded.path)? {
         return Err(refusal(
             "The selected Setup is not the exact package registered for this installation.",
@@ -416,7 +417,7 @@ pub(crate) fn restore(
     if prior.app_id != *app_id
         || prior.scope != scope.label()
         || prior.install_root != paths.root
-        || prior.uninstaller != uninstall
+        || prior.uninstaller == receipt.uninstaller
         || !same_recorded_version(&prior.version, target)
         || serde_json::to_value(snapshot.arp.as_ref())? != serde_json::to_value(&prior)?
         || !snapshot.registry.is_empty()
@@ -429,8 +430,10 @@ pub(crate) fn restore(
             "The saved previous receipt or Windows integration cannot be verified.",
         ));
     }
-    let previous_image = verify_image(&prior_installer, &prior, &pins)?;
-    if sha256_file(&prior_installer)? != proof.uninstall_sha256 {
+    let previous_image = verify_image(&prior_installer, &prior, &pins, &paths)?;
+    if sha256_file(&prior_installer)? != proof.uninstall_sha256
+        || sha256_file(&prior.uninstaller)? != proof.uninstall_sha256
+    {
         return Err(refusal(
             "The saved previous installer does not match its backup record.",
         ));
@@ -490,7 +493,6 @@ pub(crate) fn restore(
         previous_tree,
         current_tree,
         current_uninstall_hash,
-        &prior_installer,
         proof,
         link,
         &previous_manifest,
@@ -510,7 +512,6 @@ fn commit(
     previous_tree: Tree,
     current_tree: Tree,
     old_hash: [u8; 32],
-    prior_installer: &Path,
     proof: PredecessorProof,
     link: Option<PreparedLink>,
     previous_manifest: &PackageManifest,
@@ -524,8 +525,6 @@ fn commit(
     fs::create_dir(&recovery).context(&recovery)?;
     let original_tree = recovery.join("replaced-app");
     let new_tree = recovery.join("prior-app");
-    let original_uninstall = recovery.join("replaced-uninstall.exe");
-    let new_uninstall = recovery.join("prior-uninstall.exe");
     let executor = from_mode(ExecutionMode::Live);
     executor.copy_tree(backup, &new_tree)?;
     if inventory(&new_tree)? != previous_tree {
@@ -533,16 +532,15 @@ fn commit(
             "The copied backup does not match the verified files.",
         ));
     }
-    executor.copy_file(&current.uninstaller, &original_uninstall)?;
-    if old_hash != sha256_file(&original_uninstall)? {
+    // Both installers are immutable by package identity. Rollback selects
+    // the proven prior path; it never writes into either registered slot.
+    reject_linked_path(&current.uninstaller)?;
+    reject_linked_path(&prior.uninstaller)?;
+    if old_hash != sha256_file(&current.uninstaller)?
+        || sha256_file(&prior.uninstaller)? != proof.uninstall_sha256
+    {
         return Err(refusal(
-            "The current installer changed while preparing rollback.",
-        ));
-    }
-    executor.copy_file(prior_installer, &new_uninstall)?;
-    if sha256_file(&new_uninstall)? != proof.uninstall_sha256 {
-        return Err(refusal(
-            "The saved previous installer changed while preparing rollback.",
+            "A registered installer changed while preparing rollback.",
         ));
     }
     let receipt_path = paths.receipt();
@@ -574,15 +572,12 @@ fn commit(
     atomic_write_bytes(&journal_path, &serde_json::to_vec_pretty(&interrupted)?)?;
     let mut moved_app = false;
     let mut installed_prior = false;
-    let mut changed_image = false;
     let mut changed_link = false;
     let result = (|| -> Result<()> {
         fs::rename(&paths.root, &original_tree).context(&original_tree)?;
         moved_app = true;
         fs::rename(&new_tree, &paths.root).context(&paths.root)?;
         installed_prior = true;
-        fs::rename(&new_uninstall, &current.uninstaller).context(&current.uninstaller)?;
-        changed_image = true;
         atomic_write_bytes(&receipt_path, &previous_bytes)?;
         if let Some(link) = &link {
             link.verify_current()?;
@@ -619,10 +614,6 @@ fn commit(
             }
             if moved_app {
                 fs::rename(&original_tree, &paths.root).context(&paths.root)?;
-            }
-            if changed_image {
-                fs::rename(&original_uninstall, &current.uninstaller)
-                    .context(&current.uninstaller)?;
             }
             if changed_link {
                 if let Some(link) = &link {

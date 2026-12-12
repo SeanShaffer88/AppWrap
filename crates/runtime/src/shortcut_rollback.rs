@@ -130,7 +130,6 @@ pub(crate) fn record_install(
         || !loaded.trusted
         || selected.len() != 1
         || selected[0].name != definition.name
-        || receipt.uninstaller != paths.state.join("uninstall.exe")
         || paths.root
             != InstallPaths::resolve(
                 InstallScope::PerUser,
@@ -142,7 +141,11 @@ pub(crate) fn record_install(
     {
         return Ok(());
     }
-    reject_linked_path(&receipt.uninstaller)?;
+    crate::registered_image::verify_slot(
+        &paths.state,
+        &receipt.uninstaller,
+        &appwrap_core::archive::read_overlay(&loaded.path)?,
+    )?;
     let package_sha256 = sha256_file(&receipt.uninstaller)?;
     if package_sha256 != sha256_file(&loaded.path)? {
         return Ok(());

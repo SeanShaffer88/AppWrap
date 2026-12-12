@@ -33,6 +33,7 @@ use crate::model::{
 };
 use crate::platform;
 use crate::policy;
+use crate::registered_image;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::IntegrationSnapshot;
 use crate::{backup_metadata, install_journal, manual_rollback, migration, version_backups};
@@ -64,7 +65,14 @@ pub fn load_installer_with_reader(
     path: impl AsRef<Path>,
     trusted_keys: &[[u8; 32]],
 ) -> Result<(LoadedInstaller, ArchiveReader)> {
-    let path = path.as_ref();
+    let (loaded, reader, _) = load_verified_installer(path.as_ref(), trusted_keys)?;
+    Ok((loaded, reader))
+}
+
+fn load_verified_installer(
+    path: &Path,
+    trusted_keys: &[[u8; 32]],
+) -> Result<(LoadedInstaller, ArchiveReader, OverlayInfo)> {
     let overlay = read_overlay(path)?;
     let reader = ArchiveReader::open_overlay(path, &overlay)?;
     let manifest = reader.manifest().clone();
@@ -78,10 +86,11 @@ pub fn load_installer_with_reader(
             path: path.to_path_buf(),
             manifest,
             trusted,
-            key_id: overlay.key_id,
+            key_id: overlay.key_id.clone(),
             public_key: hex::encode(overlay.public_key.to_bytes()),
         },
         reader,
+        overlay,
     ))
 }
 
@@ -370,14 +379,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                         &pins,
                     )?;
                 }
-                automatic_image = NativeImage::prepare(
-                    &loaded,
-                    &paths,
-                    receipt,
-                    bytes,
-                    &backup,
-                    predecessor.as_ref(),
-                )?;
+                automatic_image =
+                    NativeImage::prepare(&paths, receipt, bytes, &backup, predecessor.as_ref())?;
             }
         }
         // If the old executable cannot be recovered, preserve both the live
@@ -492,7 +495,6 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
 
     let mut completed_actions = Vec::new();
     let mut receipt_write_attempted = false;
-    let mut uninstaller_replacement_attempted = false;
     let result = (|| -> Result<InstallSummary> {
         let installed = install_files(
             executor.as_ref(),
@@ -555,12 +557,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
-            uninstaller: if let Some(image) = &automatic_image {
-                uninstaller_replacement_attempted = true;
-                image.install(executor.as_ref())?
-            } else {
-                ensure_uninstaller(executor.as_ref(), &paths.state)?
-            },
+            uninstaller: registered_image::ensure(
+                executor.as_ref(),
+                &paths.state,
+                &loaded.path,
+                &overlay,
+            )?,
             estimated_size: installed.1,
             component_ids: plan.components.iter().cloned().collect(),
             previous_version: previous_receipt
@@ -702,9 +704,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             Some(&snapshot),
             true,
             prior_receipt_bytes,
-            automatic_image
-                .as_ref()
-                .map(|image| (image, uninstaller_replacement_attempted)),
+            automatic_image.as_ref(),
             sink,
             executor.as_ref(),
         )
@@ -1192,7 +1192,7 @@ fn rollback_after_failure(
     snapshot: Option<&IntegrationSnapshot>,
     restore_files: bool,
     prior_receipt_bytes: Option<&[u8]>,
-    automatic_image: Option<(&NativeImage, bool)>,
+    automatic_image: Option<&NativeImage>,
     sink: &dyn EventSink,
     executor: &dyn InstallerExecutor,
 ) -> Result<()> {
@@ -1201,9 +1201,9 @@ fn rollback_after_failure(
         message: "Installation failed; rolling back".into(),
     });
     let mut failed_steps: Vec<String> = Vec::new();
-    if let Some((image, attempted)) = automatic_image {
-        if let Err(error) = image.restore(executor, attempted) {
-            failed_steps.push(format!("restore the original registered Setup: {error}"));
+    if let Some(image) = automatic_image {
+        if let Err(error) = image.verify_intact() {
+            failed_steps.push(format!("verify the original registered Setup: {error}"));
         }
     }
     if let Some(snapshot) = snapshot {
@@ -1301,7 +1301,7 @@ fn rollback_after_failure(
             paths.root.display()
         ));
     }
-    if let Some((image, _)) = automatic_image {
+    if let Some(image) = automatic_image {
         if let Err(error) = image.verify_shortcut(paths) {
             failed_steps.push(format!(
                 "verify the restored shortcut and its record: {error}"
@@ -1346,9 +1346,9 @@ fn rollback_after_failure(
         return Ok(());
     }
     // Do not trust the install root; keep the backup and say so plainly.
-    let recovery_backup = root_backup.filter(|path| path.is_dir()).or_else(|| {
-        automatic_image.and_then(|(image, _)| image.saved_path().and_then(Path::parent))
-    });
+    let recovery_backup = root_backup
+        .filter(|path| path.is_dir())
+        .or_else(|| automatic_image.and_then(|image| image.saved_path().parent()));
     journal.stage = JournalStage::Failed;
     journal.recovery = Some(appwrap_core::journal::RecoveryRecord {
         reason: "Automatic recovery after a failed installation could not restore the previous installation.".into(),
@@ -1381,7 +1381,7 @@ fn rollback_after_failure(
 pub fn uninstall(
     app_id: &str,
     scope: InstallScope,
-    silent: bool,
+    _silent: bool,
     dry_run: bool,
     sink: &dyn EventSink,
 ) -> Result<UninstallSummary> {
@@ -1398,54 +1398,92 @@ pub fn uninstall(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let loaded = load_installer(&installer, &[])?;
+    let (loaded, reader, overlay) = load_verified_installer(&installer, &[])?;
     if loaded.manifest.package.id != app_id {
         return Err(Error::Validation(
             "uninstall app id does not match this installer".into(),
         ));
     }
+    // This narrow prototype protects the verified per-user path first.
+    // Until state and ownership can both be authenticated read-only, do
+    // not read a per-machine receipt or change machine state here.
+    if scope == InstallScope::PerMachine {
+        return Err(Error::Validation(
+            "AppWrap cannot yet prove uninstall file ownership for an all-users install. No files were removed.".into(),
+        ));
+    }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
-    // The receipt chooses which folder uninstall deletes and staging holds the
-    // uninstall scripts; neither is trusted until per-machine state is secured.
-    executor.secure_state(&paths)?;
-    let mut paths = paths;
+    let _mutex = platform::acquire_instance_mutex(app_id, false)?;
+    for path in [&paths.receipt(), &paths.journal(), &paths.staging] {
+        install_journal::reject_linked_path(path)?;
+    }
     let receipt: InstallReceipt = policy::load_validated_receipt(
         &paths.receipt(),
         app_id,
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    paths.root = receipt.install_root.clone();
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    if receipt.scope != scope.label() || receipt.install_root != paths.root {
+        return Err(Error::Validation(
+            "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
+        ));
+    }
+    registered_image::verify_running(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
+    let settled = || {
+        Error::Validation(
+        "Uninstall stopped because installation recovery is not settled. No files were removed.".into()
+    )
+    };
+    if !install_journal::same_recorded_version(&receipt.version, &loaded.manifest.package.version) {
+        return Err(settled());
+    }
+    let journal = InstallJournal::load(paths.journal())
+        .map_err(|_| settled())?
+        .ok_or_else(settled)?;
+    install_journal::select_attempt(
+        Some(journal),
+        &paths,
+        Some(&receipt),
+        app_id,
+        &loaded.manifest.package.version,
+        scope,
+        false,
+    )
+    .map_err(|_| settled())?;
+    manual_rollback::verify_registration(&receipt).map_err(|_| {
+        Error::Validation(
+            "The Installed Apps entry does not match this installation. No files were removed."
+                .into(),
+        )
+    })?;
+    validate_removal_root(&paths.root)?;
+    if loaded
+        .manifest
+        .actions
+        .iter()
+        .any(|action| action.phase == ActionPhase::Uninstall)
+    {
+        return Err(Error::Validation(
+            "This package uses uninstall actions that AppWrap cannot verify. No files were removed.".into(),
+        ));
+    }
+    let selected = receipt
+        .component_ids
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let plan = create_plan(
+        &loaded.manifest,
+        &runtime_context()?.evaluation,
+        Some(&selected),
+    )?;
+    let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
-    let request = InstallRequest {
-        silent,
-        approved_actions: loaded
-            .manifest
-            .actions
-            .iter()
-            .map(|action| action.id.clone())
-            .collect(),
-        ..InstallRequest::default()
-    };
-    let plan = create_plan(&loaded.manifest, &runtime_context()?.evaluation, None)?;
-    let staging = paths.staging.clone();
-    if !dry_run && !staging.exists() {
-        return Err(Error::message(
-            "uninstall assets are unavailable; restore the original installer before uninstalling",
-        ));
-    }
-    let _ = run_actions(
-        executor.as_ref(),
-        &loaded.manifest,
-        &plan,
-        &staging,
-        ActionPhase::Uninstall,
-        &request,
-        sink,
-    )?;
+    // All uninstall actions were refused before inspection. No executable
+    // assets are needed from Staging, which automatic recovery may remove.
     for shortcut in &loaded.manifest.install.shortcuts {
         // Uninstall's existing proof of the selected target remains. Only
         // install snapshot planning may proceed before that target exists.
@@ -1489,15 +1527,28 @@ pub fn uninstall(
     {
         let _ = executor.remove_firewall(rule);
     }
+    let mut removed_files = 0;
+    for (relative, signed) in proof.files {
+        let path = appwrap_core::archive::safe_join(&paths.root, &relative)?;
+        crate::uninstall_ownership::verify_file(&path, &relative, signed)?;
+        executor.remove_file(&path)?;
+        if !dry_run {
+            removed_files += 1;
+        }
+    }
+    for directory in proof.directories {
+        let metadata = fs::symlink_metadata(&directory).context(&directory)?;
+        if !metadata.is_dir() || crate::uninstall_ownership::is_reparse(&metadata) {
+            return Err(Error::Validation(
+                "An install folder changed since verification. AppWrap stopped before removing it."
+                    .into(),
+            ));
+        }
+        // A newly created file prevents removal. Do not recursively delete
+        // the target after a successful preflight.
+        executor.remove_empty_dir(&directory)?;
+    }
     executor.remove_arp(app_id, scope)?;
-    // Dry-runs never observe the tree, so there is nothing to count.
-    let removed_files = if dry_run {
-        0
-    } else {
-        count_files(&paths.root)?
-    };
-    validate_removal_root(&paths.root)?;
-    executor.remove_dir_all(&paths.root)?;
     let _ = executor.remove_dir_all(&paths.staging);
     let _ = executor.remove_file(&paths.receipt());
     let _ = executor.remove_file(&paths.journal());
@@ -1915,31 +1966,6 @@ fn stop_for_update(
         executor.stop_application_processes(executable, root)?;
     }
     Ok(())
-}
-
-fn ensure_uninstaller(executor: &dyn InstallerExecutor, state: &Path) -> Result<PathBuf> {
-    let current = std::env::current_exe().map_err(|source| Error::Io {
-        path: PathBuf::from("current_exe"),
-        source,
-    })?;
-    let destination = state.join("uninstall.exe");
-    if current != destination {
-        executor.copy_file(&current, &destination)?;
-    }
-    Ok(destination)
-}
-
-fn count_files(root: &Path) -> Result<usize> {
-    let mut count = 0;
-    for entry in fs::read_dir(root).context(root)? {
-        let entry = entry.context(root)?;
-        if entry.path().is_dir() {
-            count += count_files(&entry.path())?;
-        } else {
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 fn read_overlay(path: &Path) -> Result<OverlayInfo> {

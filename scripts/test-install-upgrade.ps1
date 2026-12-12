@@ -194,10 +194,10 @@ $versionKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([T
 $bucket = Join-Path $state "Versions\verified-v2\$versionKey"
 $attempts = @(Get-ChildItem -LiteralPath $bucket -Directory)
 $ready = @($attempts | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'complete') -PathType Leaf })
-# This older smoke deliberately runs the standalone compiler CLI. Its
-# registered image has no installer overlay, so neither copy is publishable.
-if ($attempts.Count -ne 2 -or $ready.Count -ne 0) {
-    throw 'The failed update or the unproved standalone-CLI copy was published.'
+# The standalone compiler now registers the exact selected signed Setup,
+# not its own bytes. Only the successful retry publishes the old copy.
+if ($attempts.Count -ne 2 -or $ready.Count -ne 1) {
+    throw 'The failed update was published or the verified backup was not published.'
 }
 $versionFolder = Join-Path $bucket '0000000000000002\payload'
 $metadataPath = Join-Path "$versionFolder.integration" 'snapshot.json'
@@ -208,26 +208,32 @@ if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0
 }
 Write-Output 'Same-app per-user upgrade retry succeeded without removing the user file.'
 
-# The first smoke deliberately used a standalone compiler. Its installed
-# image is not a proved signed predecessor. Ensure a different Setup does
-# not replace it, then use a separate app identity for the native smoke.
+# Model the former fixed-name ABI with the signed fixture bytes, but
+# never run the old entry. A valid image alone cannot prove its identity
+# at that retired path. Preserve the synthetic state exactly on refusal.
 $useSetupImage = $true
-$standaloneReceipt = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
-$standaloneJournal = (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
-$standaloneImage = (Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json).uninstaller
-$standaloneImageHash = (Get-FileHash -LiteralPath $standaloneImage -Algorithm SHA256).Hash
-$standaloneArp = (Get-ItemProperty -LiteralPath $registration).UninstallString
-$signedTarget = Package 'Signed over standalone' '2.1.0'
-$standaloneRefusal = Invoke-Cli (@('install', $signedTarget, '--no-launch') + $flags) 1
-if ($standaloneRefusal.message -notlike '*cannot prove it can restore the original registered installer*' -or
-    (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -cne $standaloneReceipt -or
-    (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $standaloneJournal -or
-    (Get-FileHash -LiteralPath $standaloneImage -Algorithm SHA256).Hash -cne $standaloneImageHash -or
-    (Get-ItemProperty -LiteralPath $registration).UninstallString -cne $standaloneArp) {
-    throw 'A signed update did not preserve the unproved standalone predecessor unchanged.'
+$unsignedReceipt = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+$fixed = Join-Path $state 'uninstall.exe'
+Copy-Item -LiteralPath $unsignedReceipt.uninstaller -Destination $fixed
+$unsignedReceipt.uninstaller = $fixed
+$unsignedReceipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receipt -Encoding utf8NoBOM
+$fixedCommand = '"{0}" --cli uninstall --app-id {1} --silent' -f $fixed,$id
+Set-ItemProperty -LiteralPath $registration -Name UninstallString -Value $fixedCommand
+Set-ItemProperty -LiteralPath $registration -Name QuietUninstallString -Value $fixedCommand
+$fixedReceiptHash = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
+$fixedJournalHash = (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+$fixedImageHash = (Get-FileHash -LiteralPath $fixed -Algorithm SHA256).Hash
+$signedTarget = Package 'Signed over fixed ABI' '2.1.0'
+$fixedRefusal = Invoke-Cli (@('install', $signedTarget, '--no-launch') + $flags) 1
+if ($fixedRefusal.message -notlike '*cannot prove it can restore the original registered installer*' -or
+    (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -cne $fixedReceiptHash -or
+    (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $fixedJournalHash -or
+    (Get-FileHash -LiteralPath $fixed -Algorithm SHA256).Hash -cne $fixedImageHash -or
+    (Get-ItemProperty -LiteralPath $registration).UninstallString -cne $fixedCommand) {
+    throw 'A signed update did not preserve the unsupported fixed-name predecessor unchanged.'
 }
 Check-Installed '2.0.0'
-Write-Output 'A signed Setup refused to overwrite the unproved standalone registered image before changing the app or journal.'
+Write-Output 'A signed Setup refused to adopt the fixed-name registration, even with the exact old signed image at that path.'
 
 $id = 'aw-exact-version-' + [guid]::NewGuid().ToString('N')
 $root = Join-Path $local "Programs\$id"
