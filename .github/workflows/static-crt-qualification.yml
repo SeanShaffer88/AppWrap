@@ -1,0 +1,41 @@
+name: AppWrap x64 static CRT experiment
+
+on:
+  push:
+    branches: [test/static-crt-cbcd21b]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crt: [dynamic, static]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cbcd21b81402c03f6187c42d2248379154aa1f5d
+          path: exact
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Inspect and test the exact AppWrap source with ${{ matrix.crt }} CRT
+        shell: pwsh
+        run: ./harness/scripts/static-crt/Test-AppWrapCrt.ps1 -Source ./exact -Evidence ./evidence -Crt ${{ matrix.crt }}
+      - name: Upload diagnostic evidence only (no apps, installers, or private keys)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrap-crt-evidence-${{ matrix.crt }}
+          path: evidence/*.json
+          if-no-files-found: warn
