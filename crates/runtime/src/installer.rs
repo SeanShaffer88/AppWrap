@@ -537,8 +537,18 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             license_accepted: request.license_accepted
                 || !loaded.manifest.package.license.require_acceptance,
         };
+        let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
+        if !dry_run {
+            crate::shortcut_rollback::record_install(
+                &loaded,
+                &paths,
+                &shortcuts,
+                &receipt,
+                &receipt_bytes,
+            )?;
+        }
         executor.register_arp(&receipt)?;
-        write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
+        executor.write_bytes(&paths.receipt(), &receipt_bytes)?;
         receipt_committed = true;
         // The AppWrap entry is now registered and the receipt written. Only
         // now may the superseded CrimsonInstall entry be retired and the

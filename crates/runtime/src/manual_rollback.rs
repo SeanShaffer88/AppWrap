@@ -23,6 +23,7 @@ use crate::install_journal::{reject_linked_path, same_recorded_version, select_a
 use crate::model::LoadedInstaller;
 use crate::platform;
 use crate::policy;
+use crate::shortcut_rollback::{self, PreparedLink};
 use crate::sink::{from_mode, ExecutionMode, InstallerExecutor};
 
 const OLD_RECEIPT: &str = "prior-receipt.json";
@@ -76,10 +77,12 @@ pub(crate) fn capture_predecessor(
         || receipt.scope != InstallScope::PerUser.label()
         || bytes.len() > 1024 * 1024
         || verify_registration(receipt).is_err()
-        || verify_image(&receipt.uninstaller, receipt, trusted_keys).is_err()
     {
         return Ok(None);
     }
+    let Ok(previous_image) = verify_image(&receipt.uninstaller, receipt, trusted_keys) else {
+        return Ok(None);
+    };
     let directory = backup_metadata::metadata_dir(backup)?;
     let previous_receipt = directory.join(OLD_RECEIPT);
     let previous_installer = directory.join(OLD_INSTALLER);
@@ -93,9 +96,25 @@ pub(crate) fn capture_predecessor(
             "The saved installer changed while it was copied.".into(),
         ));
     }
+    // An unproved prior link does not make the ordinary upgrade fail, but
+    // it cannot supply a link for a later manual rollback.
+    let shortcut = if shortcut_rollback::stock(previous_image.manifest()).is_some() {
+        shortcut_rollback::save_previous(
+            paths,
+            &directory,
+            previous_image.manifest(),
+            receipt,
+            bytes,
+            uninstall_sha256,
+        )
+        .ok()
+    } else {
+        None
+    };
     Ok(Some(PredecessorProof {
         receipt_sha256: sha256(bytes),
         uninstall_sha256,
+        shortcut,
     }))
 }
 
@@ -201,8 +220,7 @@ fn owned_files(
 }
 
 fn simple_integrations(manifest: &PackageManifest) -> bool {
-    manifest.install.shortcuts.is_empty()
-        && manifest.registry.is_empty()
+    manifest.registry.is_empty()
         && manifest.environment.is_empty()
         && manifest.associations.is_empty()
         && manifest.services.is_empty()
@@ -401,7 +419,6 @@ pub(crate) fn restore(
         || !snapshot.registry.is_empty()
         || !snapshot.environment.is_empty()
         || !snapshot.associations.is_empty()
-        || !snapshot.shortcuts.is_empty()
         || !snapshot.services.is_empty()
         || !snapshot.firewall.is_empty()
     {
@@ -430,9 +447,24 @@ pub(crate) fn restore(
         &owned_files(&previous_image, &prior)?,
         &owned_files(&current_image, &receipt)?,
     )?;
+    let link = shortcut_rollback::prepare(
+        &paths,
+        &directory,
+        &snapshot,
+        proof.shortcut.as_ref(),
+        previous_image.manifest(),
+        &prior,
+        &previous_bytes,
+        proof.uninstall_sha256,
+        current_image.manifest(),
+        &receipt,
+        &current_bytes,
+        current_uninstall_hash,
+    )?;
     if dry_run {
         return Ok(());
     }
+    let previous_manifest = previous_image.manifest().clone();
     drop(previous_image);
     drop(current_image);
     if let Some(executable) = &loaded.manifest.package.main_executable {
@@ -457,6 +489,8 @@ pub(crate) fn restore(
         current_uninstall_hash,
         &prior_installer,
         proof,
+        link,
+        &previous_manifest,
     )
 }
 
@@ -475,6 +509,8 @@ fn commit(
     old_hash: [u8; 32],
     prior_installer: &Path,
     proof: PredecessorProof,
+    link: Option<PreparedLink>,
+    previous_manifest: &PackageManifest,
 ) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let recovery = paths.state.join(format!(
@@ -510,6 +546,10 @@ fn commit(
     let journal_path = paths.journal();
     atomic_write_bytes(recovery.join("replaced-receipt.json"), &current_bytes)?;
     atomic_write_bytes(recovery.join("replaced-journal.json"), &saved_journal)?;
+    if let Some(link) = &link {
+        link.verify_current()?;
+        atomic_write_bytes(recovery.join("replaced-AppWrap.lnk"), &link.current)?;
+    }
     if inventory(&paths.root)? != current_tree
         || sha256_file(&current.uninstaller)? != old_hash
         || fs::read(&receipt_path).context(&receipt_path)? != current_bytes
@@ -532,6 +572,7 @@ fn commit(
     let mut moved_app = false;
     let mut installed_prior = false;
     let mut changed_image = false;
+    let mut changed_link = false;
     let result = (|| -> Result<()> {
         fs::rename(&paths.root, &original_tree).context(&original_tree)?;
         moved_app = true;
@@ -540,6 +581,12 @@ fn commit(
         fs::rename(&new_uninstall, &current.uninstaller).context(&current.uninstaller)?;
         changed_image = true;
         atomic_write_bytes(&receipt_path, &previous_bytes)?;
+        if let Some(link) = &link {
+            link.verify_current()?;
+            atomic_write_bytes(&link.path, &link.previous)?;
+            changed_link = true;
+            link.verify_previous(paths, &prior, previous_manifest)?;
+        }
         platform::register_arp(&prior)?;
         verify_registration(&prior)?;
         if sha256_file(&prior.uninstaller)? != proof.uninstall_sha256
@@ -573,6 +620,13 @@ fn commit(
             if changed_image {
                 fs::rename(&original_uninstall, &current.uninstaller)
                     .context(&current.uninstaller)?;
+            }
+            if changed_link {
+                if let Some(link) = &link {
+                    reject_linked_path(&link.path)?;
+                    atomic_write_bytes(&link.path, &link.current)?;
+                    link.verify_current()?;
+                }
             }
             if sha256_file(&current.uninstaller)? != old_hash {
                 return Err(Error::Integrity(
