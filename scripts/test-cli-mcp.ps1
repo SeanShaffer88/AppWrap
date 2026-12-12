@@ -104,10 +104,37 @@ try {
     $dryRun = Read-Response $process 12
     if ($dryRun.result.isError) { throw "MCP install_app dry_run failed: $($dryRun.result.content[0].text)" }
 
+    $reviewPath = Join-Path $temporary 'Migration Sample.nsi'
+    $projectLines = @('Name "Local review"', 'Section', 'SetOutPath $INSTDIR', 'File "not-present.exe"', 'SectionEnd')
+    Set-Content -LiteralPath $reviewPath -Value $projectLines -Encoding utf8
+    $reviewHash = (Get-FileHash -LiteralPath $reviewPath).Hash
+    $process.StandardInput.WriteLine((@{ jsonrpc='2.0'; id=13; method='tools/call'; params=@{ name='appwrap_command'; arguments=@{ command='import'; arguments=@($reviewPath, '--root', $temporary); timeout_seconds=30 } } } | ConvertTo-Json -Depth 8 -Compress))
+    $review = Read-Response $process 13
+    $reviewData = $review.result.structuredContent
+    if ($review.result.isError -or $reviewData.outcome -ne 'manual_work' -or $reviewData.nsis_review.files.Count -ne 1 -or $null -ne $reviewData.manifest) {
+        throw 'MCP did not return the NSIS manual-work report.'
+    }
+    if ((Get-FileHash -LiteralPath $reviewPath).Hash -ne $reviewHash) { throw 'MCP changed the source project.' }
+
+    $blockedPath = Join-Path $temporary 'Blocked Migration Sample.nsi'
+    Set-Content -LiteralPath $blockedPath -Value (@('!include "not-present.nsh"') + $projectLines) -Encoding utf8
+    $process.StandardInput.WriteLine((@{ jsonrpc='2.0'; id=14; method='tools/call'; params=@{ name='appwrap_command'; arguments=@{ command='import'; arguments=@($blockedPath, '--from', 'nsis'); timeout_seconds=30 } } } | ConvertTo-Json -Depth 8 -Compress))
+    $blocked = Read-Response $process 14
+    if ($blocked.result.isError -or $blocked.result.structuredContent.outcome -ne 'blocked' -or $blocked.result.structuredContent.findings.code -notcontains 'nsis.preprocessor') {
+        throw 'MCP did not preserve the blocked review and its findings.'
+    }
+
+    $unrequested = Join-Path $temporary 'must-not-write.json'
+    $process.StandardInput.WriteLine((@{ jsonrpc='2.0'; id=15; method='tools/call'; params=@{ name='appwrap_command'; arguments=@{ command='import'; arguments=@($reviewPath, '--report', $unrequested); timeout_seconds=30 } } } | ConvertTo-Json -Depth 8 -Compress))
+    $writeAttempt = Read-Response $process 15
+    if (-not $writeAttempt.result.isError -or $writeAttempt.result.structuredContent.error.code -ne 'invalid_import_arguments' -or (Test-Path -LiteralPath $unrequested)) {
+        throw 'MCP migration review did not reject report output.'
+    }
+
     $process.StandardInput.Close()
     if (-not $process.WaitForExit(15000)) { throw 'MCP server did not stop on EOF.' }
     if ($process.ExitCode -ne 0) { throw "MCP exited with $($process.ExitCode)." }
-    Write-Host 'MCP initialize, discovery, scan, structured error, key generation, compile, signer/receipt verification, diagnostics, dry-run install, and EOF shutdown passed.'
+    Write-Host 'MCP initialize, discovery, scan, structured error, key generation, compile, signer/receipt verification, diagnostics, dry-run install, read-only migration reviews, and EOF shutdown passed.'
 }
 finally {
     if ($null -ne $process -and -not $process.HasExited) {
