@@ -19,12 +19,12 @@ struct Metadata<T> {
     snapshot: Option<T>,
 }
 
-fn sidecar_path(backup: &Path) -> Result<PathBuf> {
+fn metadata_dir(backup: &Path) -> Result<PathBuf> {
     let mut name = backup
         .file_name()
         .ok_or_else(|| Error::Validation("the version backup does not name a folder".into()))?
         .to_os_string();
-    name.push(".integration.json");
+    name.push(".integration");
     Ok(backup.with_file_name(name))
 }
 
@@ -45,8 +45,12 @@ fn write_snapshot(
     backup: &Path,
     snapshot: Option<&IntegrationSnapshot>,
 ) -> Result<()> {
-    let path = sidecar_path(backup)?;
+    // This directory also marks the layout. Keep it in place when the
+    // snapshot is replaced so a missing snapshot cannot enable fallback.
+    let directory = metadata_dir(backup)?;
+    let path = directory.join("snapshot.json");
     reject_linked_path(&path)?;
+    executor.ensure_dir(&directory)?;
     write_json_atomic(
         executor,
         &path,
@@ -58,19 +62,15 @@ fn write_snapshot(
 }
 
 pub(crate) fn load(backup: &Path) -> Result<IntegrationSnapshot> {
-    let sidecar = sidecar_path(backup)?;
+    let directory = metadata_dir(backup)?;
+    let sidecar = directory.join("snapshot.json");
     reject_linked_path(&sidecar)?;
-    match fs::read(&sidecar) {
-        Ok(bytes) => {
-            let metadata: Metadata<IntegrationSnapshot> = serde_json::from_slice(&bytes)?;
-            if metadata.schema_version != 1 {
-                return Err(Error::Format("unsupported version backup metadata".into()));
-            }
-            metadata.snapshot.ok_or_else(|| {
-                Error::Validation(
-                    "The version backup is not complete. AppWrap did not start rollback.".into(),
-                )
-            })
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() => (),
+        Ok(_) => {
+            return Err(Error::Validation(
+                "The version backup metadata is not a directory.".into(),
+            ))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Older versions stored the snapshot here. Keep that recovery
@@ -78,10 +78,25 @@ pub(crate) fn load(backup: &Path) -> Result<IntegrationSnapshot> {
             // New backups have a sidecar marker before payload copy begins.
             let legacy = backup.join("integration.json");
             reject_linked_path(&legacy)?;
-            IntegrationSnapshot::load(&legacy)
+            return IntegrationSnapshot::load(&legacy);
         }
-        Err(error) => Err(error).context(&sidecar),
+        Err(error) => return Err(error).context(&directory),
     }
+    let incomplete = || {
+        Error::Validation(
+            "The version backup is not complete. AppWrap did not start rollback.".into(),
+        )
+    };
+    let bytes = match fs::read(&sidecar) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(incomplete()),
+        Err(error) => return Err(error).context(&sidecar),
+    };
+    let metadata: Metadata<IntegrationSnapshot> = serde_json::from_slice(&bytes)?;
+    if metadata.schema_version != 1 {
+        return Err(Error::Format("unsupported version backup metadata".into()));
+    }
+    metadata.snapshot.ok_or_else(incomplete)
 }
 
 #[cfg(test)]
@@ -141,10 +156,16 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("not complete"));
+        let metadata = metadata_dir(&backup).unwrap().join("snapshot.json");
+        fs::remove_file(&metadata).unwrap();
+        assert!(load(&backup)
+            .unwrap_err()
+            .to_string()
+            .contains("not complete"));
         save(executor.as_ref(), &backup, &snapshot()).unwrap();
         assert!(load(&backup).is_ok());
         assert_eq!(fs::read(&user_file).unwrap(), old_file);
-        assert!(fixture.0.join("1.0.0.integration.json").is_file());
+        assert!(metadata.is_file());
     }
 
     #[test]
@@ -158,7 +179,7 @@ mod tests {
         let original = fs::read(&legacy).unwrap();
         assert!(load(&backup).is_ok());
         assert_eq!(fs::read(&legacy).unwrap(), original);
-        assert!(!fixture.0.join("1.0.0.integration.json").exists());
+        assert!(!metadata_dir(&backup).unwrap().exists());
     }
 
     #[test]
@@ -170,7 +191,12 @@ mod tests {
         snapshot()
             .save(executor.as_ref(), &backup.join("integration.json"))
             .unwrap();
-        fs::write(sidecar_path(&backup).unwrap(), b"bad data").unwrap();
+        mark_pending(executor.as_ref(), &backup).unwrap();
+        fs::write(
+            metadata_dir(&backup).unwrap().join("snapshot.json"),
+            b"bad data",
+        )
+        .unwrap();
         assert!(load(&backup).is_err());
     }
 }

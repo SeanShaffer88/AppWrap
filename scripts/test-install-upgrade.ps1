@@ -181,7 +181,8 @@ if ((Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash -ne 
     throw 'The upgrade changed the fixture user file integration.json.'
 }
 $versionFolder = Join-Path $state 'Versions\1.0.0'
-$metadata = Get-Content -Raw -LiteralPath "$versionFolder.integration.json" | ConvertFrom-Json
+$metadataPath = Join-Path "$versionFolder.integration" 'snapshot.json'
+$metadata = Get-Content -Raw -LiteralPath $metadataPath | ConvertFrom-Json
 if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0' -or
     (Get-FileHash -LiteralPath (Join-Path $versionFolder 'integration.json') -Algorithm SHA256).Hash -ne $userIntegrationHash) {
     throw 'Completed backup metadata was not stored separately from the old user file.'
