@@ -29,10 +29,17 @@ $payload = Join-Path $root 'proof.txt'
 $userFile = Join-Path $root 'user-note.txt'
 $userIntegrationFile = Join-Path $root 'integration.json'
 $key = Join-Path $fixture 'fixture.key'
+$useSetupImage = $false
 
 function Invoke-Cli([string[]]$Arguments, [int]$ExpectedExit = 0) {
     $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $binary
+    $info.FileName = if ($useSetupImage -and $Arguments[0] -eq 'install') {
+        $Arguments[1]
+    } elseif ($useSetupImage -and $Arguments[0] -eq 'rollback') {
+        $Arguments[2]
+    } else {
+        $binary
+    }
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -184,10 +191,12 @@ $versionKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([T
 $bucket = Join-Path $state "Versions\verified-v2\$versionKey"
 $attempts = @(Get-ChildItem -LiteralPath $bucket -Directory)
 $ready = @($attempts | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'complete') -PathType Leaf })
-if ($attempts.Count -ne 2 -or $ready.Count -ne 1) {
-    throw 'The late failed update was published or the completed retry is missing.'
+# This older smoke deliberately runs the standalone compiler CLI. Its
+# registered image has no installer overlay, so neither copy is publishable.
+if ($attempts.Count -ne 2 -or $ready.Count -ne 0) {
+    throw 'The failed update or the unproved standalone-CLI copy was published.'
 }
-$versionFolder = Join-Path $ready[0].FullName 'payload'
+$versionFolder = Join-Path $bucket '0000000000000002\payload'
 $metadataPath = Join-Path "$versionFolder.integration" 'snapshot.json'
 $metadata = Get-Content -Raw -LiteralPath $metadataPath | ConvertFrom-Json
 if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0' -or
@@ -196,6 +205,8 @@ if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0
 }
 Write-Output 'Same-app per-user upgrade retry succeeded without removing the user file.'
 
+# Use signed generated Setup images as the actual installer process here.
+$useSetupImage = $true
 # Exact text is not SemVer precedence. These releases include punctuation
 # aliases in the old layout and two different build labels that tie.
 $pre = '2.2.3-rc.1'
