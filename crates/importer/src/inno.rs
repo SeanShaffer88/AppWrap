@@ -1970,6 +1970,7 @@ impl Converter {
             installforge_review: None,
             nsis_review: None,
             wix_review: None,
+            advanced_installer_review: None,
             findings,
         }
     }

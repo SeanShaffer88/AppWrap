@@ -167,6 +167,7 @@ impl Scan<'_> {
             installforge_review: None,
             nsis_review: Some(self.review),
             wix_review: None,
+            advanced_installer_review: None,
             findings: self.findings,
         }
     }

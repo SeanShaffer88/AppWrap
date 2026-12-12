@@ -1,9 +1,6 @@
 //! A bounded WiX source inventory. No MSBuild, WiX build, import, binding, or payload reads.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::Path;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
@@ -15,10 +12,9 @@ use crate::report::{
     SourceLocation, WixDirectory, WixFeature, WixFile, WixReview,
 };
 
+use crate::xml_source::{self, MAX_DEPTH, MAX_NODES};
+
 const WIX_NS: &str = "http://wixtoolset.org/schemas/v4/wxs";
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_NODES: usize = 16_384;
-const MAX_DEPTH: usize = 32;
 const MAX_FINDINGS: usize = 256;
 const MAX_ITEMS: usize = 2048;
 
@@ -36,41 +32,8 @@ pub fn preview_wix_project(options: &ImportOptions) -> Result<ImportReport, Stri
         .file_name()
         .ok_or("Choose a WiX .wxs source file")?
         .to_string_lossy();
-    let root = options
-        .root
-        .as_deref()
-        .or_else(|| source.parent().filter(|path| !path.as_os_str().is_empty()))
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()
-        .map_err(|error| format!("Could not open the project root: {error}"))?;
-    let metadata = fs::symlink_metadata(source)
-        .map_err(|error| format!("Could not open the WiX source: {error}"))?;
-    #[cfg(windows)]
-    let reparse = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let reparse = false;
-    if !metadata.is_file() || metadata.file_type().is_symlink() || reparse {
-        return Err("The WiX source must be a regular file, not a link".into());
-    }
-    let real = source
-        .canonicalize()
-        .map_err(|error| format!("Could not open the WiX source: {error}"))?;
-    if !root.is_dir() || !real.starts_with(&root) {
-        return Err("The WiX source must be inside the selected project root".into());
-    }
-    let mut bytes = Vec::new();
-    File::open(&real)
-        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("Could not read the WiX source: {error}"))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("The WiX source exceeds the 4 MiB inspection limit".into());
-    }
-    let xml = std::str::from_utf8(&bytes)
-        .map_err(|_| "Save a copy of the WiX source as UTF-8 XML before review.")?;
-    inspect(&file, xml.strip_prefix('\u{feff}').unwrap_or(xml))
+    let xml = xml_source::read(options, "WiX")?;
+    inspect(&file, xml.strip_prefix('\u{feff}').unwrap_or(&xml))
 }
 
 #[derive(PartialEq, Eq)]
@@ -382,6 +345,7 @@ impl Review<'_> {
             installforge_review: None,
             nsis_review: None,
             wix_review: Some(self.review),
+            advanced_installer_review: None,
             outcome: ImportOutcome::from_findings(&self.findings),
             counts: OutcomeCounts::from(self.findings.as_slice()),
             findings: self.findings,

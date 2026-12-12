@@ -240,6 +240,34 @@ pub struct WixFile {
     pub line: usize,
 }
 
+/// Declarations in one Advanced Installer document, not evaluated MSI data.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdvancedInstallerReview {
+    pub format_version: String,
+    pub declared_module: String,
+    pub declared_upgrade_code: Option<String>,
+    pub directories: Vec<AdvancedInstallerDirectory>,
+    pub files: Vec<AdvancedInstallerFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedInstallerDirectory {
+    pub id: String,
+    pub default_dir: Option<String>,
+    pub parent_id: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedInstallerFile {
+    pub id: String,
+    pub source: String,
+    pub declared_name: Option<String>,
+    /// Authored MSI component ID, not a resolved installation destination.
+    pub component_id: Option<String>,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportReport {
     pub schema_version: u32,
@@ -264,5 +292,7 @@ pub struct ImportReport {
     pub nsis_review: Option<NsisReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wix_review: Option<WixReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advanced_installer_review: Option<AdvancedInstallerReview>,
     pub findings: Vec<Finding>,
 }
