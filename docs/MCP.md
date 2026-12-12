@@ -45,7 +45,7 @@ Core workflow tools:
 - `appwrap_help` — complete public CLI reference.
 - `appwrap_command` — every public CLI command, including install, uninstall,
   update, self-update, rollback, delta, Authenticode signing, plugins,
-  recommendations, receipts, templates, logs, telemetry, and finish actions.
+  recommendations, receipts, templates, logs, telemetry, read-only migration, and finish actions.
 - `validate_package` — parse and validate a TOML/JSON manifest.
 - `analyze_package` — run the same pre-build checks as Studio Review.
 - `scan_source_folder` — inspect build-machine inputs without modifying them.
@@ -116,6 +116,22 @@ Protocol errors use JSON-RPC error codes. CLI failures preserve their error
 category (for example `io`, `validation`, `integrity`, `crypto`, or
 `elevation_required`), exit code, and bounded stderr. On timeout the isolated
 Windows process tree is terminated.
+
+## Review an installer source file
+
+Use `appwrap_command` with command `import`. Put the source path first. The
+optional flags are `--from` and `--root`. This route does not accept
+`--output` or `--report`. Use the command line separately if you choose to
+save a report or draft.
+
+Read `structuredContent.outcome`: `ready` means there are no blocked
+settings in the draft, `manual_work` means review remains, and `blocked`
+means some behavior cannot be carried over as shown. These are all valid
+reports, not tool errors. Read `findings` before using the result. Neither
+this review nor a draft proves that a real Windows upgrade will work.
+
+See the [Migration Assistant](MIGRATION-ASSISTANT.md) for format support.
+Use the CLI for reports too large to return through MCP.
 
 ## Example: initialize and scan
 

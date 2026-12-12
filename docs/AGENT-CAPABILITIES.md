@@ -33,7 +33,7 @@ exposed; the reason is given.
 
 CLI-only extras also reachable via MCP `appwrap_command`: `keygen`, `delta
 create|apply`, `sign` (Authenticode via external signtool), `template
-list|export|import`, `verify`, `open-output`, `self-update`.
+list|export|import`, `verify`, `open-output`, `self-update`, and read-only migration `import`.
 
 ## Intentionally not exposed — GUI-only
 
@@ -58,5 +58,5 @@ list|export|import`, `verify`, `open-output`, `self-update`.
    approvals) are never auto-added; the agent must pass them explicitly.
 3. With `APPWRAP_HEADLESS=1`, elevation-required work fails closed with exit
    code 5 and a structured `elevation_required` error.
-4. `appwrap_command` is the escape hatch for any public CLI command not yet
+4. `appwrap_command` is the escape hatch for allowlisted CLI commands not yet
    wrapped as a typed tool.
