@@ -199,7 +199,7 @@ impl CleanupGuard {
             .terminate_descendants();
         let mutex_name = format!(
             "AppWrapPortable.{:016x}",
-            session_name_hash(&self.data.parent().unwrap_or(&self.data))
+            session_name_hash(self.data.parent().unwrap_or(&self.data))
         );
         let result = (|| {
             let _mutex = platform::SessionMutex::acquire(&mutex_name)?;
@@ -226,7 +226,7 @@ impl Drop for CleanupGuard {
             }
             let mutex_name = format!(
                 "AppWrapPortable.{:016x}",
-                session_name_hash(&self.data.parent().unwrap_or(&self.data))
+                session_name_hash(self.data.parent().unwrap_or(&self.data))
             );
             if let Ok(_mutex) = platform::SessionMutex::acquire(&mutex_name) {
                 let _ = fs::remove_file(&self.marker);

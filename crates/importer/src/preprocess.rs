@@ -376,7 +376,6 @@ impl Preprocessor {
                                 Some(location.clone()),
                             ));
                             output.push_str(&rest[index..]);
-                            rest = "";
                             break;
                         }
                     }

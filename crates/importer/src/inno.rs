@@ -232,7 +232,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 fn expand_wildcard(root: &Path, pattern: &str, recursive: bool) -> Result<Vec<PathBuf>, String> {
     let normalized = pattern.replace('\\', "/");
     let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.iter().any(|segment| *segment == "..") {
+    if segments.contains(&"..") {
         return Err("source patterns may not contain '..'".to_string());
     }
     let wildcard_at = segments
@@ -662,19 +662,19 @@ fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
         || lower.contains("{pf}")
         || lower.contains("{pf32}")
     {
-        let split = value.find('\\').map(|index| index).unwrap_or(value.len());
+        let split = value.find('\\').unwrap_or(value.len());
         (
             "{programfiles}",
             value[split..].trim_start_matches('\\').to_string(),
         )
-    } else if let Some(_) = lower.strip_prefix("{userappdata}") {
+    } else if lower.strip_prefix("{userappdata}").is_some() {
         (
             "{localappdata}",
             value["{userappdata}".len()..]
                 .trim_start_matches('\\')
                 .to_string(),
         )
-    } else if let Some(_) = lower.strip_prefix("{commonappdata}") {
+    } else if lower.strip_prefix("{commonappdata}").is_some() {
         (
             "{programdata}",
             value["{commonappdata}".len()..]
@@ -687,7 +687,7 @@ fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
             format!("DefaultDirName '{value}' uses an unsupported constant; defaulting to {{programfiles}} — edit install.default_dir"),
             None,
         ));
-        let split = value.find('\\').map(|index| index).unwrap_or(value.len());
+        let split = value.find('\\').unwrap_or(value.len());
         (
             "{programfiles}",
             value[split..].trim_start_matches('\\').to_string(),
@@ -1454,12 +1454,12 @@ fn strip_cm(raw: &str) -> String {
 
 fn split_icon_name(raw: &str) -> Option<(ShortcutLocation, String)> {
     let value = raw.trim().replace('/', "\\");
-    let (folder, name) = match value.rfind('\\') {
-        Some(index) => (
+    let (folder, name) = {
+        let index = value.rfind('\\')?;
+        (
             value[..index].to_ascii_lowercase(),
             value[index + 1..].to_string(),
-        ),
-        None => return None,
+        )
     };
     let location = match folder.trim_matches('{').trim_end_matches('}') {
         "autoprograms" | "userprograms" | "commonprograms" | "group" => ShortcutLocation::StartMenu,
@@ -1521,7 +1521,7 @@ fn registry_value(value_type: &str, data: &str) -> Result<RegistryValue, String>
                 .chars()
                 .filter(|c| !c.is_whitespace() && *c != ',')
                 .collect();
-            if cleaned.len() % 2 != 0 {
+            if !cleaned.len().is_multiple_of(2) {
                 return Err("binary ValueData must have an even number of hex digits".into());
             }
             let bytes: Result<Vec<u8>, _> = (0..cleaned.len())
@@ -1684,7 +1684,7 @@ impl Converter {
                 ));
             }
         }
-        for (section, _) in project.sections.iter() {
+        for section in project.sections.keys() {
             let known = [
                 "setup",
                 "files",
@@ -1694,8 +1694,7 @@ impl Converter {
                 "registry",
                 "run",
             ]
-            .iter()
-            .any(|candidate| *candidate == section.as_str())
+            .contains(&section.as_str())
                 || FATAL_SECTIONS
                     .iter()
                     .any(|(name, _)| *name == section.as_str())
@@ -1923,10 +1922,8 @@ impl Converter {
         };
 
         // Stamp the license file captured earlier if any: handled per finding.
-        let mut findings = findings;
         // Validation gate — the manifest must be valid or the import cannot
         // be considered ready.
-        let mut manifest = manifest;
         let mut manifest_valid = true;
         if let Err(error) = manifest.validate() {
             manifest_valid = false;

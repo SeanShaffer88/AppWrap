@@ -6,12 +6,9 @@
 //! receive exactly the same validation and compiler/runtime behavior as humans.
 //! Start it with `AppWrap.exe --mcp`; stdout carries only protocol frames.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -1163,7 +1160,7 @@ fn read_capped<R: Read>(mut reader: R, maximum: usize) -> std::io::Result<String
     Ok(String::from_utf8_lossy(&retained).into_owned())
 }
 
-fn required_string<'a>(args: &'a Value, name: &str) -> Result<String, Value> {
+fn required_string(args: &Value, name: &str) -> Result<String, Value> {
     args.get(name)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
@@ -1222,7 +1219,7 @@ fn tool_error(code: &str, message: &str, data: Option<Value>) -> Value {
     json!({
         "code": code,
         "message": redact_diagnostic(message),
-        "data": data.map(|value| redact_value(value)),
+        "data": data.map(redact_value),
     })
 }
 

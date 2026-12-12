@@ -279,15 +279,18 @@ fn push_argument(output: &mut Vec<u16>, argument: &OsStr) -> io::Result<()> {
             continue;
         }
         if character == b'"' as u16 {
-            output.extend(std::iter::repeat(b'\\' as u16).take(backslashes * 2 + 1));
+            output.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2 + 1));
             output.push(b'"' as u16);
         } else {
-            output.extend(std::iter::repeat(b'\\' as u16).take(backslashes));
+            output.extend(std::iter::repeat_n(b'\\' as u16, backslashes));
             output.push(character);
         }
         backslashes = 0;
     }
-    output.extend(std::iter::repeat(b'\\' as u16).take(backslashes * if quoted { 2 } else { 1 }));
+    output.extend(std::iter::repeat_n(
+        b'\\' as u16,
+        backslashes * if quoted { 2 } else { 1 },
+    ));
     if quoted {
         output.push(b'"' as u16);
     }

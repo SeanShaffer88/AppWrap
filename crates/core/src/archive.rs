@@ -377,6 +377,7 @@ impl ArchiveReader {
         Ok(extracted)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract_group(
         &self,
         destination: &Path,
@@ -625,8 +626,7 @@ impl ArchiveWriter {
                 "chunk size must be between 1 and 64 MiB".into(),
             ));
         }
-        let chunk_count =
-            ((full_size + self.chunk_size as u64 - 1) / self.chunk_size as u64).max(1) as u32;
+        let chunk_count = full_size.div_ceil(self.chunk_size as u64).max(1) as u32;
         let mut file_hasher = Sha256::new();
         for chunk_index in 0..chunk_count {
             let offset_in_file = chunk_index as u64 * self.chunk_size as u64;
@@ -832,7 +832,7 @@ fn lexical_normalize(path: &std::path::Path) -> PathBuf {
 pub fn safe_join(root: impl AsRef<Path>, relative: &str) -> Result<PathBuf> {
     validate_archive_path(relative)?;
     let root = root.as_ref();
-    let joined = root.join(relative.replace('/', &std::path::MAIN_SEPARATOR.to_string()));
+    let joined = root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
     let parent = joined
         .parent()
         .ok_or_else(|| Error::Validation("invalid destination".into()))?;

@@ -124,6 +124,9 @@ pub struct InstallSummary {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Events are emitted a handful of times per run and serialized immediately,
+// so boxing the large terminal variants would only add indirection.
+#[allow(clippy::large_enum_variant)]
 pub enum InstallEvent {
     Log {
         level: String,

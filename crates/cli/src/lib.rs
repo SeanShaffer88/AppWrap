@@ -716,8 +716,10 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                     .to_string_lossy()
                     .into_owned(),
             };
-            let mut options = appwrap_core::manifest::TelemetryOptions::default();
-            options.opt_in = matches!(action, "enable");
+            let options = appwrap_core::manifest::TelemetryOptions {
+                opt_in: matches!(action, "enable"),
+                ..Default::default()
+            };
             let store = TelemetryStore::new(&directory, &options)?;
             match action {
                 "enable" | "disable" => {
