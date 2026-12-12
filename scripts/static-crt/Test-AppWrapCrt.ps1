@@ -51,7 +51,7 @@ function Invoke-ExperimentImage([string]$Image, [string[]]$Arguments) {
     } finally { $process.Dispose() }
 }
 
-$evidence = [ordered]@{
+$record = [ordered]@{
     revision=$revision; harness=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; crt=$Crt; target=$target
     toolchain=(rustc +1.100.1 -Vv | Out-String).Trim()
     image=$env:ImageVersion
@@ -59,16 +59,16 @@ $evidence = [ordered]@{
         $location = Join-Path $env:SystemRoot "System32\$name"
         @{name=$name; installed=(Test-Path -LiteralPath $location); version=(Get-Item -LiteralPath $location -ErrorAction SilentlyContinue).VersionInfo.FileVersion}
     })
-    checks=[ordered]@{}
+    checks=[ordered]@{}; images=@()
 }
 function Save-Evidence {
-    $evidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $evidenceDir "$Crt.json") -Encoding utf8NoBOM
+    $record | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $evidenceDir "$Crt.json") -Encoding utf8NoBOM
 }
 Save-Evidence
 
 Push-Location $sourceDir
 try {
-    Write-Output "AppWrap source $revision; toolchain $($evidence.toolchain); CRT experiment: $Crt."
+    Write-Output "AppWrap source $revision; toolchain $($record.toolchain); CRT experiment: $Crt."
     # An explicit Cargo target confines RUSTFLAGS to target crates (including native
     # target build flags such as zstd), without changing host-side proc macros.
     # This intentionally does not touch Cargo configuration or the PAF launcher.
@@ -102,21 +102,21 @@ try {
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
     $inspect = Join-Path $PSScriptRoot 'inspect-pe-imports.py'
     # Inspect builds before executing them, then compare the generated Setup independently.
-    $evidence.images = @(python $inspect $desktop $console | Out-String | ConvertFrom-Json)
+    $record.images = @(python $inspect $desktop $console | Out-String | ConvertFrom-Json)
     Save-Evidence
     $keyResult = Invoke-ExperimentImage $desktop @('--cli','keygen',$key)
     if ($keyResult.public_key -notmatch '^[a-f0-9]{64}$') { throw 'Unexpected signing key.' }
     $written = Invoke-ExperimentImage $desktop @('--cli','compile',$manifest,'--root',$src,'--output',$setup,'--runtime',$desktop,'--signing-key',$key,'--key-id','lab-crt')
-    $evidence.images = @(python $inspect $desktop $console $setup | Out-String | ConvertFrom-Json)
-    foreach ($image in $evidence.images) {
+    $record.images = @(python $inspect $desktop $console $setup | Out-String | ConvertFrom-Json)
+    Save-Evidence
+    foreach ($image in $record.images) {
         $names = @($image.direct) + @($image.delayed)
         Write-Output "$($image.name): $($image.bytes) bytes; SHA-256 $($image.sha256); direct $($image.direct -join ' '); delay $($image.delayed -join ' ')"
         if ($Crt -ceq 'static' -and @($names | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vcamp|vcomp|msvcr[0-9])' }).Count) {
             throw 'Static CRT candidate still imports a redistributable VC library.'
         }
     }
-    Save-Evidence
-    $buildImports,$cliImports,$setupImports = $evidence.images
+    $buildImports,$cliImports,$setupImports = $record.images
     if ($buildImports.subsystem -ne 2 -or $cliImports.subsystem -ne 3 -or $setupImports.subsystem -ne 2 -or
         ($buildImports.direct -join ',') -cne ($setupImports.direct -join ',') -or
         ($buildImports.delayed -join ',') -cne ($setupImports.delayed -join ',') -or
@@ -129,21 +129,21 @@ try {
         if ($proof.id -cne $id -or $proof.version -cne '1.0.0' -or $proof.files -ne 1 -or -not $proof.trusted -or
             $written.sha256 -cne $setupImports.sha256) { throw 'Package identity, content, signature or build-file hash changed.' }
     }
-    $evidence.checks.signedOverlayVerifiedByBothEntryPoints = $true
-    $evidence.checks.verifiedPublicKey = $keyResult.public_key
+    $record.checks['signedOverlayVerifiedByBothEntryPoints'] = $true
+    $record.checks['verifiedPublicKey'] = $keyResult.public_key
     Save-Evidence
     & ./scripts/test-cli-mcp.ps1 -Executable $desktop
-    $evidence.checks.cliAndMcp = $true
+    $record.checks['cliAndMcp'] = $true
     Save-Evidence
     & ./scripts/test-installed-entry.ps1 -Executable $desktop
-    $evidence.checks.signedSetupInstallUpgradeFailureRecoveredRegisteredUninstall = $true
+    $record.checks['signedSetupInstallUpgradeFailureRecoveredRegisteredUninstall'] = $true
     Save-Evidence
     # Only the candidate needs a repeat of the longer production-manifest link
     # path. This downloads a pinned Microsoft loader solely into CI test data if
     # needed; nothing in the product or any generated installer downloads it.
     if ($Crt -ceq 'static') {
         & ./scripts/test-stock-shortcut-rollback.ps1 -Executable $desktop
-        $evidence.checks.productionDefaultShortcutRollbackAndRetry = $true
+        $record.checks['productionDefaultShortcutRollbackAndRetry'] = $true
         Save-Evidence
     }
 } finally { Pop-Location; Save-Evidence }
