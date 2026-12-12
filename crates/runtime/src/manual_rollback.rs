@@ -27,7 +27,7 @@ use crate::shortcut_rollback::{self, PreparedLink};
 use crate::sink::{from_mode, ExecutionMode, InstallerExecutor};
 
 const OLD_RECEIPT: &str = "prior-receipt.json";
-const OLD_INSTALLER: &str = "prior-installer.exe";
+pub(crate) const OLD_INSTALLER: &str = "prior-installer.exe";
 
 fn refusal(detail: &str) -> Error {
     Error::Validation(format!("{detail} AppWrap did not start rollback."))
@@ -269,7 +269,7 @@ fn verify_files(
     Ok(())
 }
 
-fn verify_registration(receipt: &InstallReceipt) -> Result<()> {
+pub(crate) fn verify_registration(receipt: &InstallReceipt) -> Result<()> {
     let key = format!(
         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
         receipt.app_id

@@ -335,3 +335,32 @@ if ($later.version -cne '1.13.4' -or $later.previousVersion -cne '1.13.2' -or
     throw 'A later upgrade did not retain a verifiable exact predecessor after automatic recovery.'
 }
 Write-Output 'The later upgrade used recovered 1.13.2 as its exact verified predecessor, and its stock rollback preview succeeded.'
+
+# An earlier registered image that cannot be proved must not become the
+# rollback source. Do not stop or replace the fixture app, even if the next
+# Setup is trusted. The inert file is never run.
+$v6 = Package '1.13.5'
+$registered = $laterReceipt.uninstaller
+$heldOriginal = Join-Path $fixture 'held-original-image.exe'
+$priorJournalHash = Hash $journal
+$priorReceiptHash = Hash $receipt
+$priorStockPath = Join-Path $state "stock-shortcut-$priorReceiptHash.json"
+$priorStockHash = Hash $priorStockPath
+$priorLinkHash = Hash $shortcutPath
+$beforeUnproved = @(App-Hashes)
+Move-Item -LiteralPath $registered -Destination $heldOriginal
+[IO.File]::WriteAllText($registered, 'Inert marker with no signed installer identity.')
+try {
+    $foreignHash = Hash $registered
+    $refusal = Invoke-Cli $v6 (@('install', $v6) + $flags) 1
+    if ($refusal.message -notlike '*cannot prove it can restore the original registered installer*' -or
+        (Hash $registered) -cne $foreignHash -or (Hash $receipt) -cne $priorReceiptHash -or
+        (Hash $journal) -cne $priorJournalHash -or (Hash $shortcutPath) -cne $priorLinkHash -or
+        (Hash $priorStockPath) -cne $priorStockHash -or (Compare-Object $beforeUnproved @(App-Hashes) -SyncWindow 0) -or
+        (Get-ItemProperty -LiteralPath $arp).DisplayVersion -cne '1.13.4') {
+        throw 'Unproved predecessor did not keep the installed files and records byte-for-byte unchanged.'
+    }
+} finally {
+    Move-Item -LiteralPath $heldOriginal -Destination $registered -Force
+}
+Write-Output 'Unproved previous registered image refused before changing the app, original receipt/journal, link or its record, and Installed Apps entry.'

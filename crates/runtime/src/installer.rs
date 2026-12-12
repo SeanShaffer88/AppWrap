@@ -26,6 +26,7 @@ use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::update::{check_local_feed, scan_local_feed, UpdateCheckResult};
 use appwrap_core::{error::IoContext, Error, Result, Version};
 
+use crate::automatic_image::NativeImage;
 use crate::model::{
     EventSink, InstallEvent, InstallRequest, InstallSummary, LoadedInstaller, RuntimeContext,
     DRY_RUN_BANNER,
@@ -346,11 +347,42 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         None
     };
     let mut root_backup = None;
+    let mut predecessor = None;
+    let mut automatic_image = None;
     if let Some(version) = backup_version {
-        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
         // Always copy into a new generation, never into (or over) the last
         // known backup. This also leaves partial data separate on interruption.
         let backup = version_backups::reserve(executor.as_ref(), &paths, version)?;
+        if !dry_run && !request.resume && migration_adoption.is_none() {
+            if let Some((receipt, bytes)) = previous_receipt
+                .as_ref()
+                .zip(native_receipt_bytes.as_deref())
+            {
+                if loaded.trusted {
+                    let mut pins = request.trusted_keys.clone();
+                    pins.push(overlay.public_key.to_bytes());
+                    predecessor = manual_rollback::capture_predecessor(
+                        executor.as_ref(),
+                        &paths,
+                        &backup,
+                        receipt,
+                        bytes,
+                        &pins,
+                    )?;
+                }
+                automatic_image = NativeImage::prepare(
+                    &loaded,
+                    &paths,
+                    receipt,
+                    bytes,
+                    &backup,
+                    predecessor.as_ref(),
+                )?;
+            }
+        }
+        // If the old executable cannot be recovered, preserve both the live
+        // app and completed journal; do not even ask the old app to stop.
+        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
         profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
         root_backup = Some(backup);
     }
@@ -391,6 +423,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 None,
                 false,
                 None,
+                None,
                 sink,
                 executor.as_ref(),
             ) {
@@ -429,25 +462,6 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             &paths.state.join("integration-before.json"),
         )?;
         if let Some(backup) = &root_backup {
-            let predecessor = if loaded.trusted && !request.resume && migration_adoption.is_none() {
-                match (previous_receipt.as_ref(), native_receipt_bytes.as_deref()) {
-                    (Some(receipt), Some(bytes)) => {
-                        let mut pins = request.trusted_keys.clone();
-                        pins.push(overlay.public_key.to_bytes());
-                        manual_rollback::capture_predecessor(
-                            executor.as_ref(),
-                            &paths,
-                            backup,
-                            receipt,
-                            bytes,
-                            &pins,
-                        )?
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
             backup_metadata::save(executor.as_ref(), backup, &snapshot, predecessor)?;
         }
         Ok(snapshot)
@@ -463,6 +477,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 None,
                 false,
                 None,
+                None,
                 sink,
                 executor.as_ref(),
             );
@@ -476,7 +491,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     };
 
     let mut completed_actions = Vec::new();
-    let mut receipt_committed = false;
+    let mut receipt_write_attempted = false;
+    let mut uninstaller_replacement_attempted = false;
     let result = (|| -> Result<InstallSummary> {
         let installed = install_files(
             executor.as_ref(),
@@ -539,7 +555,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
-            uninstaller: ensure_uninstaller(executor.as_ref(), &paths.state)?,
+            uninstaller: if let Some(image) = &automatic_image {
+                uninstaller_replacement_attempted = true;
+                image.install(executor.as_ref())?
+            } else {
+                ensure_uninstaller(executor.as_ref(), &paths.state)?
+            },
             estimated_size: installed.1,
             component_ids: plan.components.iter().cloned().collect(),
             previous_version: previous_receipt
@@ -560,8 +581,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             )?;
         }
         executor.register_arp(&receipt)?;
+        receipt_write_attempted = true;
         executor.write_bytes(&paths.receipt(), &receipt_bytes)?;
-        receipt_committed = true;
         // The AppWrap entry is now registered and the receipt written. Only
         // now may the superseded CrimsonInstall entry be retired and the
         // stale Uninstall.exe be renamed aside. A failure
@@ -664,13 +685,15 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         }
         // Only a native, new attempt has a pre-transaction receipt from
         // this read. A resumed or adopted install needs its own snapshot.
-        let prior_receipt_bytes =
-            if receipt_committed && root_existed && !request.resume && migration_adoption.is_none()
-            {
-                native_receipt_bytes.as_deref()
-            } else {
-                None
-            };
+        let prior_receipt_bytes = if receipt_write_attempted
+            && root_existed
+            && !request.resume
+            && migration_adoption.is_none()
+        {
+            native_receipt_bytes.as_deref()
+        } else {
+            None
+        };
         rollback_after_failure(
             &paths,
             root_existed,
@@ -679,6 +702,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             Some(&snapshot),
             true,
             prior_receipt_bytes,
+            automatic_image
+                .as_ref()
+                .map(|image| (image, uninstaller_replacement_attempted)),
             sink,
             executor.as_ref(),
         )
@@ -1166,6 +1192,7 @@ fn rollback_after_failure(
     snapshot: Option<&IntegrationSnapshot>,
     restore_files: bool,
     prior_receipt_bytes: Option<&[u8]>,
+    automatic_image: Option<(&NativeImage, bool)>,
     sink: &dyn EventSink,
     executor: &dyn InstallerExecutor,
 ) -> Result<()> {
@@ -1174,8 +1201,18 @@ fn rollback_after_failure(
         message: "Installation failed; rolling back".into(),
     });
     let mut failed_steps: Vec<String> = Vec::new();
+    if let Some((image, attempted)) = automatic_image {
+        if let Err(error) = image.restore(executor, attempted) {
+            failed_steps.push(format!("restore the original registered Setup: {error}"));
+        }
+    }
     if let Some(snapshot) = snapshot {
-        if let Err(error) = snapshot.restore(executor) {
+        let restored = if automatic_image.is_some() {
+            snapshot.restore_without_registration(executor)
+        } else {
+            snapshot.restore(executor)
+        };
+        if let Err(error) = restored {
             failed_steps.push(format!("restore Windows integrations: {error}"));
         }
     }
@@ -1264,10 +1301,41 @@ fn rollback_after_failure(
             paths.root.display()
         ));
     }
+    if let Some((image, _)) = automatic_image {
+        if let Err(error) = image.verify_shortcut(paths) {
+            failed_steps.push(format!(
+                "verify the restored shortcut and its record: {error}"
+            ));
+        }
+        // Restoring a registry value alone is not recovery. Do not publish
+        // the previous Installed Apps entry until its true image, files,
+        // receipt and shortcut have recovered.
+        if failed_steps.is_empty() {
+            if let Some(receipt) = snapshot.and_then(|snapshot| snapshot.arp.as_ref()) {
+                let registration = executor
+                    .register_arp(receipt)
+                    .and_then(|()| manual_rollback::verify_registration(receipt));
+                if let Err(error) = registration {
+                    failed_steps.push(format!(
+                        "restore and verify the previous Installed Apps entry: {error}"
+                    ));
+                }
+            } else {
+                failed_steps.push("find the previous Installed Apps entry".into());
+            }
+        }
+    }
+
     if failed_steps.is_empty() {
         journal.stage = JournalStage::RolledBack;
         journal.recovery = None;
-        let _ = write_json_atomic(executor, &paths.journal(), journal);
+        if let Err(error) = write_json_atomic(executor, &paths.journal(), journal) {
+            failed_steps.push(format!(
+                "record automatic recovery in the installer journal: {error}"
+            ));
+        }
+    }
+    if failed_steps.is_empty() {
         sink.emit(InstallEvent::Log {
             level: "info".into(),
             message: "Recovery complete: the previous installation was restored.".into(),
@@ -1278,14 +1346,17 @@ fn rollback_after_failure(
         return Ok(());
     }
     // Do not trust the install root; keep the backup and say so plainly.
+    let recovery_backup = root_backup.filter(|path| path.is_dir()).or_else(|| {
+        automatic_image.and_then(|(image, _)| image.saved_path().and_then(Path::parent))
+    });
     journal.stage = JournalStage::Failed;
     journal.recovery = Some(appwrap_core::journal::RecoveryRecord {
         reason: "Automatic recovery after a failed installation could not restore the previous installation.".into(),
-        backup_path: root_backup.map(Path::to_path_buf),
+        backup_path: recovery_backup.map(Path::to_path_buf),
         failed_steps: failed_steps.clone(),
     });
     let _ = write_json_atomic(executor, &paths.journal(), journal);
-    let backup_note = root_backup
+    let backup_note = recovery_backup
         .map(|backup| {
             format!(
                 " The previous installation backup is kept at {}.",
