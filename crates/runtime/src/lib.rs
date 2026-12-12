@@ -10,4 +10,5 @@ pub mod plugin_host;
 pub mod policy;
 pub mod sink;
 pub mod transaction;
+mod uninstall_ownership;
 pub mod webview;

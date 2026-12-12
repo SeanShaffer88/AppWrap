@@ -1248,25 +1248,56 @@ pub fn uninstall(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let loaded = load_installer(&installer, &[])?;
+    let (loaded, reader) = load_installer_with_reader(&installer, &[])?;
     if loaded.manifest.package.id != app_id {
         return Err(Error::Validation(
             "uninstall app id does not match this installer".into(),
         ));
     }
+    // This narrow prototype protects the verified per-user path first.
+    // Until state and ownership can both be authenticated read-only, do
+    // not read a per-machine receipt or change machine state here.
+    if scope == InstallScope::PerMachine {
+        return Err(Error::Validation(
+            "AppWrap cannot yet prove uninstall file ownership for an all-users install. No files were removed.".into(),
+        ));
+    }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
-    // The receipt chooses which folder uninstall deletes and staging holds the
-    // uninstall scripts; neither is trusted until per-machine state is secured.
-    executor.secure_state(&paths)?;
-    let mut paths = paths;
+    let _mutex = platform::acquire_instance_mutex(app_id, false)?;
     let receipt: InstallReceipt = policy::load_validated_receipt(
         &paths.receipt(),
         app_id,
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    paths.root = receipt.install_root.clone();
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    if receipt.scope != scope.label() || receipt.install_root != paths.root {
+        return Err(Error::Validation(
+            "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
+        ));
+    }
+    validate_removal_root(&paths.root)?;
+    if loaded
+        .manifest
+        .actions
+        .iter()
+        .any(|action| action.phase == ActionPhase::Uninstall)
+    {
+        return Err(Error::Validation(
+            "This package uses uninstall actions that AppWrap cannot verify. No files were removed.".into(),
+        ));
+    }
+    let selected = receipt
+        .component_ids
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let plan = create_plan(
+        &loaded.manifest,
+        &runtime_context()?.evaluation,
+        Some(&selected),
+    )?;
+    let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
@@ -1280,7 +1311,6 @@ pub fn uninstall(
             .collect(),
         ..InstallRequest::default()
     };
-    let plan = create_plan(&loaded.manifest, &runtime_context()?.evaluation, None)?;
     let staging = paths.staging.clone();
     if !dry_run && !staging.exists() {
         return Err(Error::message(
@@ -1337,15 +1367,28 @@ pub fn uninstall(
     {
         let _ = executor.remove_firewall(rule);
     }
+    let mut removed_files = 0;
+    for (relative, signed) in proof.files {
+        let path = appwrap_core::archive::safe_join(&paths.root, &relative)?;
+        crate::uninstall_ownership::verify_file(&path, &relative, signed)?;
+        executor.remove_file(&path)?;
+        if !dry_run {
+            removed_files += 1;
+        }
+    }
+    for directory in proof.directories {
+        let metadata = fs::symlink_metadata(&directory).context(&directory)?;
+        if !metadata.is_dir() || crate::uninstall_ownership::is_reparse(&metadata) {
+            return Err(Error::Validation(
+                "An install folder changed since verification. AppWrap stopped before removing it."
+                    .into(),
+            ));
+        }
+        // A newly created file prevents removal. Do not recursively delete
+        // the target after a successful preflight.
+        executor.remove_empty_dir(&directory)?;
+    }
     executor.remove_arp(app_id, scope)?;
-    // Dry-runs never observe the tree, so there is nothing to count.
-    let removed_files = if dry_run {
-        0
-    } else {
-        count_files(&paths.root)?
-    };
-    validate_removal_root(&paths.root)?;
-    executor.remove_dir_all(&paths.root)?;
     let _ = executor.remove_dir_all(&paths.staging);
     let _ = executor.remove_file(&paths.receipt());
     let _ = executor.remove_file(&paths.journal());
@@ -1909,19 +1952,6 @@ fn ensure_uninstaller(
         return Err(error);
     }
     Ok(destination)
-}
-
-fn count_files(root: &Path) -> Result<usize> {
-    let mut count = 0;
-    for entry in fs::read_dir(root).context(root)? {
-        let entry = entry.context(root)?;
-        if entry.path().is_dir() {
-            count += count_files(&entry.path())?;
-        } else {
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 fn read_overlay(path: &Path) -> Result<OverlayInfo> {

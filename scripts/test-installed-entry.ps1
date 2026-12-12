@@ -121,12 +121,48 @@ try {
     if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $expectedUninstaller -Algorithm SHA256).Hash) {
         throw 'The registered uninstaller differs from the signed package selected for installation.'
     }
+    $userFile = Join-Path $install 'user-notes.txt'
+    [IO.File]::WriteAllText($userFile, 'This file did not come from the package.')
+    $receiptBefore = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
+    try {
+        $null = Invoke-FixtureCli $expectedUninstaller @('uninstall', '--app-id', $id, '--scope', 'user', '--silent')
+        throw 'Uninstall did not stop for the unrelated file.'
+    }
+    catch {
+        if ($_.Exception.Message -notlike '*user-notes.txt*not listed in the signed package*') { throw }
+    }
+    if ([IO.File]::ReadAllText($userFile) -ne 'This file did not come from the package.' -or [IO.File]::ReadAllText($payload) -ne 'AppWrap lifecycle fixture' -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -ne $receiptBefore -or (Get-ItemProperty -LiteralPath $uninstallKey).UninstallString -ne $expectedCommand) {
+        throw 'A blocked uninstall changed an installed file, user data, receipt, or registration.'
+    }
+
+    # Move only this test's unrelated file into its own scratch location.
+    # Repeating uninstall after that must not modify the preserved file.
+    $kept = Join-Path $fixture 'preserved-user-notes.txt'
+    Move-Item -LiteralPath $userFile -Destination $kept
+    $original = [IO.File]::ReadAllBytes($payload)
+    $edited = [Text.Encoding]::UTF8.GetBytes(('X' * $original.Length))
+    [IO.File]::WriteAllBytes($payload, $edited)
+    $editedHash = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
+    try {
+        $null = Invoke-FixtureCli $expectedUninstaller @('uninstall', '--app-id', $id, '--scope', 'user', '--silent')
+        throw 'Uninstall did not stop for the edited package file.'
+    }
+    catch {
+        if ($_.Exception.Message -notlike '*proof.txt*does not match*original package file*') { throw }
+    }
+    if ((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ne $editedHash -or (Get-ItemProperty -LiteralPath $uninstallKey).UninstallString -ne $expectedCommand) {
+        throw 'A blocked uninstall changed an edited file or its registration.'
+    }
+    [IO.File]::WriteAllBytes($payload, $original)
     $removed = Invoke-FixtureCli $expectedUninstaller @('uninstall', '--app-id', $id, '--scope', 'user', '--silent')
     if ($removed.app_id -ne $id -or $removed.is_dry_run -or (Test-Path -LiteralPath $install) -or (Test-Path -LiteralPath $uninstallKey)) {
         throw 'Uninstall did not remove the package and its Installed Apps entry.'
     }
     if ([IO.File]::ReadAllText($unrelated) -ne 'Keep this separate file.') { throw 'Uninstall changed a file outside the fixture install directory.' }
-    Write-Output 'Hosted Windows fresh install and registered uninstaller passed (per-user, signed inert fixture).'
+    if ([IO.File]::ReadAllText($kept) -ne 'This file did not come from the package.') {
+        throw 'The preserved user file changed.'
+    }
+    Write-Output 'Hosted Windows per-user fixture passed: unknown file blocked uninstall, and clean retry removed only the proven install.'
 }
 finally {
     $env:LOCALAPPDATA = $previousLocal
