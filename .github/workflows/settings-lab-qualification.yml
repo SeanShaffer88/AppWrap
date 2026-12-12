@@ -1,0 +1,46 @@
+name: Exact AppWrap Settings lab qualification
+on:
+  push:
+    branches: [test/settings-lab-cbcd21b]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  settings-lab:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - name: Checkout disposable lab harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout exact AppWrap package sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cbcd21b81402c03f6187c42d2248379154aa1f5d
+          path: exact
+          persist-credentials: false
+      - name: Build and qualify the signed guest lab
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./harness/scripts/settings-lab/Build-SettingsLab.ps1 -ExactCheckout $PWD/exact -Bundle $PWD/settings-bundle
+      - name: Upload guest-only Settings lab
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrap-settings-lab-cbcd21b
+          path: settings-bundle/*
+          if-no-files-found: error
+      - name: Qualify actual official 1.13.0 legacy refusal
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./harness/scripts/settings-lab/Test-OfficialLegacy.ps1 -ExactCheckout $PWD/exact -Bundle $PWD/settings-bundle -Evidence $PWD/legacy-evidence
+      - name: Upload legacy diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrap-v1.13.0-legacy-evidence
+          path: legacy-evidence/*.json
+          if-no-files-found: ignore
