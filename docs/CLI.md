@@ -124,8 +124,8 @@ Updates are discovered from signed local feeds. Rollback never selects a version
 
 Use [Migration Assistant](MIGRATION-ASSISTANT.md) to inspect a project without
 running the old installer. Inno Setup can produce a draft. InstallForge XML
-format 2.0 produces a review only. Use different new paths for the report and
-manifest. AppWrap saves the report first.
+format 2.0 and NSIS scripts produce a review only in current development builds.
+Use different new paths for the report and manifest. AppWrap saves the report first.
 
 ## Same-app migration from CrimsonInstall
 
