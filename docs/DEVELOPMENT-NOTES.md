@@ -730,3 +730,9 @@ IDE view (re-themed light, logic untouched), the generated-installer preview.
   either source or writing a manifest. The 1.5.0 sample returned manual work;
   the 1.6.1 sample flagged an enabled license and returned blocked. These are
   project review checks, not upgrade tests.
+
+## Windows installer state safeguards
+
+- Reconciled #70 with main without dropping the archive containment check or the current path separator handling. Treat only an absent path as absent. Refuse a path that Windows cannot inspect.
+- The exact checked source was 882f44fefee2ed154851d2ed82c61ef42794571a. The merge 3706f8e50d1c67c05751b59e7807b8568509dc93 has the same tree. The Windows core and runtime tests passed locally (71 tests), and both Windows and both Linux GitHub checks passed on the refreshed candidate.
+- The tests check app-owned staging, installed state, and safe archive paths. They do not replace an elevated installer upgrade, rollback, or uninstall in a disposable Windows guest. No release was made.
