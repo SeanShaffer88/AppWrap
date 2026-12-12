@@ -15,6 +15,8 @@ use serde_json::Value;
 
 use appwrap_core::{Error, Result};
 
+mod source_scan;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioAnalysisRequest {
@@ -569,50 +571,9 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
     }))
 }
 pub fn scan_source_folder(source_root: String) -> Result<serde_json::Value> {
-    fn walk(root: &Path, current: &Path, files: &mut Vec<serde_json::Value>) -> Result<()> {
-        if files.len() >= 10000 {
-            return Err(Error::Validation("Source folder contains more than 10,000 files. Narrow the selection or use the TOML editor.".into()));
-        }
-        let entries = fs::read_dir(current).map_err(|source| io(current, source))?;
-        for entry in entries {
-            let entry = entry.map_err(|source| io(current, source))?;
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|source| io(&path, source))?;
-            if kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                walk(root, &path, files)?;
-            } else if kind.is_file() {
-                let metadata = entry.metadata().map_err(|source| io(&path, source))?;
-                let relative = path.strip_prefix(root).map_err(|_| {
-                    Error::Validation("Scanned file is outside the selected source folder.".into())
-                })?;
-                files.push(serde_json::json!({
-                    "source": relative.to_string_lossy().replace('/', "\\"),
-                    "size": metadata.len()
-                }));
-            }
-        }
-        Ok(())
-    }
-    let root = fs::canonicalize(&source_root).map_err(|source| Error::Io {
-        path: PathBuf::from(source_root),
-        source,
-    })?;
-    if !root.is_dir() {
-        return Err(Error::Validation("Select a folder, not a file.".into()));
-    }
-    let mut files = Vec::new();
-    walk(&root, &root, &mut files)?;
-    files.sort_by(|left, right| left["source"].as_str().cmp(&right["source"].as_str()));
-    let total_bytes = files
-        .iter()
-        .filter_map(|file| file["size"].as_u64())
-        .sum::<u64>();
-    Ok(serde_json::json!({
-        "root": root.to_string_lossy(), "files": files, "totalBytes": total_bytes
-    }))
+    Ok(serde_json::to_value(source_scan::scan(Path::new(
+        &source_root,
+    ))?)?)
 }
 
 pub fn studio_environment() -> serde_json::Value {

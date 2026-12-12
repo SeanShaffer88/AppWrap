@@ -250,16 +250,27 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
         }
         "scan" => {
             let result = appwrap_service::scan_source_folder(positional(parsed, 0)?.into())?;
-            print_output(
-                parsed,
-                &result,
-                &format!(
-                    "Scanned {}: {} files, {} bytes.\n",
-                    result["root"].as_str().unwrap_or_default(),
-                    result["files"].as_array().map(Vec::len).unwrap_or(0),
-                    result["totalBytes"].as_u64().unwrap_or(0)
-                ),
+            let mut summary = format!(
+                "Scanned {}: {} files, {} bytes.\n",
+                format_preview_field(result["root"].as_str().unwrap_or_default()),
+                result["files"].as_array().map(Vec::len).unwrap_or(0),
+                result["totalBytes"].as_u64().unwrap_or(0)
             );
+            let skipped = result["skippedLinks"].as_u64().unwrap_or(0);
+            if skipped > 0 {
+                summary.push_str(&format!(
+                    "Skipped {skipped} links or Windows placeholder entries. Their files are not included.\n"
+                ));
+            }
+            if let Some(candidate) = result["suggestedMainExecutable"].as_str() {
+                summary.push_str(&format!(
+                    "Suggested launch file: {}. Confirm before using it.\n",
+                    format_preview_field(candidate)
+                ));
+            } else {
+                summary.push_str("No launch file selected. Review the top-level .exe files.\n");
+            }
+            print_output(parsed, &result, &summary);
         }
         "environment" => {
             let result = appwrap_service::studio_environment();

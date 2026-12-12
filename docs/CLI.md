@@ -63,6 +63,24 @@ build or change Windows. `scan` skips symlinks and rejects folders above 10,000
 files rather than silently producing an incomplete selection. `environment`
 reports local tool/runtime availability; it does not download prerequisites.
 
+## Scan an app folder
+
+```powershell
+AppWrap.exe --cli scan .\MyApp --json
+```
+
+The scan lists regular files without opening or changing them. It shows
+top-level `.exe` names in `launchCandidates`. Check
+`suggestedMainExecutable` before choosing it. AppWrap does not choose
+automatically if there is more than one candidate or the name looks like
+an installer, updater, or uninstaller.
+
+AppWrap skips links, junctions, and other Windows reparse entries. The
+`skippedLinks` count tells you when they were not included. If needed,
+copy the actual files into the source folder. The scan stops and returns
+an error instead of a partial list if it exceeds 10,000 files, 30,000
+entries, or 48 folder levels.
+
 ## Team templates and diagnostics
 
 ```powershell
