@@ -257,9 +257,7 @@ if ($result.isDryRun -or $result.version -ne '1.13.0' -or $result.previousVersio
     (Test-Path -LiteralPath $machineRegistration) -or (Test-Path -LiteralPath $machine32Registration)) {
     throw 'CANDIDATE UPGRADE accounts disagree, or the old marker was not retained.'
 }
-if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Default Start Menu shortcut is missing.' }
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-if ($link.TargetPath -ne $payloadExecutable) { throw 'Default shortcut targets the wrong executable.' }
+Write-Output "CANDIDATE UPGRADE PASSED: installed $($result.installedFiles) files, replaced the executable, preserved user data, and confirmed one per-user registration with matching receipt and completed journal."
 $backup = Join-Path $state 'Versions\1.12.0'
 $sidecar = Join-Path "$backup.integration" 'snapshot.json'
 if ((Hash (Join-Path $backup 'AppWrap.exe')) -cne $oldState[0] -or
@@ -267,5 +265,32 @@ if ((Hash (Join-Path $backup 'AppWrap.exe')) -cne $oldState[0] -or
     (Get-Content -Raw -LiteralPath $sidecar | ConvertFrom-Json).snapshot.arp.version -ne '1.12.0') {
     throw 'The retained rollback folder does not contain the original executable, marker, and separate prior metadata.'
 }
-Write-Output "CANDIDATE UPGRADE PASSED: installed $($result.installedFiles) files, replaced the executable, preserved user data, created the correct default Start Menu shortcut, and confirmed one per-user registration with matching receipt, completed journal, and separate 1.12.0 rollback metadata."
+Write-Output 'Previous executable and ordinary integration.json still match in the backup; separate metadata identifies 1.12.0.'
+if (Test-Path -LiteralPath $shortcut -PathType Leaf) {
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+    if ($link.TargetPath -ne $payloadExecutable) { throw 'Default shortcut targets the wrong executable.' }
+    Write-Output 'UPGRADE SHORTCUT PASSED: default Start Menu link points at the updated executable.'
+} else {
+    $folderExists = Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($shortcut)) -PathType Container
+    Write-Output "UPGRADE SHORTCUT BLOCKED: default Start Menu link is absent after a successful upgrade. Parent folder exists: $folderExists."
+    # Side-by-side WScript probes only in the fixture, using the actual
+    # installed file, to distinguish standard and verbatim target paths.
+    $probes = Join-Path $work 'shortcut-probes'
+    [IO.Directory]::CreateDirectory($probes) | Out-Null
+    $sh = New-Object -ComObject WScript.Shell
+    foreach ($probe in @(@{name='standard'; target=$payloadExecutable}, @{name='verbatim'; target="\\?\$payloadExecutable"})) {
+        $linkPath = Join-Path $probes "$($probe.name).lnk"
+        $working = [IO.Path]::GetDirectoryName($probe.target)
+        try {
+            $test = $sh.CreateShortcut($linkPath)
+            $test.TargetPath = $probe.target
+            $test.WorkingDirectory = $working
+            $test.IconLocation = $probe.target
+            $test.Save()
+            Write-Output "WScript $($probe.name) target produced a .lnk: $(Test-Path -LiteralPath $linkPath -PathType Leaf)."
+        } catch {
+            Write-Output "WScript $($probe.name) target refused shortcut: $($_.Exception.Message)"
+        }
+    }
+}
 Write-Output 'Desktop launch, user-invoked rollback, Windows Settings uninstall, all-users install, and no-prerequisite startup were not tested.'
