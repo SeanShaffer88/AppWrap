@@ -273,8 +273,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     health.start();
     install_journal::reject_linked_path(&paths.journal())?;
     install_journal::reject_linked_path(&paths.receipt())?;
-    let native_receipt =
-        policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?;
+    let (native_receipt, native_receipt_bytes) =
+        policy::load_validated_receipt_bytes(&paths.receipt(), &loaded.manifest.package.id, None)?
+            .map_or((None, None), |(receipt, bytes)| {
+                (Some(receipt), Some(bytes))
+            });
     let previous_version = native_receipt
         .as_ref()
         .map(|receipt| receipt.version.clone());
@@ -325,19 +328,21 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     } else {
         None
     };
-    // An ordinary refusal (wrong root/scope or same-version install) must
-    // never replace the predecessor's completed journal with Prepared.
-    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     let mut root_backup = None;
     if let Some(version) = backup_version {
         stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
         let backup = paths.version_backup(version);
+        install_journal::reject_linked_path(&backup)?;
         if backup.exists() {
             executor.remove_dir_all(&backup)?;
         }
         profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
         root_backup = Some(backup);
     }
+    // Keep the completed predecessor's journal if the request is refused,
+    // the app cannot stop, or the backup cannot be prepared. The install
+    // folder and registration have not changed before this point.
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
 
     executor.set_step("extract");
     sink.emit(InstallEvent::StepStarted {
@@ -370,6 +375,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 &mut journal,
                 None,
                 false,
+                None,
                 sink,
                 executor.as_ref(),
             ) {
@@ -423,6 +429,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 &mut journal,
                 None,
                 false,
+                None,
                 sink,
                 executor.as_ref(),
             );
@@ -436,6 +443,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     };
 
     let mut completed_actions = Vec::new();
+    let mut receipt_committed = false;
     let result = (|| -> Result<InstallSummary> {
         let installed = install_files(
             executor.as_ref(),
@@ -510,6 +518,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         };
         executor.register_arp(&receipt)?;
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
+        receipt_committed = true;
         // The AppWrap entry is now registered and the receipt written. Only
         // now may the superseded CrimsonInstall entry be retired and the
         // stale Uninstall.exe be renamed aside. A failure
@@ -598,6 +607,15 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 );
             }
         }
+        // Only a native, new attempt has a pre-transaction receipt from
+        // this read. A resumed or adopted install needs its own snapshot.
+        let prior_receipt_bytes =
+            if receipt_committed && root_existed && !request.resume && migration_adoption.is_none()
+            {
+                native_receipt_bytes.as_deref()
+            } else {
+                None
+            };
         rollback_after_failure(
             &paths,
             root_existed,
@@ -605,6 +623,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             &mut journal,
             Some(&snapshot),
             true,
+            prior_receipt_bytes,
             sink,
             executor.as_ref(),
         )
@@ -1081,6 +1100,8 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
 /// root was modified (payload extraction only touches staging), so a
 /// healthy previous installation is left alone rather than pointlessly
 /// deleted and re-renamed.
+/// The prior native receipt lives outside the backed up install root and
+/// needs its own restore step once the replacement has committed.
 #[allow(clippy::too_many_arguments)]
 fn rollback_after_failure(
     paths: &InstallPaths,
@@ -1089,6 +1110,7 @@ fn rollback_after_failure(
     journal: &mut InstallJournal,
     snapshot: Option<&IntegrationSnapshot>,
     restore_files: bool,
+    prior_receipt_bytes: Option<&[u8]>,
     sink: &dyn EventSink,
     executor: &dyn InstallerExecutor,
 ) -> Result<()> {
@@ -1100,6 +1122,24 @@ fn rollback_after_failure(
     if let Some(snapshot) = snapshot {
         if let Err(error) = snapshot.restore(executor) {
             failed_steps.push(format!("restore Windows integrations: {error}"));
+        }
+    }
+    if let Some(bytes) = prior_receipt_bytes {
+        let receipt_path = paths.receipt();
+        let restore_receipt = || -> Result<()> {
+            install_journal::reject_linked_path(&receipt_path)?;
+            executor.write_bytes(&receipt_path, bytes)?;
+            if !executor.mode().is_dry_run()
+                && fs::read(&receipt_path).context(&receipt_path)? != bytes
+            {
+                return Err(Error::Integrity(
+                    "The receipt does not match the previous installation after recovery.".into(),
+                ));
+            }
+            Ok(())
+        };
+        if let Err(error) = restore_receipt() {
+            failed_steps.push(format!("restore the previous install receipt: {error}"));
         }
     }
     if restore_files {

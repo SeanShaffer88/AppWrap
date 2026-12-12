@@ -131,6 +131,25 @@ if ($repeat.message -notlike '*this version is already installed*' -or $resume.m
     throw 'The refusal changed the completed journal or receipt.'
 }
 
+# Force a refusal before any install payload or registration can change.
+# The previous install has no rollback directory yet; use an inert file
+# in just this fixture to make backup preparation fail deterministically.
+$preflightObstacle = Join-Path $state 'Versions\1.0.0'
+[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($preflightObstacle)) | Out-Null
+if (Test-Path -LiteralPath $preflightObstacle) { throw 'Unexpected preflight obstacle.' }
+[IO.File]::WriteAllText($preflightObstacle, 'Keep this fixture file.')
+$prepare = Invoke-Cli (@('install', $v2, '--no-launch') + $flags) 1
+if ($prepare.message -notlike '*Versions*1.0.0*' -or
+    [IO.File]::ReadAllText($preflightObstacle) -ne 'Keep this fixture file.' -or
+    (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -ne $oldJournal -or
+    (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -ne $oldReceipt -or
+    (Get-ItemProperty -LiteralPath $registration).UninstallString -ne $oldCommand) {
+    throw 'Backup preparation did not preserve the completed journal, receipt, and registration.'
+}
+Check-Installed '1.0.0'
+[IO.File]::Delete($preflightObstacle)
+Write-Output 'Backup preparation refusal left the previous installation and its journal unchanged.'
+
 $failed = Invoke-Cli (@('install', $failedV2, '--launch') + $flags) 1
 if ($failed.message -notlike '*not-an-executable.exe*') { throw "The candidate failed before its intended launch: $($failed.message)" }
 $afterFailure = Get-Content -Raw -LiteralPath $journal | ConvertFrom-Json
