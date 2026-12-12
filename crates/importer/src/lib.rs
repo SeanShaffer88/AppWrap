@@ -16,6 +16,7 @@ pub mod nsis;
 pub mod parse;
 pub mod preprocess;
 pub mod report;
+pub mod wix;
 
 pub use inno::{import_inno_project, ImportOptions};
 pub use installforge::preview_installforge_project;
@@ -24,3 +25,4 @@ pub use report::{
     ConvertedSummary, Finding, ImportOutcome, ImportReport, OutcomeCounts, RecoveredIdentity,
     Severity, SourceLocation,
 };
+pub use wix::preview_wix_project;

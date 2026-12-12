@@ -204,6 +204,42 @@ pub struct NsisFileReference {
     pub line: usize,
 }
 
+/// One WiX source document's declarations, before preprocessor and linker work.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WixReview {
+    pub declared_package_id: Option<String>,
+    pub declared_scope: Option<String>,
+    pub declared_upgrade_code: Option<String>,
+    pub directories: Vec<WixDirectory>,
+    pub features: Vec<WixFeature>,
+    pub files: Vec<WixFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WixDirectory {
+    pub id: String,
+    pub name: Option<String>,
+    pub parent_id: Option<String>,
+    pub kind: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WixFeature {
+    pub id: String,
+    pub title: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WixFile {
+    pub source: String,
+    pub name: Option<String>,
+    /// An authored directory ID, not a path resolved by Windows Installer.
+    pub directory_id: Option<String>,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportReport {
     pub schema_version: u32,
@@ -226,5 +262,7 @@ pub struct ImportReport {
     pub installforge_review: Option<InstallForgeReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nsis_review: Option<NsisReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wix_review: Option<WixReview>,
     pub findings: Vec<Finding>,
 }

@@ -66,10 +66,10 @@ Commands:
           verified same-app CrimsonInstall installation; prints whether
           an install through this package would adopt it in place.
           Changes nothing.
-  import <project.iss|project.ifp|project.nsi> [--from inno|installforge|nsis] [--root <folder>]
+  import <project.iss|project.ifp|project.nsi|project.wxs> [--from inno|installforge|nsis|wix] [--root <folder>]
           [--output <new-manifest.toml>] [--report <new-report.json>] [--json]
           Review an existing installer project without running it.
-          Inno .iss can produce a draft. InstallForge .ifp and NSIS .nsi are review only.
+          Inno .iss can produce a draft. InstallForge .ifp, NSIS .nsi, and WiX .wxs are review only.
           Use two different paths for output and report. Neither can exist.
           Exit codes: 0 ready, 6 manual work required, 7 blocked.
   delta create <base> <target> <patch.awdelta>
@@ -788,6 +788,7 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
             let default_format = match path.extension() {
                 Some(ext) if ext.eq_ignore_ascii_case("ifp") => "installforge",
                 Some(ext) if ext.eq_ignore_ascii_case("nsi") => "nsis",
+                Some(ext) if ext.eq_ignore_ascii_case("wxs") => "wix",
                 _ => "inno",
             };
             let format = parsed
@@ -802,10 +803,11 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                 "inno" => appwrap_importer::import_inno_project(&options),
                 "installforge" => appwrap_importer::preview_installforge_project(&options),
                 "nsis" => appwrap_importer::preview_nsis_project(&options),
+                "wix" => appwrap_importer::preview_wix_project(&options),
                 _ => {
                     return Err(Error::message(format!(
-                        "importer '{format}' is not available; choose inno, installforge, or nsis"
-                    )))
+                    "importer '{format}' is not available; choose inno, installforge, nsis, or wix"
+                )))
                 }
             }
             .map_err(Error::message)?;
@@ -906,7 +908,7 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
         appwrap_importer::ImportOutcome::ManualWork => "MANUAL WORK REQUIRED",
         appwrap_importer::ImportOutcome::Blocked => "BLOCKED",
     };
-    let preview_only = matches!(report.tool.as_str(), "installforge" | "nsis");
+    let preview_only = matches!(report.tool.as_str(), "installforge" | "nsis" | "wix");
     let _ = writeln!(
         out,
         "AppWrap import report — {}",
@@ -987,6 +989,48 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
                 "  line {}: {} (preceding SetOutPath: {preceding})",
                 item.line,
                 format_preview_field(&item.path),
+            );
+        }
+    }
+    if let Some(review) = &report.wix_review {
+        for (caption, value) in [
+            ("Declared package ID", &review.declared_package_id),
+            ("Declared scope", &review.declared_scope),
+            ("Declared upgrade code", &review.declared_upgrade_code),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{caption}: {}", format_preview_field(value));
+            }
+        }
+        let _ = writeln!(out, "Declared directories: {}", review.directories.len());
+        for directory in &review.directories {
+            let id = format_preview_field(&directory.id);
+            let name = directory.name.as_deref().map(format_preview_field);
+            let detail = name.map_or_else(|| id.clone(), |name| format!("{id} ({name})"));
+            let _ = writeln!(out, "  line {}: {detail}", directory.line);
+        }
+        let _ = writeln!(out, "Declared features: {}", review.features.len());
+        for feature in &review.features {
+            let id = format_preview_field(&feature.id);
+            let title = feature.title.as_deref().map(format_preview_field);
+            let detail = title.map_or_else(|| id.clone(), |title| format!("{id} ({title})"));
+            let _ = writeln!(out, "  line {}: {detail}", feature.line);
+        }
+        let _ = writeln!(
+            out,
+            "Direct file references: {} (not opened)",
+            review.files.len()
+        );
+        for file in &review.files {
+            let directory = file
+                .directory_id
+                .as_deref()
+                .map_or_else(|| "not identified".into(), format_preview_field);
+            let _ = writeln!(
+                out,
+                "  line {}: {} (directory ID: {directory})",
+                file.line,
+                format_preview_field(&file.source)
             );
         }
     }
@@ -1727,6 +1771,34 @@ Source: "app.exe"; DestDir: "{app}"
             assert!(formatted.contains("Manifest: not created (review only)"));
             assert!(!output.exists());
         }
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
+    fn cli_wix_review_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.WXS");
+        let output = root.path().join("must-not-exist.toml");
+        let project = br#"<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+          <Package Name="Desk Note" Manufacturer="Example" Version="1.0.0">
+            <File Source="app.exe"/>
+          </Package>
+        </Wix>"#;
+        fs::write(&source, project).unwrap();
+
+        for (i, extra) in [&[][..], &["--from", "wix"][..]].into_iter().enumerate() {
+            let report = root.path().join(format!("wix-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "wix");
+            assert_eq!(data.wix_review.as_ref().unwrap().files.len(), 1);
+            assert!(format_import_report(&data).contains("Direct file references: 1 (not opened)"));
+            assert!(!output.exists());
+        }
+
         assert_eq!(fs::read(&source).unwrap(), project);
     }
 
