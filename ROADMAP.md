@@ -1,22 +1,22 @@
 # AppWrap roadmap
 
-This roadmap describes the direction of the **current AppWrap v1.3.x studio**. It is not a promise that every item ships in v1.3.0. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
+This roadmap describes where AppWrap Studio is going. Planned items are not included in a release unless its release notes say so. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
 
 ## Guiding principles
 
-1. **First successful build first.** Standard mode uses plain language, working templates, local file discovery, safe defaults, and explicit next steps.
+1. **First successful build first.** Basic mode uses plain language, working templates, local file discovery, safe defaults, and explicit next steps.
 2. **Local by default.** Package files, manifests, diagnostics, and build receipts stay on the build machine unless the author explicitly shares them.
 3. **No mystery changes.** Review shows build-machine input/output paths separately from installed-app paths, planned changes, signing state, and recovery behavior.
 4. **Actionable errors.** Every diagnostic identifies a setting or file, explains the problem, and offers a relevant fix. Blocking errors and non-blocking warnings are visually distinct.
-5. **Expert access remains.** Standard guidance never removes TOML/JSON control, detailed logs, or advanced configuration from Expert mode.
+5. **Expert access remains.** Basic guidance never removes TOML/JSON control, detailed logs, or advanced configuration from Expert mode.
 6. **Qualify on Windows.** Browser tests can verify layout and orchestration; they do not replace native Windows installer, elevation, WebView2, Authenticode, service, firewall, plugin, rollback, and update testing.
 
 ## Implemented in the guided studio
 
 | Area | Current behavior |
 | --- | --- |
-| Guided workflow | Package → Configure → Review → Build with a persistent progress indicator |
-| Modes | First-run Standard/Expert selection, saved locally and changeable in the header |
+| Guided workflow | Classic setup stages with a persistent step indicator and Back, Next, and Build controls |
+| Modes | First-run Basic or Expert choice, saved locally and changeable later |
 | Package authoring | Visual form, complete TOML/JSON toggle, plain-language generation, and four working starter templates |
 | Defaults | Per-user install, x64 desktop template, offline update defaults, examples, and inline explanations |
 | Local file discovery | Native folder picker, recursive scan, and an explicit “Include all files” action that generates editable file entries |
@@ -43,6 +43,89 @@ This roadmap describes the direction of the **current AppWrap v1.3.x studio**. I
 - Saved templates are local JSON files. There is no organization-wide import policy, approval service, or cloud template library yet.
 
 ## In progress / next
+
+### Classic wizard, modular tools
+
+Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls. Keep AppWrap’s own design and artwork. A simple project should never need the Workflow Library or an extra settings page.
+
+- **Basic stays predictable.** Keep the steps in the same order. Show optional settings only when they apply. A skipped option should not leave an empty step. If something blocks the build, show one plain-language message with a link to the field that needs attention.
+- **Expert can show more.** Put tools such as PortableApps, migration, and the Workflow Library in **Tools** or in panels users can pin or hide. Reuse the existing layouts and offer a reset to the default. Do not add a new step for every feature.
+- **One project behind both modes.** Basic and Expert use the same settings, checks, and build output. Switching views or hiding a panel never changes what gets packaged. Add optional tools as AppWrap modules; defer an external plug-in system until a real workflow needs it.
+
+#### First build and next release
+
+- Add **Start from a folder** to the existing starter flow. Suggest the app name and launch file when there is a clear match. Ask when there are several candidates. Show the destination and shortcut choices before building.
+- Add **Build the next release** from an existing project and its last reviewed build record. Suggest the next version without changing the app ID. Show added, changed, or missing files and changes to install scope, shortcuts, and data handling. Ask before replacing an output file.
+- Make the final **Review** show the install result that matters to the user: where the app goes, what starts or changes, and what stays on upgrade or uninstall. Label **Built**, **Tested**, and **Signed** separately. A build or preview must not report a Windows lifecycle test as passed.
+
+#### Switch from an existing compiler
+
+Make it easy to switch from any installer compiler, even when AppWrap cannot open its project files. See the [migration source map](docs/MIGRATION-SOURCES.md) for planned paths and limits. Keep one migration review with two ways to start:
+
+- **Import a supported project.** Build on the current importer. Show what came across, what needs a decision, and the original setting or line that caused the warning. Prioritize a safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path.
+- **Start with what you have.** If AppWrap cannot import the project, guide the developer from their app folder, build output, or file list. If they have only the old installer, show what AppWrap can inspect without running it. Say what it cannot recover, and ask the developer to supply anything essential. Never run imported scripts or guess missing settings.
+- **Clickteam Install Creator and Pro.** Start with the [guided rebuild](docs/MIGRATION-CLICKTEAM.md). It reuses the source folder and shows which settings to check. Add a direct project reader only after real files from both editions prove what it can recover.
+
+Before building, compare the old and new install location, app identity, shortcuts, settings to keep, and silent install commands. Call out anything that will work differently, including actions that need to be rebuilt by hand. Before recommending a switch, test an upgrade from the exact previously shipped installer on disposable Windows. Verify that settings survive, there is one valid Installed Apps entry, and uninstall works. If that test has not passed, label the migration unverified.
+
+First check: someone new to AppWrap can build the sample installer from a folder with the keyboard and never enter Expert. Then have a returning author build an update, understand the changes, and verify the same output in either view.
+
+### PortableApps Builder
+
+AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general-purpose PortableApps Builder and the **PAF** and **Both** buttons in Studio are still previews. See the [current packaging notes](packaging/README.md).
+
+1. **Import and review existing projects.** Open a PortableApps folder and check the app ID, version, guide, launch target, and package files. Show proposed fixes before saving. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection. Preview the app icon and supported banner options.
+2. **Preview upgrades before building.** Compare with the previous package. Show what will be added, replaced, removed, or kept. Preserve user settings and files in `Data` by default. Warn when an app ID change would create a separate install instead of upgrading the old one.
+3. **Test portability with the real packages.** Use a disposable Windows environment and sample data. Check a fresh install, an upgrade over the published predecessor, and a move to another drive letter. Check for leftover files or settings after normal exit and an interruption. Save a report that distinguishes what passed, what failed, and what was not tested.
+4. **Build PAF on its own or alongside Setup.** Accept an existing PortableApps folder without making the user set up a normal installer project. In a shared project, build **Setup**, **PAF**, or **Both** from the same file list and version. Preview what differs. Use the official PAF compiler and share checks between Studio and the command line.
+
+First pilot: preview an upgrade for CalcDex, then verify that the two published PortableApps packages preserve settings and history in a disposable install. Keep inspection and a real test as separate results.
+
+### Workflow Library
+
+Add **Tools → Workflow Library** as the home for reusable build tools and files. One search covers **Bundled**, **My Tools**, and **Project Tools**. Each item tells users what it needs, what it produces, and whether it can run or is just a reference. Keep the library out of the required installer steps.
+
+#### Script Library
+
+Start with PowerShell. Ship a small, read-only catalog of examples for checking files, making checksums, and verifying packages. Let users copy an example, duplicate it to edit, or save their own script. Later, support Windows batch and Python through a shell or interpreter the user has selected. Do not install an interpreter silently.
+
+Show the exact script, command, arguments, and working folder before **Run**. Run outside Studio under the user's current permissions. Keep output local, show failures and cancellation, and do not save secret inputs. Imported helpers never run on import, project open, or build. Keep helpers out of installer payloads unless the author separately configures an installer action. Do not expose a general script runner to AI tools.
+
+#### Other tools and files
+
+- **Starter files:** Save and reuse package settings, installer page layouts, artwork, and release note templates. Start with the template system already in Studio.
+- **Checks and test cases:** Store a clean-install checklist, sample files, expected results, and a known older package for upgrade tests. Keep sample files separate from what will ship.
+- **Command shortcuts:** Save a named action for an existing tool, with its working folder, required options, and expected outputs. Show the tool's source and version. Review the command before it runs.
+
+#### Workflow Builder and Tool Maker (later)
+
+- **Workflow Builder:** Chain reviewed actions such as check files, build Setup and PAF, verify the packages, and write checksums. Save the sequence as a recipe that can be reviewed and repeated. Preview each step, stop on failure, and ask separately before publishing or making privileged changes.
+- **Tool Maker:** Let users create small tools from forms and recipes without starting from a blank script. For example, make a release-folder checker that reports missing files, wrong versions, and unmatched checksums. Test it with sample files and save it back to the library. Offer an external editor for more advanced work.
+
+Start with scripts, the existing templates, and reusable checklists. Add recipes after the individual actions work reliably. Keep the first tools focused on packaging and release work; use existing editors and developer tools rather than building a full development environment inside AppWrap.
+
+### Recover work in Studio
+
+Protect the author’s work separately from installer rollback. A power outage must not corrupt the last saved project or replace an installer that already passed its checks.
+
+- **Make Save dependable first.** Ctrl+S, File → Save, and the toolbar Save button must save the project in both modes. Only an explicit Build action can start a build. Confirm a save only after AppWrap writes the file. Until then, keep the edits marked as unsaved.
+- **Save a recovery draft as work happens.** Include unnamed projects, incomplete edits that cannot build yet, file selections, settings, and edits to project scripts and recipes as those features arrive. Save after a short pause and at regular checkpoints during long edits. Keep drafts separate from the project the user saved. Reuse the same save path in Basic and Expert.
+- **Keep the last good copy.** Write and check a new save before replacing the previous one. Keep a small set of known-good copies. Show the last successful save time. If the disk is full, read-only, or disconnected, say whether the latest changes were saved and keep any earlier copies.
+- **Offer recovery on the next launch.** Show the recovered draft and the last saved version. Let the user review changes, reopen the draft, or save it as a copy. Never overwrite a newer project file without asking. Do not copy private signing keys or secret inputs into drafts.
+- **Keep unfinished builds separate.** Build in a temporary location and replace an output only after its checks pass. Keep the last verified package and its build record. When a build was interrupted, show the failed step and offer a safe retry. Never automatically rerun scripts, sign artifacts, or publish.
+
+**Release check:** Confirm that Ctrl+S saves from both the code editor and a normal field without starting a build. Then stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
+
+### Fail-safe installs and upgrades
+
+A failed upgrade must leave the previous app and its settings usable. Reuse AppWrap’s existing change records and recovery logic. Keep the common path simple: check first, make the change, then show the actual result.
+
+- **Stop before touching a working install if recovery is not possible.** Check the app identity, install location, permissions, and free space. Back up the files and settings the upgrade will replace. If that backup cannot be made and checked, leave the current install alone.
+- **Protect user files by default.** Keep settings and personal files on upgrade and normal uninstall. Show what will change before removing data. If the installed app must close, check that it is the copy being upgraded, not another copy with the same file name.
+- **Make interruption recoverable.** Save progress before replacing files. After a crash, reboot, or disconnected portable drive, offer to continue or restore only after checking that the recovery files and target still match. Leave unexpected or changed files alone and explain why.
+- **Report what actually happened.** If AppWrap cannot restore every required file or setting, say **Recovery incomplete**. Show what was restored, what still needs attention, and where the backup is. Do not say **Installed**, **Updated**, or **Restored** until the corresponding checks pass.
+
+**Release check:** In disposable Windows, install the exact published predecessor and add sample settings. Interrupt an upgrade after at least one file is replaced. Verify that the prior app starts, its settings are unchanged, and there is one working uninstall entry. Also check a locked file, a full disk, and a failed restore. Make this a release requirement for changes to the update and recovery paths; a successful build is not enough.
 
 ### Disposable test sandbox
 
@@ -81,6 +164,20 @@ Local versioned templates, required-field metadata, defaults, validation rules, 
 - Add pseudo-localization and automated long-string tests for every supported locale.
 - Add screen-reader qualification on Windows with Narrator and keyboard-only end-to-end tests.
 
+### Packaging and deployment gaps
+
+Keep these under **Expert** or **Tools**. A standard first build should still work with one output and no extra setup. Finish the install and recovery checks above before adding more package formats.
+
+- **Build profiles.** Extend the shared Setup and PAF project with named variants, such as x64 and Arm64 or standard and offline. Show the effective files, exclusions, and requirements for each. Keep one version source and separate output folders. Warn when profiles would overwrite each other or install side by side by mistake. Reference: [Advanced Installer build configurations](https://docs.advancedinstaller.com/tutorial-multiple-builds.html).
+- **Prerequisites that explain themselves.** Extend the WebView2 checks to a small list of requested runtimes, starting with Visual C++ and .NET. Tell the user what is already installed, what must be bundled or downloaded, and whether a restart or administrator approval is needed. Verify the publisher and expected hash before running a dependency. Support a fully offline build and report separately if a shared runtime was changed and cannot be rolled back. Reference: [WiX Burn install and repair flow](https://docs.firegiant.com/wix/tools/burn/wixstdba/) and [Advanced Installer prerequisite sources](https://docs.advancedinstaller.com/prerequisites-setup-files.html).
+- **Verify, repair, or change an installed app.** Reuse the install record to show missing or changed program files. Repair from the matching verified package. When adding or removing an optional component, preview the affected files and settings. Leave personal files and other copies alone. Reference: [Windows Installer repair](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/msiexec#repair-options).
+- **Reliable unattended installs.** Keep the existing quiet switches. Add a read-only check that reports the installed version and scope. Give deployment tools a documented final result for success, failure, cancellation, restart needed, or incomplete recovery. Starting an elevated installer is a handoff, not a finished install. Preserve existing automation when rolling out the new result format. Reference: [Inno Setup command-line behavior](https://jrsoftware.org/inno-setup/documentation/topic_setupcmdline.htm) and [Intune detection and return codes](https://learn.microsoft.com/en-us/intune/app-management/deployment/add-win32).
+- **A release handoff you can review.** Bring the existing Windows signing command into the release workflow. Check the publisher and signature before calculating final hashes. Export locally validated WinGet package details for the exact release files, plus the commands and detection rules needed for managed deployment. No account or automatic submission. Reference: [WinGet manifest validation](https://learn.microsoft.com/en-us/windows/package-manager/winget/validate) and [WinGet Create updates](https://github.com/microsoft/winget-create/blob/main/doc/update.md).
+
+**Later, when a real project needs it:** Try MSI through WiX for managed installs, or MSIX through Microsoft’s tools for apps that fit its restrictions. Explain which settings cannot carry over. Do not label an EXE wrapper as equivalent to a native MSI. Check the package structure and test install, upgrade, and removal before calling a new format supported. References: [MSI consistency checks](https://docs.masterpackager.com/master-packager-suite/master-packager/table-editor/ice-validation) and [MSIX compatibility](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare).
+
+First pilot: use the existing Setup format to demonstrate that a quiet install reports the actual finished result and that a repair restores a missing program file without touching sample user settings. Keep these as optional review and maintenance actions, not wizard steps.
+
 ### Native qualification matrix
 
 - Windows 10 and Windows 11 on x64, x86 where supported, and Windows on ARM.
@@ -97,7 +194,7 @@ Local versioned templates, required-field metadata, defaults, validation rules, 
 - Uploading payloads or manifests to a hosted build service.
 - Executing payload code inside the studio process.
 - Claiming a dry-run plan is a real uninstall test.
-- Requiring an account, cloud service, MSBuild, NSIS, Inno Setup, or .NET SDK to build a package.
+- Requiring an account, cloud service, MSBuild, Inno Setup, or a .NET SDK to build an AppWrap Setup package. The PortableApps builder uses the official PAF toolchain.
 - Hiding the TOML/JSON definition or raw logs from experienced users.
 
 ## Release policy
