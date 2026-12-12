@@ -99,8 +99,8 @@ function Package([string]$Name, [string]$Version, [switch]$FailLaunch) {
 function Check-Installed([string]$Version) {
     $record = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
     $arp = Get-ItemProperty -LiteralPath $registration
-    if ($record.app_id -ne $id -or $record.version -ne $Version -or $record.install_root -ne $root -or
-        $record.scope -ne 'per-user' -or $arp.DisplayVersion -ne $Version -or $arp.InstallLocation -ne $root -or
+    if ($record.app_id -ne $id -or $record.version -cne $Version -or $record.install_root -ne $root -or
+        $record.scope -ne 'per-user' -or $arp.DisplayVersion -cne $Version -or $arp.InstallLocation -ne $root -or
         [IO.File]::ReadAllText($payload) -ne "Fixture $Version" -or
         [IO.File]::ReadAllText($userFile) -ne 'Preserve this user file.' -or (Test-Path -LiteralPath $machineRegistration)) {
         throw "The installed files, receipt, and single registration disagree. Expected $Version; receipt $($record.version); registration $($arp.DisplayVersion)."
@@ -137,12 +137,12 @@ if ($repeat.message -notlike '*this version is already installed*' -or $resume.m
 # Force a refusal before any install payload or registration can change.
 # The previous install has no rollback directory yet; use an inert file
 # in just this fixture to make backup preparation fail deterministically.
-$preflightObstacle = Join-Path $state 'Versions\1.0.0'
+$preflightObstacle = Join-Path $state 'Versions\verified-v2'
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($preflightObstacle)) | Out-Null
 if (Test-Path -LiteralPath $preflightObstacle) { throw 'Unexpected preflight obstacle.' }
 [IO.File]::WriteAllText($preflightObstacle, 'Keep this fixture file.')
 $prepare = Invoke-Cli (@('install', $v2, '--no-launch') + $flags) 1
-if ($prepare.message -notlike '*Versions*1.0.0*' -or
+if ($prepare.message -notlike '*Versions*verified-v2*' -or
     [IO.File]::ReadAllText($preflightObstacle) -ne 'Keep this fixture file.' -or
     (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -ne $oldJournal -or
     (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -ne $oldReceipt -or
@@ -180,7 +180,14 @@ Check-Installed '2.0.0'
 if ((Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash -ne $userIntegrationHash) {
     throw 'The upgrade changed the fixture user file integration.json.'
 }
-$versionFolder = Join-Path $state 'Versions\1.0.0'
+$versionKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('1.0.0'))).ToLowerInvariant()
+$bucket = Join-Path $state "Versions\verified-v2\$versionKey"
+$attempts = @(Get-ChildItem -LiteralPath $bucket -Directory)
+$ready = @($attempts | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'complete') -PathType Leaf })
+if ($attempts.Count -ne 2 -or $ready.Count -ne 1) {
+    throw 'The late failed update was published or the completed retry is missing.'
+}
+$versionFolder = Join-Path $ready[0].FullName 'payload'
 $metadataPath = Join-Path "$versionFolder.integration" 'snapshot.json'
 $metadata = Get-Content -Raw -LiteralPath $metadataPath | ConvertFrom-Json
 if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0' -or
@@ -188,3 +195,128 @@ if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0
     throw 'Completed backup metadata was not stored separately from the old user file.'
 }
 Write-Output 'Same-app per-user upgrade retry succeeded without removing the user file.'
+
+# Exact text is not SemVer precedence. These releases include punctuation
+# aliases in the old layout and two different build labels that tie.
+$pre = '2.2.3-rc.1'
+$lower = '2.2.3+rc.1'
+$upper = '2.2.3+RC.1'
+$head = '2.2.4'
+$preImage = Package 'Exact pre' $pre
+$lowerImage = Package 'Exact lower' $lower
+$upperImage = Package 'Exact upper' $upper
+$headImage = Package 'Exact head' $head
+
+function Bucket([string]$Version) {
+    $keyHex = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Version))).ToLowerInvariant()
+    Join-Path $state "Versions\verified-v2\$keyHex"
+}
+function Listed([string]$Image) {
+    Invoke-Cli @('rollback', 'list', $Image, '--trusted-key', $keyResult.public_key)
+}
+function Restore([string]$Image, [string]$Version, [switch]$Preview, [int]$ExpectedExit = 0) {
+    $cliArgs = @('rollback', 'to', $Image, $Version, '--trusted-key', $keyResult.public_key)
+    if ($Preview) { $cliArgs += '--dry-run' }
+    Invoke-Cli $cliArgs $ExpectedExit
+}
+function Tree-Hashes([string]$Folder) {
+    @(Get-ChildItem -LiteralPath $Folder -Recurse -File | Sort-Object FullName | ForEach-Object {
+        "$($_.FullName.Substring($Folder.Length)) $((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
+    })
+}
+function Active-Hashes {
+    $installed = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+    @($receipt, $journal, $payload, $userFile, $userIntegrationFile, $installed.uninstaller) | ForEach-Object {
+        (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+    }
+}
+foreach ($image in @($preImage, $lowerImage, $upperImage)) {
+    $null = Invoke-Cli (@('install', $image, '--no-launch') + $flags)
+}
+$equalPrecedence = @(Listed $upperImage)
+if ($equalPrecedence -cnotcontains $pre -or $equalPrecedence -cnotcontains $lower -or $equalPrecedence -ccontains $upper) {
+    throw 'Rollback list confused equivalent precedence with exact installed version.'
+}
+$null = Invoke-Cli (@('install', $headImage, '--no-launch') + $flags)
+Check-Installed $head
+$all = @(Listed $headImage)
+foreach ($version in @($pre, $lower, $upper)) {
+    if (@($all | Where-Object { $_ -ceq $version }).Count -ne 1) {
+        throw "Expected one exact rollback version $version, got $all."
+    }
+}
+$uniqueBuckets = @( @($pre, $lower, $upper) | ForEach-Object { Bucket $_ } | Select-Object -Unique )
+if ($uniqueBuckets.Count -ne 3) { throw 'Different exact versions used the same Windows directory.' }
+$oldHashes = @(Active-Hashes)
+foreach ($version in @($pre, $lower, $upper)) {
+    $dry = Restore $headImage $version -Preview
+    if ($dry.planned_rollback -cne $version -or -not $dry.dry_run) {
+        throw "The rollback preview did not select the exact previous image for $version."
+    }
+}
+if (Compare-Object $oldHashes @(Active-Hashes) -SyncWindow 0) { throw 'Preview changed the live test install.' }
+Write-Output 'Exact prerelease, build, and differently cased build versions each have a separate Windows backup and selectable no-write preview.'
+
+# Proved legacy record: the collapsed folder name could represent either
+# pre or build. Hide only modern fixture generations temporarily, and check
+# that the saved receipt proves exactly one spelling without path guesses.
+$preBucket = Bucket $pre
+$lowerBucket = Bucket $lower
+$preParked = Join-Path $fixture 'test-pre-bucket'
+$lowerParked = Join-Path $fixture 'test-lower-bucket'
+Move-Item -LiteralPath $preBucket -Destination $preParked
+Move-Item -LiteralPath $lowerBucket -Destination $lowerParked
+$legacy = Join-Path $state 'Versions\2.2.3_rc.1'
+$existingLower = Join-Path $lowerParked '0000000000000001\payload'
+Copy-Item -LiteralPath $existingLower -Destination $legacy -Recurse
+Copy-Item -LiteralPath "$existingLower.integration" -Destination "$legacy.integration" -Recurse
+[IO.Directory]::CreateDirectory((Join-Path $state 'Versions\1.0.5')) | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $state 'Versions\1.0.6_rc.1')) | Out-Null
+$legacyShown = @(Listed $headImage)
+if ($legacyShown -cnotcontains $lower -or $legacyShown -ccontains $pre -or $legacyShown -contains '1.0.5' -or $legacyShown -contains '1.0.6-rc.1') {
+    throw "A legacy or incomplete folder was guessed as a version: $legacyShown."
+}
+if ((Restore $headImage $lower -Preview).planned_rollback -cne $lower) { throw 'Proved legacy identity could not be read.' }
+$wrongLegacy = Restore $headImage $pre -ExpectedExit 1
+if ($wrongLegacy.message -notlike '*exact requested version*did not start rollback*' -or (Compare-Object $oldHashes @(Active-Hashes) -SyncWindow 0)) {
+    throw 'A legacy version alias changed the active install.'
+}
+Move-Item -LiteralPath $preParked -Destination $preBucket
+Move-Item -LiteralPath $lowerParked -Destination $lowerBucket
+Write-Output 'A legacy exact receipt identifies its real version; ambiguous names and empty folders are not rollback choices.'
+
+$restored = Restore $headImage $upper
+if ($restored.rolled_back -cne $upper) { throw 'Expected actual rollback to the exact upper-case build.' }
+Check-Installed $upper
+$oldFiles = @(Active-Hashes)
+$oldUninstall = (Get-ItemProperty -LiteralPath $registration).UninstallString
+$upperBucket = Bucket $upper
+$firstAttempt = Join-Path $upperBucket '0000000000000001'
+$verifiedHashes = @(Tree-Hashes $firstAttempt)
+if ($verifiedHashes.Count -lt 6 -or -not (Test-Path -LiteralPath (Join-Path $firstAttempt 'complete'))) { throw 'Expected a verified predecessor generation.' }
+# Deterministic interruption during copy. The sharing error is scoped to
+# a disposable marker; the prior completed generation already exists.
+$locked = [IO.File]::Open($userFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+try { $copyRefused = Invoke-Cli (@('install', $headImage, '--no-launch') + $flags) 1 }
+finally { $locked.Dispose() }
+$pending = Join-Path $upperBucket '0000000000000002'
+if ($copyRefused.message -notlike '*user-note.txt*' -or -not (Test-Path -LiteralPath (Join-Path $pending 'payload.integration\snapshot.json')) -or
+    (Test-Path -LiteralPath (Join-Path $pending 'complete')) -or
+    (Compare-Object $oldFiles @(Active-Hashes) -SyncWindow 0) -or
+    (Get-ItemProperty -LiteralPath $registration).UninstallString -cne $oldUninstall -or
+    (Compare-Object $verifiedHashes @(Tree-Hashes $firstAttempt) -SyncWindow 0) -or
+    (Listed $headImage) -cnotcontains $upper) {
+    throw 'Interrupted replacement changed or hid the earlier verified state.'
+}
+Write-Output 'The replacement copy failed with an open-file error. Its pending generation was not selected; the prior backup, active app, receipt, journal, and registration were unchanged.'
+
+$null = Invoke-Cli (@('install', $headImage, '--no-launch') + $flags)
+Check-Installed $head
+$later = Join-Path $upperBucket '0000000000000003'
+if (-not (Test-Path -LiteralPath (Join-Path $later 'complete')) -or
+    -not (Test-Path -LiteralPath $pending) -or
+    (Compare-Object $verifiedHashes @(Tree-Hashes $firstAttempt) -SyncWindow 0) -or
+    (Restore $headImage $upper -Preview).planned_rollback -cne $upper) {
+    throw 'Successful retry did not preserve all generations and select the new verified copy.'
+}
+Write-Output 'The successful retry added a third generation and retained both earlier generations. Rollback preview still selects the exact build.'

@@ -136,7 +136,8 @@ $newer = Read-Installed 2 'second-component' $v2
 $currentJournalHash = Hash $journal
 $versions = Invoke-Cli $v2 @('rollback', 'list', $v2, '--trusted-key', $signer)
 if ($versions -notcontains '1.0.0') { throw 'The live preceding backup was not listed.' }
-$backup = Join-Path $state 'Versions\1.0.0'
+$versionKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('1.0.0'))).ToLowerInvariant()
+$backup = Join-Path $state "Versions\verified-v2\$versionKey\0000000000000001\payload"
 $sidecar = Get-Content -Raw -LiteralPath (Join-Path "$backup.integration" 'snapshot.json') | ConvertFrom-Json
 $prior = $sidecar.snapshot.arp
 if ($prior.app_id -ne $id -or $prior.version -ne '1.0.0' -or $prior.publisher -ne $old.publisher -or

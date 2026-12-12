@@ -330,15 +330,18 @@ pub(crate) fn restore(
 ) -> Result<()> {
     let current = &loaded.manifest.package.version;
     let app_id = &loaded.manifest.package.id;
-    if scope != InstallScope::PerUser || !loaded.trusted || target >= current {
-        return Err(refusal("Rollback requires a trusted installer, a default per-user install, and an older version."));
+    if scope != InstallScope::PerUser
+        || !loaded.trusted
+        || !crate::version_backups::rollback_target(target, current)
+    {
+        return Err(refusal("Rollback requires a trusted installer, a default per-user install, and a different version that is not newer."));
     }
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
     let _mutex = platform::acquire_instance_mutex(app_id, false)?;
     let uninstall = paths.state.join("uninstall.exe");
     let receipt_path = paths.receipt();
     let journal_path = paths.journal();
-    let backup = paths.version_backup(target);
+    let backup = crate::version_backups::select(&paths, app_id, scope, target)?;
     for path in [
         &uninstall,
         &receipt_path,

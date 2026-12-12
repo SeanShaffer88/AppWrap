@@ -136,7 +136,18 @@ appwrap --cli rollback list Sample-Setup.exe [--json]
 appwrap --cli rollback to Sample-Setup.exe 1.0.0
 ```
 
-Updates are discovered from signed local feeds. Rollback never selects a version newer than the installed version.
+Updates are discovered from signed local feeds. Rollback lists completed
+backups for the default per-user install. Enter the exact version shown,
+including capital letters and text after `-` or `+`. Setup checks the
+saved files, receipt, and Windows records before it changes the install.
+
+An incomplete backup does not replace a completed backup. Setup keeps
+older, incomplete, and unverified copies for recovery. It does not
+delete them. If an older copy lacks a usable record, Setup does not
+guess its version from the folder name.
+
+If an upgrade was interrupted and Setup cannot prove which backup
+belongs to it, Resume stops. Keep the backup and install journal.
 
 ## Review an installer project
 

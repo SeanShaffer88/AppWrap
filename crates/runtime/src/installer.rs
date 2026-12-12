@@ -34,7 +34,7 @@ use crate::platform;
 use crate::policy;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::IntegrationSnapshot;
-use crate::{backup_metadata, install_journal, manual_rollback, migration};
+use crate::{backup_metadata, install_journal, manual_rollback, migration, version_backups};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
@@ -307,6 +307,14 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
         None => native_receipt,
     };
+    // The old resume logic could back up a partly applied install as if it
+    // were the intact predecessor. Keep both original files and recovery
+    // state until that path can prove the original backup for this attempt.
+    if request.resume && journal.previous_version.is_some() {
+        return Err(Error::Validation(
+            "AppWrap cannot verify the original backup for this interrupted upgrade. AppWrap kept the files and recovery records unchanged.".into(),
+        ));
+    }
     let root_existed = paths.root.exists();
     let backup_version = if root_existed {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
@@ -319,7 +327,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 "the existing receipt points to a different installation folder or scope".into(),
             ));
         }
-        if !request.update && receipt.version == loaded.manifest.package.version {
+        if !request.update
+            && install_journal::same_recorded_version(
+                &receipt.version,
+                &loaded.manifest.package.version,
+            )
+        {
             return Err(Error::Validation(
                 "this version is already installed; use update mode or uninstall it first".into(),
             ));
@@ -331,14 +344,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     let mut root_backup = None;
     if let Some(version) = backup_version {
         stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
-        let backup = paths.version_backup(version);
-        install_journal::reject_linked_path(&backup)?;
-        if backup.exists() {
-            executor.remove_dir_all(&backup)?;
-        }
-        // Mark the new layout before copying. An interrupted new backup
-        // must not interpret an app's integration.json as legacy metadata.
-        backup_metadata::mark_pending(executor.as_ref(), &backup)?;
+        // Always copy into a new generation, never into (or over) the last
+        // known backup. This also leaves partial data separate on interruption.
+        let backup = version_backups::reserve(executor.as_ref(), &paths, version)?;
         profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
         root_backup = Some(backup);
     }
@@ -368,8 +376,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     }
     if let Err(error) = extraction_result {
         // Extraction only stages payload files; the install root has not
-        // been modified, so leave the previous installation alone and drop
-        // this run's scratch backup instead of cycling the root.
+        // been modified, so leave the previous installation and all
+        // backup generations alone instead of cycling the root.
         return Err(
             match rollback_after_failure(
                 &paths,
@@ -590,6 +598,18 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                     "component_count",
                 ],
             )?;
+        }
+        if let Some(backup) = root_backup.as_deref().filter(|_| !dry_run) {
+            if let Err(error) = version_backups::publish(backup) {
+                // Installation is already complete. Do not disturb the older
+                // verified backup or pretend the new one has become selectable.
+                sink.emit(InstallEvent::Log {
+                    level: "warning".into(),
+                    message: format!(
+                        "Setup finished, but the new rollback backup is not available: {error}"
+                    ),
+                });
+            }
         }
         let health_snapshot = health.snapshot(installed.1, installed.1, installed.0, installed.0);
         sink.emit(InstallEvent::Health {
@@ -1222,12 +1242,6 @@ fn rollback_after_failure(
                 paths.staging.display()
             ),
         });
-    } else if !restore_files {
-        // A backup made by this run for a failure that never touched the
-        // install root is this run's scratch data; drop it.
-        if let Some(backup) = root_backup {
-            let _ = executor.remove_dir_all(backup);
-        }
     }
     // Verify the restoration before recording success.
     let verified = if restore_files {
@@ -1432,24 +1446,7 @@ pub fn list_rollback_versions(
     current: &Version,
 ) -> Result<Vec<Version>> {
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
-    let mut versions = Vec::new();
-    if paths.rollback.exists() {
-        for entry in fs::read_dir(&paths.rollback).context(&paths.rollback)? {
-            let entry = entry.context(&paths.rollback)?;
-            if entry.path().is_dir() {
-                if let Some(name) = entry.file_name().to_str() {
-                    if let Ok(version) = Version::parse(&name.replace('_', "-")) {
-                        if version != *current {
-                            versions.push(version);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    versions.sort();
-    versions.dedup();
-    Ok(versions)
+    version_backups::list(&paths, app_id, scope, current)
 }
 
 pub fn rollback_to(
