@@ -2,6 +2,7 @@
 
 //! Windows-only generated-installer runtime.
 
+mod backup_metadata;
 mod install_journal;
 pub mod installer;
 pub mod migration;

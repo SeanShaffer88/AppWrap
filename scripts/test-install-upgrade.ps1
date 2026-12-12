@@ -169,6 +169,7 @@ Write-Output 'Late launch failure restored the old payload, user file, exact rec
 if ((Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash -ne $userIntegrationHash) {
     throw 'Rollback replaced the fixture user file integration.json with installer backup metadata.'
 }
+Write-Output 'Rollback preserved the existing integration.json user file byte for byte.'
 
 $upgraded = Invoke-Cli (@('install', $v2, '--no-launch') + $flags)
 if ($upgraded.isDryRun -or $upgraded.version -ne '2.0.0' -or $upgraded.previousVersion -ne '1.0.0' -or
@@ -178,5 +179,11 @@ if ($upgraded.isDryRun -or $upgraded.version -ne '2.0.0' -or $upgraded.previousV
 Check-Installed '2.0.0'
 if ((Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash -ne $userIntegrationHash) {
     throw 'The upgrade changed the fixture user file integration.json.'
+}
+$versionFolder = Join-Path $state 'Versions\1.0.0'
+$metadata = Get-Content -Raw -LiteralPath "$versionFolder.integration.json" | ConvertFrom-Json
+if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0' -or
+    (Get-FileHash -LiteralPath (Join-Path $versionFolder 'integration.json') -Algorithm SHA256).Hash -ne $userIntegrationHash) {
+    throw 'Completed backup metadata was not stored separately from the old user file.'
 }
 Write-Output 'Same-app per-user upgrade retry succeeded without removing the user file.'

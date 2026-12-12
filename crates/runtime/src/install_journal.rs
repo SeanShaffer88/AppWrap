@@ -12,7 +12,7 @@ use appwrap_core::{Error, Result, Version};
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-fn same_recorded_version(left: &Version, right: &Version) -> bool {
+pub(crate) fn same_recorded_version(left: &Version, right: &Version) -> bool {
     // Version ordering ignores build metadata and equivalent numeric
     // spellings. Two records made for one transaction must agree exactly.
     left.numbers == right.numbers

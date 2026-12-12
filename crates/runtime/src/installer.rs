@@ -34,7 +34,7 @@ use crate::platform;
 use crate::policy;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::{self, IntegrationSnapshot};
-use crate::{install_journal, migration};
+use crate::{backup_metadata, install_journal, migration};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
@@ -336,6 +336,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         if backup.exists() {
             executor.remove_dir_all(&backup)?;
         }
+        // Mark the new layout before copying. An interrupted new backup
+        // must not interpret an app's integration.json as legacy metadata.
+        backup_metadata::mark_pending(executor.as_ref(), &backup)?;
         profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
         root_backup = Some(backup);
     }
@@ -415,7 +418,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             &paths.state.join("integration-before.json"),
         )?;
         if let Some(backup) = &root_backup {
-            snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
+            backup_metadata::save(executor.as_ref(), backup, &snapshot)?;
         }
         Ok(snapshot)
     });
@@ -1443,18 +1446,37 @@ pub fn rollback_to(
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
     // Backups are copied back into the install root; secure them first.
     executor.secure_state(&paths)?;
+    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     let source = paths.version_backup(target);
+    install_journal::reject_linked_path(&source)?;
     if !source.is_dir() {
         return Err(Error::message(
             "the requested rollback version is not available locally",
         ));
     }
     let mut paths = paths;
+    install_journal::reject_linked_path(&paths.receipt())?;
     let mut receipt: InstallReceipt =
         policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
             .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    install_journal::reject_linked_path(&paths.root)?;
+    // Prove the metadata belongs to this backup before closing an app or
+    // touching its files. Pending or invalid new metadata cannot fall back.
+    let snapshot = backup_metadata::load(&source)?;
+    if receipt.scope != scope.label()
+        || !snapshot.arp.as_ref().is_some_and(|prior| {
+            prior.app_id == app_id
+                && prior.scope == scope.label()
+                && prior.install_root == paths.root
+                && install_journal::same_recorded_version(&prior.version, target)
+        })
+    {
+        return Err(Error::Validation(
+            "The version backup does not match this installation. AppWrap did not start rollback."
+                .into(),
+        ));
+    }
     let installer = std::env::current_exe().map_err(|source| Error::Io {
         path: PathBuf::from("current_exe"),
         source,
@@ -1477,7 +1499,6 @@ pub fn rollback_to(
         let _ = executor.rename(&failed, &paths.root);
         return Err(error);
     }
-    let snapshot = IntegrationSnapshot::load(&source.join("integration.json"))?;
     snapshot.restore(executor.as_ref())?;
     receipt.version = target.clone();
     receipt.previous_version = Some(current.clone());
