@@ -178,6 +178,9 @@ jobs:
             }
             exit $smokeExit
           }
+      - name: Per-user upgrade and rollback smoke test
+        shell: pwsh
+        run: ./scripts/test-install-upgrade.ps1 -Executable ./target/release/appwrap.exe
       - name: Build portable job fixture
         shell: pwsh
         run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"

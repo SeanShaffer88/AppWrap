@@ -26,7 +26,6 @@ use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::update::{check_local_feed, scan_local_feed, UpdateCheckResult};
 use appwrap_core::{error::IoContext, Error, Result, Version};
 
-use crate::migration;
 use crate::model::{
     EventSink, InstallEvent, InstallRequest, InstallSummary, LoadedInstaller, RuntimeContext,
     DRY_RUN_BANNER,
@@ -35,6 +34,7 @@ use crate::platform;
 use crate::policy;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::{self, IntegrationSnapshot};
+use crate::{install_journal, migration};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
@@ -271,63 +271,49 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     )?;
     let mut health = HealthMonitor::default();
     health.start();
-    let mut journal = match InstallJournal::load(paths.journal())? {
-        Some(journal) => {
-            if !request.resume {
-                return Err(Error::Validation("an interrupted installation exists; choose Resume or roll back before installing again".into()));
-            }
-            if journal.app_id != loaded.manifest.package.id
-                || journal.version != loaded.manifest.package.version
-            {
-                return Err(Error::Validation(
-                    "the interrupted installation belongs to a different package or version".into(),
-                ));
-            }
-            journal
-        }
-        None => {
-            if request.resume {
-                return Err(Error::Validation(
-                    "no interrupted installation was found".into(),
-                ));
-            }
-            InstallJournal::new(
-                &loaded.manifest.package.id,
-                loaded.manifest.package.version.clone(),
-                policy::load_validated_receipt(
-                    &paths.receipt(),
-                    &loaded.manifest.package.id,
-                    None,
-                )?
-                .map(|receipt| receipt.version),
-                paths.root.clone(),
-                paths.staging.clone(),
-                paths.state.join("integration-before.json"),
-            )
-        }
-    };
-    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
-
+    install_journal::reject_linked_path(&paths.journal())?;
+    install_journal::reject_linked_path(&paths.receipt())?;
+    let native_receipt =
+        policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?;
+    let previous_version = native_receipt
+        .as_ref()
+        .map(|receipt| receipt.version.clone());
+    let mut journal = install_journal::select_attempt(
+        InstallJournal::load(paths.journal())?,
+        &paths,
+        native_receipt.as_ref(),
+        &loaded.manifest.package.id,
+        &loaded.manifest.package.version,
+        scope,
+        request.resume,
+    )?
+    .unwrap_or_else(|| {
+        InstallJournal::new(
+            &loaded.manifest.package.id,
+            loaded.manifest.package.version.clone(),
+            previous_version,
+            paths.root.clone(),
+            paths.staging.clone(),
+            paths.state.join("integration-before.json"),
+        )
+    });
     let previous_receipt = match &migration_adoption {
         // A verified CrimsonInstall installation is the "previous
         // installation" to upgrade: the folder is backed up before any
         // payload is written, exactly like an AppWrap-to-AppWrap upgrade.
         Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
-        None => {
-            policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?
-        }
+        None => native_receipt,
     };
     let root_existed = paths.root.exists();
-    let mut root_backup = None;
-    if root_existed {
+    let backup_version = if root_existed {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
             Error::Validation(
                 "the installation folder has no AppWrap receipt; refusing to overwrite it".into(),
             )
         })?;
-        if receipt.install_root != paths.root {
+        if receipt.install_root != paths.root || receipt.scope != scope.label() {
             return Err(Error::Validation(
-                "the existing receipt points to a different installation folder".into(),
+                "the existing receipt points to a different installation folder or scope".into(),
             ));
         }
         if !request.update && receipt.version == loaded.manifest.package.version {
@@ -335,8 +321,17 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 "this version is already installed; use update mode or uninstall it first".into(),
             ));
         }
+        Some(&receipt.version)
+    } else {
+        None
+    };
+    // An ordinary refusal (wrong root/scope or same-version install) must
+    // never replace the predecessor's completed journal with Prepared.
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
+    let mut root_backup = None;
+    if let Some(version) = backup_version {
         stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
-        let backup = paths.version_backup(&receipt.version);
+        let backup = paths.version_backup(version);
         if backup.exists() {
             executor.remove_dir_all(&backup)?;
         }
