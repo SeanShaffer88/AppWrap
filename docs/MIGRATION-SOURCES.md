@@ -4,10 +4,10 @@ Goal: help a developer bring an existing installer project into AppWrap without 
 
 ## Status and order
 
-AppWrap 1.13.0 has a limited command-line Inno Setup importer. The paths below are development targets unless explicitly marked available. A guided rebuild uses existing Studio controls; it does not parse the old project. Same-app CrimsonInstall adoption and a safe upgrade of a real installed app are separate tests.
+AppWrap 1.13.0 has a limited command-line Inno Setup importer. Current development builds also have read-only InstallForge XML and NSIS reviews. Other paths below are development targets unless explicitly marked available. A guided rebuild uses existing Studio controls; it does not parse the old project. Same-app CrimsonInstall adoption and a safe upgrade of a real installed app are separate tests.
 
 1. Keep the common review safe. Leave inputs unchanged. Do not overwrite a project or report. Always show blockers, including when no project can be created. Present one path from an app folder or file list that works without the old compiler.
-2. Verify a narrow modern InstallForge XML import while preserving Inno Setup support. Add fixture-backed NSIS, WiX, and Advanced Installer mappings next. Expand by measured coverage, not by the number of recognizable extensions.
+2. Build on the InstallForge XML and NSIS source reviews while preserving Inno Setup support. Add fixture-backed WiX and Advanced Installer mappings next. Expand by measured coverage, not by the number of recognizable extensions.
 3. Reuse an import path when a tool exports a known format. Use guided options when it does not. Offer a separate read-only MSI/MSIX inventory. Never treat a compiled package as a recovered authoring project or execute an old installer to inspect it.
 
 ## Source support map
@@ -15,7 +15,7 @@ AppWrap 1.13.0 has a limited command-line Inno Setup importer. The paths below a
 | Source | First carryover path | What stays under review |
 | --- | --- | --- |
 | Inno Setup | Existing partial read-only `.iss` import. Keep the current report and add more fixtures. | Scripted actions, unresolved includes, and unsupported directives. |
-| NSIS | Read a tested subset of `.nsi` only. Start with explicit files and destinations. | Macros, plugins, scripted control flow, and incomplete paths. |
+| NSIS | [Review `.nsi` declarations](MIGRATION-ASSISTANT.md#review-an-nsis-script). Read simple file references without opening them. Do not generate a project. | Includes, macros, plugins, scripted control flow, and actual destinations. |
 | [InstallForge](https://docs.installforge.net/release-notes/) | Read current XML `.ifp` versions in a limited adapter. Offer a guided rebuild for the older format. | Commands, registry values, conditional paths, signing, and updater settings. |
 | Clickteam Install Creator and Pro | [Guided rebuild](MIGRATION-CLICKTEAM.md) from app files and reviewed old settings. | Direct project reading, Pro features, and existing-install identity need separate proof. |
 | [Advanced Installer](https://docs.advancedinstaller.com/projects.html) | Read selected literal settings from tested XML `.aip` versions, or use a file/setting export. | Product types, custom tables, unresolved properties, prerequisites, and actions. |

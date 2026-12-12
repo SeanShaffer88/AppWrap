@@ -1968,6 +1968,7 @@ impl Converter {
             manifest_valid,
             manifest: manifest_text,
             installforge_review: None,
+            nsis_review: None,
             findings,
         }
     }
