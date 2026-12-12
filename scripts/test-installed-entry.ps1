@@ -63,8 +63,8 @@ try {
     $registration = Get-ItemProperty -LiteralPath $uninstallKey
     $receiptPath = Join-Path $state 'install-receipt.json'
     $receipt = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
-    $expectedUninstaller = Join-Path $state 'uninstall.exe'
-    if ($receipt.app_id -ne $id -or [IO.Path]::GetFullPath($receipt.install_root) -ne $install -or [IO.Path]::GetFullPath($receipt.uninstaller) -ne $expectedUninstaller -or $registration.InstallLocation -ne $install -or $registration.DisplayVersion -ne '1.0.0') {
+    $expectedUninstaller = Join-Path $state 'uninstall-1.0.0.exe'
+    if ($receipt.app_id -ne $id -or $receipt.version -ne '1.0.0' -or [IO.Path]::GetFullPath($receipt.install_root) -ne $install -or [IO.Path]::GetFullPath($receipt.uninstaller) -ne $expectedUninstaller -or $registration.InstallLocation -ne $install -or $registration.DisplayVersion -ne '1.0.0') {
         throw 'The generated receipt or Installed Apps entry does not point to the test fixture.'
     }
     $expectedCommand = '"{0}" --cli uninstall --app-id {1} --silent' -f $expectedUninstaller,$id

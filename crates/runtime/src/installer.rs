@@ -507,6 +507,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 executor.as_ref(),
                 &paths.state,
                 &loaded.path,
+                &loaded.manifest.package.version,
                 &overlay,
             )?,
             estimated_size: installed.1,
@@ -1836,9 +1837,12 @@ fn ensure_uninstaller(
     executor: &dyn InstallerExecutor,
     state: &Path,
     installer: &Path,
+    version: &Version,
     expected: &OverlayInfo,
 ) -> Result<PathBuf> {
-    let destination = state.join("uninstall.exe");
+    // A failed newer install must leave the older receipt's uninstaller intact.
+    // Old receipts that point at uninstall.exe continue to use that file.
+    let destination = state.join(format!("uninstall-{version}.exe"));
     if executor.mode().is_dry_run() {
         executor.copy_file(installer, &destination)?;
         return Ok(destination);
