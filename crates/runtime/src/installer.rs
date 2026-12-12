@@ -507,7 +507,6 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 executor.as_ref(),
                 &paths.state,
                 &loaded.path,
-                &loaded.manifest.package.version,
                 &overlay,
             )?,
             estimated_size: installed.1,
@@ -1837,24 +1836,29 @@ fn ensure_uninstaller(
     executor: &dyn InstallerExecutor,
     state: &Path,
     installer: &Path,
-    version: &Version,
     expected: &OverlayInfo,
 ) -> Result<PathBuf> {
-    // A failed newer install must leave the older receipt's uninstaller intact.
-    // Old receipts that point at uninstall.exe continue to use that file.
-    let destination = state.join(format!("uninstall-{version}.exe"));
+    // Keep the prior receipt's image intact even for a same-version rebuild.
+    // The hashes cover the runtime, archive, and manifest. Reuse only after
+    // checking the complete signed identity, not merely the file name.
+    let mut identity = expected.signature_message();
+    identity.extend_from_slice(expected.public_key.as_bytes());
+    identity.extend_from_slice(&expected.signature.to_bytes());
+    identity.extend_from_slice(expected.key_id.as_bytes());
+    let hash = appwrap_core::integrity::sha256(&identity);
+    let destination = state.join(format!("uninstall-{}.exe", hex::encode(&hash[..16])));
     if executor.mode().is_dry_run() {
         executor.copy_file(installer, &destination)?;
         return Ok(destination);
     }
+
     let matches_package = |path: &Path| -> Result<()> {
-        // The signature covers the runtime and archive as well as the manifest.
-        // Verify the copied package before making it the registered uninstaller.
         let actual = read_overlay(path)?;
         if actual.runtime_hash != expected.runtime_hash
             || actual.archive_hash != expected.archive_hash
             || actual.manifest_hash != expected.manifest_hash
             || actual.public_key != expected.public_key
+            || actual.signature != expected.signature
             || actual.key_id != expected.key_id
         {
             return Err(Error::Integrity(
@@ -1863,20 +1867,44 @@ fn ensure_uninstaller(
         }
         Ok(())
     };
-    if fs::canonicalize(installer)
-        .ok()
-        .zip(fs::canonicalize(&destination).ok())
-        .is_some_and(|(source, target)| source == target)
-    {
-        matches_package(&destination)?;
+    let verified_existing = || -> Result<bool> {
+        use std::os::windows::fs::MetadataExt;
+
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) => {
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if !metadata.is_file()
+                    || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                {
+                    return Err(Error::Validation(
+                        "An existing uninstaller is not a regular file.".into(),
+                    ));
+                }
+                matches_package(&destination)?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).context(&destination),
+        }
+    };
+    if verified_existing()? {
         return Ok(destination);
     }
+
+    // The install mutex remains held across the check and publish. A failed
+    // copy or verification cannot replace an image referenced by an old receipt.
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pending = state.join(format!(".uninstall-{}-{sequence}.exe", std::process::id()));
     executor.copy_file(installer, &pending)?;
-    let replace = matches_package(&pending).and_then(|()| executor.rename(&pending, &destination));
-    if let Err(error) = replace {
+    let publish = matches_package(&pending).and_then(|()| {
+        if verified_existing()? {
+            executor.remove_file(&pending)
+        } else {
+            executor.rename(&pending, &destination)
+        }
+    });
+    if let Err(error) = publish {
         let _ = executor.remove_file(&pending);
         return Err(error);
     }

@@ -54,6 +54,22 @@ try {
     $keyResult = Invoke-FixtureCli $binary @('keygen', $key)
     if ($keyResult.public_key -notmatch '^[a-fA-F0-9]{64}$') { throw 'The fixture signing key has an unexpected format.' }
     $null = Invoke-FixtureCli $binary @('compile', $manifest, '--root', $source, '--output', $setup, '--runtime', $binary, '--signing-key', $key)
+    function Planned-Uninstaller([string]$SelectedPackage) {
+        $plan = Invoke-FixtureCli $binary @('install', $SelectedPackage, '--scope', 'user', '--silent', '--no-launch', '--trusted-key', $keyResult.public_key, '--dry-run')
+        $copies = @($plan.plannedActions | Where-Object { $_.operation -eq 'copy_file' -and $_.target -match 'uninstall-[a-f0-9]{32}\.exe$' })
+        if (-not $plan.isDryRun -or $copies.Count -ne 1 -or (Test-Path -LiteralPath $copies[0].target)) {
+            throw 'The dry-run did not identify exactly one uninstaller without writing it.'
+        }
+        return $copies[0].target
+    }
+    $firstPlan = Planned-Uninstaller $setup
+    if ((Planned-Uninstaller $setup) -ne $firstPlan) { throw 'The same signed package did not reuse its uninstaller path.' }
+    $rebuilt = Join-Path $fixture 'Rebuilt Fixture Setup.exe'
+    [IO.File]::WriteAllText((Join-Path $source 'proof.txt'), 'Different bytes, same fixture version')
+    $null = Invoke-FixtureCli $binary @('compile', $manifest, '--root', $source, '--output', $rebuilt, '--runtime', $binary, '--signing-key', $key)
+    if ((Planned-Uninstaller $rebuilt) -eq $firstPlan) { throw 'A different signed package of the same version would replace the first uninstaller.' }
+    [IO.File]::WriteAllText((Join-Path $source 'proof.txt'), 'AppWrap lifecycle fixture')
+
     $result = Invoke-FixtureCli $binary @('install', $setup, '--scope', 'user', '--silent', '--no-launch', '--trusted-key', $keyResult.public_key)
     if ($result.appId -ne $id -or $result.version -ne '1.0.0' -or $result.isDryRun -or [IO.Path]::GetFullPath($result.installRoot) -ne $install) {
         throw 'The real install did not finish with the expected identity, fixture location, and version.'
@@ -63,8 +79,11 @@ try {
     $registration = Get-ItemProperty -LiteralPath $uninstallKey
     $receiptPath = Join-Path $state 'install-receipt.json'
     $receipt = Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
-    $expectedUninstaller = Join-Path $state 'uninstall-1.0.0.exe'
-    if ($receipt.app_id -ne $id -or $receipt.version -ne '1.0.0' -or [IO.Path]::GetFullPath($receipt.install_root) -ne $install -or [IO.Path]::GetFullPath($receipt.uninstaller) -ne $expectedUninstaller -or $registration.InstallLocation -ne $install -or $registration.DisplayVersion -ne '1.0.0') {
+    $expectedUninstaller = [IO.Path]::GetFullPath($receipt.uninstaller)
+    if ([IO.Path]::GetDirectoryName($expectedUninstaller) -ne $state -or [IO.Path]::GetFileName($expectedUninstaller) -notmatch '^uninstall-[a-f0-9]{32}\.exe$') {
+        throw 'The registered uninstaller is not a verified package image in the fixture state folder.'
+    }
+    if ($receipt.app_id -ne $id -or $receipt.version -ne '1.0.0' -or [IO.Path]::GetFullPath($receipt.install_root) -ne $install -or $registration.InstallLocation -ne $install -or $registration.DisplayVersion -ne '1.0.0') {
         throw 'The generated receipt or Installed Apps entry does not point to the test fixture.'
     }
     $expectedCommand = '"{0}" --cli uninstall --app-id {1} --silent' -f $expectedUninstaller,$id
