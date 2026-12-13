@@ -63,7 +63,14 @@ pub fn load_installer_with_reader(
     path: impl AsRef<Path>,
     trusted_keys: &[[u8; 32]],
 ) -> Result<(LoadedInstaller, ArchiveReader)> {
-    let path = path.as_ref();
+    let (loaded, reader, _) = load_verified_installer(path.as_ref(), trusted_keys)?;
+    Ok((loaded, reader))
+}
+
+fn load_verified_installer(
+    path: &Path,
+    trusted_keys: &[[u8; 32]],
+) -> Result<(LoadedInstaller, ArchiveReader, OverlayInfo)> {
     let overlay = read_overlay(path)?;
     let reader = ArchiveReader::open_overlay(path, &overlay)?;
     let manifest = reader.manifest().clone();
@@ -77,10 +84,11 @@ pub fn load_installer_with_reader(
             path: path.to_path_buf(),
             manifest,
             trusted,
-            key_id: overlay.key_id,
+            key_id: overlay.key_id.clone(),
             public_key: hex::encode(overlay.public_key.to_bytes()),
         },
         reader,
+        overlay,
     ))
 }
 
@@ -508,7 +516,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
-            uninstaller: ensure_uninstaller(executor.as_ref(), &paths.state)?,
+            uninstaller: ensure_uninstaller(
+                executor.as_ref(),
+                &paths.state,
+                &loaded.path,
+                &overlay,
+            )?,
             estimated_size: installed.1,
             component_ids: plan.components.iter().cloned().collect(),
             previous_version: previous_receipt
@@ -1280,25 +1293,57 @@ pub fn uninstall(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let loaded = load_installer(&installer, &[])?;
+    let (loaded, reader, overlay) = load_verified_installer(&installer, &[])?;
     if loaded.manifest.package.id != app_id {
         return Err(Error::Validation(
             "uninstall app id does not match this installer".into(),
         ));
     }
+    // This narrow prototype protects the verified per-user path first.
+    // Until state and ownership can both be authenticated read-only, do
+    // not read a per-machine receipt or change machine state here.
+    if scope == InstallScope::PerMachine {
+        return Err(Error::Validation(
+            "AppWrap cannot yet prove uninstall file ownership for an all-users install. No files were removed.".into(),
+        ));
+    }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
-    // The receipt chooses which folder uninstall deletes and staging holds the
-    // uninstall scripts; neither is trusted until per-machine state is secured.
-    executor.secure_state(&paths)?;
-    let mut paths = paths;
+    let _mutex = platform::acquire_instance_mutex(app_id, false)?;
     let receipt: InstallReceipt = policy::load_validated_receipt(
         &paths.receipt(),
         app_id,
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    paths.root = receipt.install_root.clone();
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    if receipt.scope != scope.label() || receipt.install_root != paths.root {
+        return Err(Error::Validation(
+            "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
+        ));
+    }
+    verify_registered_uninstaller(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
+    validate_removal_root(&paths.root)?;
+    if loaded
+        .manifest
+        .actions
+        .iter()
+        .any(|action| action.phase == ActionPhase::Uninstall)
+    {
+        return Err(Error::Validation(
+            "This package uses uninstall actions that AppWrap cannot verify. No files were removed.".into(),
+        ));
+    }
+    let selected = receipt
+        .component_ids
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let plan = create_plan(
+        &loaded.manifest,
+        &runtime_context()?.evaluation,
+        Some(&selected),
+    )?;
+    let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
@@ -1312,7 +1357,6 @@ pub fn uninstall(
             .collect(),
         ..InstallRequest::default()
     };
-    let plan = create_plan(&loaded.manifest, &runtime_context()?.evaluation, None)?;
     let staging = paths.staging.clone();
     if !dry_run && !staging.exists() {
         return Err(Error::message(
@@ -1371,15 +1415,28 @@ pub fn uninstall(
     {
         let _ = executor.remove_firewall(rule);
     }
+    let mut removed_files = 0;
+    for (relative, signed) in proof.files {
+        let path = appwrap_core::archive::safe_join(&paths.root, &relative)?;
+        crate::uninstall_ownership::verify_file(&path, &relative, signed)?;
+        executor.remove_file(&path)?;
+        if !dry_run {
+            removed_files += 1;
+        }
+    }
+    for directory in proof.directories {
+        let metadata = fs::symlink_metadata(&directory).context(&directory)?;
+        if !metadata.is_dir() || crate::uninstall_ownership::is_reparse(&metadata) {
+            return Err(Error::Validation(
+                "An install folder changed since verification. AppWrap stopped before removing it."
+                    .into(),
+            ));
+        }
+        // A newly created file prevents removal. Do not recursively delete
+        // the target after a successful preflight.
+        executor.remove_empty_dir(&directory)?;
+    }
     executor.remove_arp(app_id, scope)?;
-    // Dry-runs never observe the tree, so there is nothing to count.
-    let removed_files = if dry_run {
-        0
-    } else {
-        count_files(&paths.root)?
-    };
-    validate_removal_root(&paths.root)?;
-    executor.remove_dir_all(&paths.root)?;
     let _ = executor.remove_dir_all(&paths.staging);
     let _ = executor.remove_file(&paths.receipt());
     let _ = executor.remove_file(&paths.journal());
@@ -1884,29 +1941,120 @@ fn stop_for_update(
     Ok(())
 }
 
-fn ensure_uninstaller(executor: &dyn InstallerExecutor, state: &Path) -> Result<PathBuf> {
-    let current = std::env::current_exe().map_err(|source| Error::Io {
-        path: PathBuf::from("current_exe"),
-        source,
-    })?;
-    let destination = state.join("uninstall.exe");
-    if current != destination {
-        executor.copy_file(&current, &destination)?;
-    }
-    Ok(destination)
+fn registered_uninstaller_path(state: &Path, overlay: &OverlayInfo) -> PathBuf {
+    // A same-version rebuild is a different package, even with the same
+    // signing key. The signed message includes runtime, archive, and manifest.
+    let mut identity = overlay.signature_message();
+    identity.extend_from_slice(overlay.public_key.as_bytes());
+    identity.extend_from_slice(&overlay.signature.to_bytes());
+    identity.extend_from_slice(overlay.key_id.as_bytes());
+    let hash = appwrap_core::integrity::sha256(&identity);
+    state.join(format!("uninstall-{}.exe", hex::encode(&hash[..16])))
 }
 
-fn count_files(root: &Path) -> Result<usize> {
-    let mut count = 0;
-    for entry in fs::read_dir(root).context(root)? {
-        let entry = entry.context(root)?;
-        if entry.path().is_dir() {
-            count += count_files(&entry.path())?;
-        } else {
-            count += 1;
-        }
+fn verify_registered_uninstaller(
+    running: &Path,
+    state: &Path,
+    recorded: &Path,
+    overlay: &OverlayInfo,
+) -> Result<()> {
+    let refuse = || {
+        Error::Validation(
+            "This is not the recorded uninstaller for this installation. Use Installed Apps to remove it. No files were removed."
+                .into(),
+        )
+    };
+    let expected = registered_uninstaller_path(state, overlay);
+    // Never resolve an arbitrary path supplied by a receipt. The expected
+    // image derives from the default state directory and the verified package.
+    if recorded != expected {
+        return Err(refuse());
     }
-    Ok(count)
+    let state_meta = fs::symlink_metadata(state).map_err(|_| refuse())?;
+    let entry = fs::symlink_metadata(&expected).map_err(|_| refuse())?;
+    if !state_meta.is_dir()
+        || crate::uninstall_ownership::is_reparse(&state_meta)
+        || !entry.is_file()
+        || crate::uninstall_ownership::is_reparse(&entry)
+        || fs::canonicalize(running).map_err(|_| refuse())?
+            != fs::canonicalize(&expected).map_err(|_| refuse())?
+    {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
+fn ensure_uninstaller(
+    executor: &dyn InstallerExecutor,
+    state: &Path,
+    installer: &Path,
+    expected: &OverlayInfo,
+) -> Result<PathBuf> {
+    // Keep the prior receipt's image intact even for a same-version rebuild.
+    // Reuse only after checking the complete signed identity.
+    let destination = registered_uninstaller_path(state, expected);
+    if executor.mode().is_dry_run() {
+        executor.copy_file(installer, &destination)?;
+        return Ok(destination);
+    }
+
+    let matches_package = |path: &Path| -> Result<()> {
+        let actual = read_overlay(path)?;
+        if actual.runtime_hash != expected.runtime_hash
+            || actual.archive_hash != expected.archive_hash
+            || actual.manifest_hash != expected.manifest_hash
+            || actual.public_key != expected.public_key
+            || actual.signature != expected.signature
+            || actual.key_id != expected.key_id
+        {
+            return Err(Error::Integrity(
+                "The uninstaller copy does not match the verified installer package.".into(),
+            ));
+        }
+        Ok(())
+    };
+    let verified_existing = || -> Result<bool> {
+        use std::os::windows::fs::MetadataExt;
+
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) => {
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if !metadata.is_file()
+                    || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                {
+                    return Err(Error::Validation(
+                        "An existing uninstaller is not a regular file.".into(),
+                    ));
+                }
+                matches_package(&destination)?;
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).context(&destination),
+        }
+    };
+    if verified_existing()? {
+        return Ok(destination);
+    }
+
+    // The install mutex remains held across the check and publish. A failed
+    // copy or verification cannot replace an image referenced by an old receipt.
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pending = state.join(format!(".uninstall-{}-{sequence}.exe", std::process::id()));
+    executor.copy_file(installer, &pending)?;
+    let publish = matches_package(&pending).and_then(|()| {
+        if verified_existing()? {
+            executor.remove_file(&pending)
+        } else {
+            executor.rename(&pending, &destination)
+        }
+    });
+    if let Err(error) = publish {
+        let _ = executor.remove_file(&pending);
+        return Err(error);
+    }
+    Ok(destination)
 }
 
 fn read_overlay(path: &Path) -> Result<OverlayInfo> {
