@@ -426,6 +426,18 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         )?;
         if let Some(backup) = &root_backup {
             backup_metadata::save(executor.as_ref(), backup, &snapshot)?;
+            if let (None, Some(receipt), Some(bytes)) = (
+                &migration_adoption,
+                &previous_receipt,
+                native_receipt_bytes.as_deref(),
+            ) {
+                backup_metadata::save_predecessor(
+                    executor.as_ref(),
+                    backup,
+                    bytes,
+                    &receipt.uninstaller,
+                )?;
+            }
         }
         Ok(snapshot)
     });
@@ -1514,7 +1526,7 @@ pub fn rollback_to(
     }
     let mut paths = paths;
     install_journal::reject_linked_path(&paths.receipt())?;
-    let mut receipt: InstallReceipt =
+    let receipt: InstallReceipt =
         policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
             .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
@@ -1532,6 +1544,19 @@ pub fn rollback_to(
     {
         return Err(Error::Validation(
             "The version backup does not match this installation. AppWrap did not start rollback."
+                .into(),
+        ));
+    }
+    // Require the earlier receipt and uninstaller before changing anything, so
+    // a rollback never leaves the two versions' records mixed.
+    let (prior, prior_bytes) = backup_metadata::load_predecessor(&source)?;
+    if prior.app_id != app_id
+        || prior.scope != scope.label()
+        || prior.install_root != paths.root
+        || !install_journal::same_recorded_version(&prior.version, target)
+    {
+        return Err(Error::Validation(
+            "The saved receipt does not match this installation. AppWrap did not start rollback."
                 .into(),
         ));
     }
@@ -1557,12 +1582,20 @@ pub fn rollback_to(
         let _ = executor.rename(&failed, &paths.root);
         return Err(error);
     }
+    executor.write_bytes(&paths.receipt(), &prior_bytes)?;
+    executor.register_arp(&prior)?;
+    // Last, so the earlier Installed Apps values win over the generic ones.
     snapshot.restore(executor.as_ref())?;
-    receipt.version = target.clone();
-    receipt.previous_version = Some(current.clone());
-    receipt.rollback_available = false;
-    write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
-    executor.register_arp(&receipt)?;
+    let mut journal = InstallJournal::new(
+        app_id,
+        prior.version.clone(),
+        Some(current.clone()),
+        paths.root.clone(),
+        paths.staging.clone(),
+        paths.state.join("integration-before.json"),
+    );
+    journal.stage = JournalStage::Complete;
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     if failed.exists() {
         let _ = executor.remove_dir_all(&failed);
     }

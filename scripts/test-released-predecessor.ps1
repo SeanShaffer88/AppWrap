@@ -299,7 +299,10 @@ Scenario 'manual rollback to 1.12.0' {
     $stage = Get-Content -Raw -LiteralPath $p.Journal | ConvertFrom-Json
     $note = "DisplayVersion=$($entry.DisplayVersion); receipt=$($receipt.version); journal=$($stage.stage)/$($stage.version); uninstall image restored=$($after[-1] -ceq $before[-1])"
     Require ($entry.DisplayVersion -eq '1.12.0' -and $receipt.version -eq '1.12.0' -and $after[-1] -ceq $before[-1]) "Mixed state: $note"
-    $note
+    Require ($stage.version -eq '1.12.0' -and $stage.stage -eq 'complete') "Journal not restored: $note"
+    $again = Upgrade $p
+    Require ($again.version -eq '1.13.0' -and (Settings-Intact $p)) 'Upgrade after rollback failed.'
+    "$note; upgrade after rollback succeeded"
 }
 
 Scenario 'registered uninstall after upgrade' {

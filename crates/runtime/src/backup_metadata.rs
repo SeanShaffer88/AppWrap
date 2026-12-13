@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use appwrap_core::error::IoContext;
+use appwrap_core::integrity::sha256_file;
+use appwrap_core::journal::InstallReceipt;
 use appwrap_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +99,57 @@ pub(crate) fn load(backup: &Path) -> Result<IntegrationSnapshot> {
         return Err(Error::Format("unsupported version backup metadata".into()));
     }
     metadata.snapshot.ok_or_else(incomplete)
+}
+
+/// The receipt an upgrade replaced, and the uninstaller that receipt named.
+#[derive(Serialize, Deserialize)]
+struct Predecessor {
+    receipt: Vec<u8>,
+    uninstaller_sha256: [u8; 32],
+}
+
+pub(crate) fn save_predecessor(
+    executor: &dyn InstallerExecutor,
+    backup: &Path,
+    receipt: &[u8],
+    uninstaller: &Path,
+) -> Result<()> {
+    reject_linked_path(uninstaller)?;
+    // Without the uninstaller there is nothing to prove later. The upgrade
+    // still goes ahead; manual rollback of this backup is then refused.
+    if !uninstaller.is_file() {
+        return Ok(());
+    }
+    let path = metadata_dir(backup)?.join("predecessor.json");
+    reject_linked_path(&path)?;
+    write_json_atomic(
+        executor,
+        &path,
+        &Predecessor {
+            receipt: receipt.to_vec(),
+            uninstaller_sha256: sha256_file(uninstaller)?,
+        },
+    )
+}
+
+/// The exact earlier receipt, only while its uninstaller is unchanged.
+pub(crate) fn load_predecessor(backup: &Path) -> Result<(InstallReceipt, Vec<u8>)> {
+    let refusal = || {
+        Error::Validation(
+            "AppWrap cannot restore the earlier receipt and uninstaller for this backup. AppWrap did not start rollback."
+                .into(),
+        )
+    };
+    let path = metadata_dir(backup)?.join("predecessor.json");
+    reject_linked_path(&path)?;
+    let bytes = fs::read(&path).map_err(|_| refusal())?;
+    let saved: Predecessor = serde_json::from_slice(&bytes)?;
+    let receipt: InstallReceipt = serde_json::from_slice(&saved.receipt)?;
+    reject_linked_path(&receipt.uninstaller)?;
+    if sha256_file(&receipt.uninstaller).map_err(|_| refusal())? != saved.uninstaller_sha256 {
+        return Err(refusal());
+    }
+    Ok((receipt, saved.receipt))
 }
 
 #[cfg(test)]
