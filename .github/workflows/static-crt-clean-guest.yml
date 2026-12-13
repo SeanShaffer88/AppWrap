@@ -1,0 +1,45 @@
+name: Stage exact AppWrap static CRT guest fixture
+
+on:
+  push:
+    branches: [test/static-crt-clean-guest-wizard]
+
+permissions:
+  contents: read
+
+jobs:
+  guest-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1eb6e456b5e42485f196e2672bbb105bb531b485
+          path: exact
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - name: Build and verify the static x64 laboratory fixture
+        shell: pwsh
+        run: ./harness/scripts/static-crt/Test-AppWrapCrt.ps1 -Source ./exact -Evidence ./evidence -Crt static -Bundle ./static-guest-bundle
+      - name: Upload the short-lived test fixture (not a release)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrap-static-crt-clean-guest-wizard
+          path: static-guest-bundle/*
+          if-no-files-found: error
+          retention-days: 2
+      - name: Save any failure diagnostics separately
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appwrap-static-crt-stage-diagnostic
+          path: evidence/*.json
+          if-no-files-found: ignore
+          retention-days: 2
