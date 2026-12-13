@@ -19,9 +19,11 @@
   const project = {
     path: null, kind: null, fingerprint: null, savedAt: null,
     dirty: false, draftAt: null, draftId: newDraftId(), saving: false, applying: false,
+    editGeneration: 0, documentGeneration: 0,
   };
   let draftTimer = null;
   let pendingSince = 0;
+  let draftWrites = Promise.resolve();
 
   const desktop = () => Boolean(globalThis.__TAURI__?.core?.invoke);
   const timeOf = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -58,20 +60,25 @@
       appwrapProject: 1,
       manifest: { format: $('manifest-format').value === 'json' ? 'json' : 'toml', text: $('manifest-editor').value },
       build,
-      studio: { fileEdits: window.AppWrapStudio?.fileEdits || {} },
+      studio: { fileEdits: window.AppWrapStudio?.fileEdits || {}, predecessorReceipt: window.AppWrapStudio?.releaseReceipt || null, portable: window.AppWrapStudio?.portableConfiguration || {} },
     };
   }
 
   async function apply(document) {
+    project.documentGeneration += 1;
+    project.editGeneration += 1;
     project.applying = true;
     try {
+      window.AppWrapStudio?.resetDerivedProjectState?.();
       $('manifest-editor').value = document.manifest?.text || '';
       $('manifest-format').value = document.manifest?.format === 'json' ? 'json' : 'toml';
       for (const [key, id] of Object.entries(BUILD_FIELDS)) {
         const value = document.build?.[key];
-        if ($(id) && typeof value === 'string' && value) $(id).value = value;
+        if ($(id)) $(id).value = typeof value === 'string' ? value : '';
       }
       window.AppWrapStudio?.setFileEdits?.(document.studio?.fileEdits || {});
+      window.AppWrapStudio?.setReleaseReceipt?.(document.studio?.predecessorReceipt);
+      window.AppWrapStudio?.setPortableConfiguration?.(document.studio?.portable || {});
       setEditorMode('toml');
       syncVisualFromEditor();
       updatePreview();
@@ -90,6 +97,8 @@
 
   function markDirty() {
     if (project.applying) return;
+    project.editGeneration += 1;
+    window.AppWrapStudio?.onDocumentEdited?.();
     project.dirty = true;
     renderStatus();
     clearTimeout(draftTimer);
@@ -100,25 +109,43 @@
 
   async function writeDraft() {
     pendingSince = 0;
-    if (!project.dirty) return;
+    if (!project.dirty || project.saving) return false;
+    const documentGeneration = project.documentGeneration;
     const draft = {
       schema: 1, draftId: project.draftId, projectPath: project.path, kind: project.kind,
-      base: project.fingerprint, updatedAtMs: 0, project: collect(),
+      base: project.fingerprint, updatedAtMs: 0, project: JSON.parse(JSON.stringify(collect())),
     };
+    const operation = draftWrites.catch(() => {}).then(async () => {
     try {
       if (desktop()) {
         const stored = await invoke('studio_write_draft', { draft });
-        project.draftAt = stored.updatedAtMs;
+        if (project.documentGeneration === documentGeneration) {
+          project.draftId = stored.draftId;
+          project.draftAt = stored.updatedAtMs;
+          if (stored.draftId !== draft.draftId) await invoke('studio_discard_draft', { draftId: draft.draftId });
+        }
       } else {
         draft.updatedAtMs = Date.now();
         localStorage.setItem(BROWSER_DRAFT_KEY, JSON.stringify(draft));
-        project.draftAt = draft.updatedAtMs;
+        if (project.documentGeneration === documentGeneration) project.draftAt = draft.updatedAtMs;
       }
+      renderStatus();
+      return true;
     } catch (error) {
       // Never interrupt typing for this; the next edit retries.
       console.warn('Recovery copy not written:', errorMessage(error));
+      return false;
     }
-    renderStatus();
+    });
+    draftWrites = operation;
+    return operation;
+  }
+
+  function clearSavedDraft(draftId) {
+    draftWrites = draftWrites.catch(() => {}).then(async () => {
+      if (desktop()) await invoke('studio_discard_draft', { draftId });
+      else clearBrowserDraft();
+    }).catch((error) => { console.warn('Saved recovery copy could not be cleared:', errorMessage(error)); });
   }
 
   function clearBrowserDraft() { try { localStorage.removeItem(BROWSER_DRAFT_KEY); } catch { /* storage unavailable */ } }
@@ -160,17 +187,34 @@
 
   async function writeProject(path, kind, expected, overwriteChanged) {
     if (project.saving) return false;
+    const editGeneration = project.editGeneration;
+    const documentGeneration = project.documentGeneration;
+    const snapshot = JSON.parse(JSON.stringify(collect()));
     clearTimeout(draftTimer);
     project.saving = true; renderStatus();
     try {
-      const receipt = await invoke('studio_save_project', { path, kind, project: collect(), expected, overwriteChanged });
-      if (project.path && project.path !== receipt.path) void invoke('studio_discard_draft', { draftId: project.draftId }).catch(() => {});
+      await draftWrites;
+      const savedDraftId = project.draftId;
+      const receipt = await invoke('studio_save_project', { path, kind, project: snapshot, expected, overwriteChanged });
       project.saving = false;
-      adopt({ path: receipt.path, kind: receipt.kind, fingerprint: receipt.fingerprint, savedAt: receipt.savedAtMs });
-      project.draftId = newDraftId();
+      if (project.documentGeneration !== documentGeneration) {
+        renderStatus();
+        toast(`Saved the earlier snapshot to ${fileName(receipt.path)}; the currently open project was not changed.`);
+        return false;
+      }
+      if (project.editGeneration === editGeneration) {
+        adopt({ path: receipt.path, kind: receipt.kind, fingerprint: receipt.fingerprint, savedAt: receipt.savedAtMs });
+        clearSavedDraft(savedDraftId);
+        project.draftId = newDraftId();
+      } else {
+        project.path = receipt.path; project.kind = receipt.kind; project.fingerprint = receipt.fingerprint;
+        project.savedAt = receipt.savedAtMs; project.dirty = true;
+        renderStatus();
+        void writeDraft();
+      }
       for (const warning of receipt.warnings || []) toast(warning, true);
-      if (!receipt.warnings?.length) toast(`Saved ${fileName(receipt.path)} and checked it on disk.`);
-      return true;
+      if (!receipt.warnings?.length) toast(project.dirty ? `Saved the earlier snapshot. Newer edits are still unsaved.` : `Saved ${fileName(receipt.path)} and checked it on disk.`);
+      return !project.dirty;
     } catch (error) {
       project.saving = false; renderStatus();
       if (error?.kind === 'conflict') return resolveConflict(path, kind, error);
@@ -208,12 +252,16 @@
   // -- open ------------------------------------------------------------------------
 
   async function confirmDiscardEdits() {
+    if (project.saving) { toast('Wait for the current save to finish before replacing this project.'); return false; }
     if (!project.dirty) return true;
     return new Promise((resolve) => choose('Unsaved changes', 'This project has edits that are not saved to a file. They are kept as a recovery copy, but opening another project replaces them in this window.', [
       ['cancel', 'Cancel', 'secondary'], ['save', 'Save first', 'secondary'], ['continue', 'Continue without saving', 'primary'],
     ], async (choice) => {
       if (choice === 'save') resolve(await save());
-      else resolve(choice === 'continue');
+      else {
+        const generation = project.editGeneration;
+        resolve(choice === 'continue' && await writeDraft() && project.editGeneration === generation);
+      }
     }));
   }
 
@@ -238,6 +286,8 @@
   // Called when a manifest is loaded without a known file path (browser
   // preview) or a new definition replaces the editor.
   function startUnnamed() {
+    project.documentGeneration += 1;
+    project.editGeneration += 1;
     project.draftId = newDraftId();
     adopt({ path: null, kind: null, fingerprint: null });
   }
@@ -270,14 +320,29 @@
     const candidate = status.drafts?.[0];
     if (!candidate) return;
     await whenModalFree();
+    showRecovery(candidate, status.drafts.length);
+  }
+
+  function showRecovery(candidate, draftCount) {
     const draft = candidate.draft;
     const where = draft.projectPath ? fileName(draft.projectPath) : 'an unsaved project';
-    const more = status.drafts.length > 1 ? ` ${status.drafts.length - 1} older recovery cop${status.drafts.length === 2 ? 'y is' : 'ies are'} also kept.` : '';
-    const options = [['later', 'Not now', 'secondary'], ['discard', 'Discard', 'secondary'], ['copy', 'Save as a copy…', 'secondary']];
+    const more = draftCount > 1 ? ` ${draftCount - 1} older recovery cop${draftCount === 2 ? 'y is' : 'ies are'} also kept.` : '';
+    const options = [['later', 'Not now', 'secondary'], ['review', 'Review changes', 'secondary'], ['discard', 'Discard', 'secondary'], ['copy', 'Save as a copy…', 'secondary']];
     if (candidate.state !== 'saved_changed_since') options.push(['reopen', 'Reopen these edits', 'primary']);
     choose('Recover unsaved work', `AppWrap kept your edits to ${where} from ${new Date(draft.updatedAtMs).toLocaleString()}. ${STATE_TEXT[candidate.state] || ''}${more}`, options, async (choice) => {
       if (choice === 'later') return;
-      if (choice === 'discard') { await discardDraft(draft); toast('Recovery copy discarded.'); return; }
+      if (choice === 'review') { await reviewRecovery(candidate, draftCount); return; }
+      if (choice === 'discard') {
+        choose('Discard recovery draft?', 'Delete only this retained recovery copy? Saved files and the current editor stay unchanged. This cannot be undone.', [
+          ['keep', 'Keep draft', 'primary'], ['discard', 'Discard draft', 'secondary danger'],
+        ], async (answer) => {
+          if (answer !== 'discard') { showRecovery(candidate, draftCount); return; }
+          if (await discardDraft(draft)) toast('Recovery copy discarded.');
+        });
+        return;
+      }
+      if (choice === 'copy') { await saveRecoveryCopy(draft); return; }
+      if (!await confirmDiscardEdits()) { showRecovery(candidate, draftCount); return; }
       await apply(draft.project);
       if (choice === 'reopen' && draft.projectPath && candidate.state === 'newer_than_saved') {
         adopt({ path: draft.projectPath, kind: draft.kind || 'project', fingerprint: draft.base });
@@ -286,21 +351,110 @@
       }
       project.draftId = draft.projectPath ? project.draftId : draft.draftId;
       markDirty();
-      if (choice === 'copy') { const saved = await saveAs(); if (saved) await discardDraft(draft); }
-      else toast('Recovered edits are open. Save to keep them in the project file.');
+      toast('Recovered edits are open. Save to keep them in the project file.');
     });
   }
 
+  async function reviewRecovery(candidate, draftCount) {
+    const draft = candidate.draft;
+    const text = typeof draft.project?.manifest?.text === 'string' ? draft.project.manifest.text : '';
+    const fields = draft.project?.build || {};
+    const details = [
+      ['Project', draft.projectPath ? fileName(draft.projectPath) : 'Never saved to a file'],
+      ['Recovery copy', new Date(draft.updatedAtMs).toLocaleString()],
+      ['Definition', `${String(draft.project?.manifest?.format || 'unknown').toUpperCase()} · ${text.split(/\r?\n/).length} lines · ${text.length} characters`],
+      ['Saved file', STATE_TEXT[candidate.state] || 'Relationship unavailable'],
+      ['Source folder', fields.sourceRoot || 'Not configured'],
+      ['Output', fields.outputPath || 'Not configured'],
+      ['File overrides', String(Object.keys(draft.project?.studio?.fileEdits || {}).length)],
+    ];
+    let saved = null, unavailable = '';
+    if (draft.projectPath && desktop()) {
+      try {
+        const opened = await invoke('studio_open_project', { path: draft.projectPath });
+        saved = opened.project;
+        details.push(['Saved snapshot SHA-256', opened.fingerprint.sha256]);
+      } catch (error) { unavailable = `The saved file could not be read: ${errorMessage(error)}. Its contents are not inferred.`; }
+    } else unavailable = draft.projectPath ? 'The browser preview cannot read the saved project. Its contents are not inferred.' : 'This draft was never saved. There is no saved version to compare.';
+    await whenModalFree();
+    const root = $('modal-root');
+    const previous = document.activeElement;
+    let summary;
+    try { summary = AppWrapRecoveryDiff.summarize(saved, draft.project); }
+    catch (error) {
+      choose('Recovery Comparison Unavailable', `${errorMessage(error)}. The draft and saved file were left unchanged.`, [['back', 'Back to Recovery', 'primary']], () => showRecovery(candidate, draftCount), details);
+      return;
+    }
+    const fieldText = (value) => {
+      if (value === undefined) return '(not set)';
+      const text = typeof value === 'string' ? value : JSON.stringify(value);
+      return text.length > 1000 ? `${text.slice(0, 1000)}… [display shortened]` : text;
+    };
+    const settings = summary.fields.map((field) => `<div class="recovery-setting"><strong>${escapeHtml(`${field.section}.${field.key}`)}</strong><div class="recovery-comparison-columns"><pre>${escapeHtml(saved ? fieldText(field.before) : '(Saved snapshot unavailable)')}</pre><pre>${escapeHtml(fieldText(field.after))}</pre></div></div>`).join('');
+    root.innerHTML = `<div class="modal-backdrop"><section class="modal recovery-comparison" role="dialog" aria-modal="true" aria-labelledby="recovery-compare-title"><h2 id="recovery-compare-title">Review Recovery Changes</h2><p>Read-only snapshots. Nothing is applied, saved or removed. ${escapeHtml(unavailable)} ${saved ? `${summary.changedLines} definition lines differ by position${summary.formatChanged ? '; definition format also changed' : ''}. Moved lines are not inferred.` : 'Only the retained draft is available.'}</p><div class="panel"><div class="recovery-comparison-columns"><label>Saved File<textarea id="recovery-saved-text" readonly spellcheck="false" aria-label="Saved definition snapshot"></textarea></label><label>Recovery Draft<textarea id="recovery-draft-text" readonly spellcheck="false" aria-label="Retained draft definition snapshot"></textarea></label></div><p id="recovery-page-status" class="help" role="status"></p><details><summary>Changed Build and Studio Settings (${summary.fields.length})</summary><p class="help">Saved values appear first; draft values second. Long values are shortened for display only.</p>${settings || '<p>No setting differences.</p>'}</details><details><summary>Snapshot Details</summary><dl class="info-rows">${details.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join('')}</dl></details></div><div class="modal-actions"><button id="recovery-lines-previous" class="button secondary" type="button">Previous Lines</button><button id="recovery-lines-next" class="button secondary" type="button">Next Lines</button><button id="recovery-first-change" class="button secondary" type="button">First Changed Line</button><button id="recovery-comparison-back" class="button primary" type="button">Back to Recovery</button></div></section></div>`;
+    const owned = root.firstElementChild;
+    let line = 0, next = 0;
+    const history = [];
+    function renderPage() {
+      const before = AppWrapRecoveryDiff.page(saved, line), after = AppWrapRecoveryDiff.page(draft.project, line);
+      $('recovery-saved-text').value = saved ? before.text : '(Saved snapshot unavailable)';
+      $('recovery-draft-text').value = after.text;
+      next = Math.min(before.count ? before.next : Infinity, after.count ? after.next : Infinity);
+      const total = Math.max(before.total, after.total);
+      $('recovery-page-status').textContent = `Starting at line ${line + 1}. Saved: ${before.total} lines; draft: ${after.total} lines. Up to 80 lines per view.${before.clippedLine || after.clippedLine ? ' A long line is clipped in this view; original text is unchanged.' : ''}`;
+      $('recovery-lines-previous').disabled = !history.length;
+      $('recovery-lines-next').disabled = !Number.isFinite(next) || next >= total;
+      $('recovery-first-change').disabled = !summary.firstChangedLine;
+    }
+    const close = () => {
+      root.removeEventListener('keydown', onKey);
+      if (root.firstElementChild === owned) { root.innerHTML = ''; previous?.focus?.(); showRecovery(candidate, draftCount); }
+    };
+    const onKey = (event) => { if (event.key === 'Escape') { event.preventDefault(); close(); } else trapFocus(event); };
+    root.addEventListener('keydown', onKey);
+    $('recovery-comparison-back').onclick = close;
+    $('recovery-lines-next').onclick = () => { history.push(line); line = next; renderPage(); };
+    $('recovery-lines-previous').onclick = () => { line = history.pop() ?? 0; renderPage(); };
+    $('recovery-first-change').onclick = () => { history.push(line); line = Math.max(0, (summary.firstChangedLine || 1) - 1); renderPage(); };
+    renderPage(); $('recovery-comparison-back').focus();
+  }
+
+  async function saveRecoveryCopy(draft) {
+    if (!desktop()) { toast('Use the AppWrap desktop app to save a recovery copy. The editor and draft are unchanged.', true); return false; }
+    try {
+      const name = draft.projectPath ? fileName(draft.projectPath).replace(/\.[^.]+$/, '') : 'recovered-project';
+      const path = await invoke('choose_save_file', { filter: 'AppWrap project (*.awproj)|*.awproj', defaultName: `${name}-recovered.awproj` });
+      if (!path) return false;
+      const normalized = (value) => String(value || '').replace(/[\\/]+/g, '/').toLowerCase();
+      if (!path.toLowerCase().endsWith('.awproj') || (draft.projectPath && normalized(path) === normalized(draft.projectPath))) {
+        toast('Choose a new .awproj filename for the recovery copy. The saved project, editor, and draft are unchanged.', true);
+        return false;
+      }
+      const receipt = await invoke('studio_save_project', { path, kind: 'project', project: JSON.parse(JSON.stringify(draft.project)), expected: null, overwriteChanged: false });
+      for (const warning of receipt.warnings || []) toast(warning, true);
+      toast(`Saved recovery copy ${fileName(receipt.path)} and checked it on disk. The editor is unchanged; the recovery draft is still kept.`);
+      return true;
+    } catch (error) {
+      toast(`Recovery copy was not saved: ${errorMessage(error)}. Choose a new filename; existing files are not replaced. The editor and draft are unchanged.`, true);
+      return false;
+    }
+  }
+
   async function discardDraft(draft) {
-    if (desktop()) await invoke('studio_discard_draft', { draftId: draft.draftId }).catch((error) => toast(errorMessage(error), true));
-    else clearBrowserDraft();
+    await draftWrites;
+    if (project.dirty && project.draftId === draft.draftId) { toast('This recovery draft has open edits. Keep it or save those edits first.', true); return false; }
+    try {
+      if (desktop()) await invoke('studio_discard_draft', { draftId: draft.draftId });
+      else localStorage.removeItem(BROWSER_DRAFT_KEY);
+      return true;
+    } catch (error) { toast(`Recovery copy was kept: ${errorMessage(error)}`, true); return false; }
   }
 
   function reportInterruptedBuild(build) {
     const output = fileName(build.journal.output);
     const parts = [`A build of ${output} stopped during "${build.journal.phase}" before it finished.`];
     if (build.restoredPreviousOutput) parts.push('The previous installer was put back.');
-    else if (build.outputPresent) parts.push('The installer at that path was not replaced by the unfinished build.');
+    else if (build.outputPresent) parts.push('An installer is present at that path, but publication state was not proven; verify its receipt before using it.');
     else parts.push('No installer was published.');
     if (build.removed?.length) parts.push(`${build.removed.length} temporary file${build.removed.length === 1 ? ' was' : 's were'} removed.`);
     for (const note of build.needsAttention || []) parts.push(note);
@@ -308,6 +462,29 @@
     const log = $('log-output');
     if (log) log.textContent += `[recovery] ${parts.join(' ')}\n`;
     toast(parts.join(' '), true);
+    const host = $('interrupted-builds');
+    if (!host) return;
+    host.hidden = false;
+    const item = document.createElement('section');
+    item.className = 'panel';
+    const heading = document.createElement('h3');
+    heading.textContent = `Interrupted Build: ${output}`;
+    const message = document.createElement('p');
+    message.textContent = parts.join(' ');
+    const actions = document.createElement('div'); actions.className = 'field-actions';
+    const review = document.createElement('button'); review.type = 'button'; review.className = 'button secondary small'; review.textContent = 'Review Before Rebuilding';
+    review.onclick = () => {
+      const currentOutput = $('output-path').value.trim();
+      const normalize = (value) => String(value || '').replaceAll('\\', '/').toLowerCase();
+      const matches = normalize(currentOutput) === normalize(build.journal.output);
+      const details = [['Stopped phase', build.journal.phase], ['Interrupted output', build.journal.output], ['Current project output', currentOutput || 'Not selected'], ['Unresolved recovery items', String((build.needsAttention || []).length)]];
+      choose('Review Interrupted Build', `${matches ? 'The current output path matches; this does not prove identical inputs.' : 'The current project is not bound to this interrupted build.'} Build journals do not contain complete source, signing or manifest inputs. Open the intended project and review it. Nothing is rebuilt, signed or published by this action.`, [['cancel', 'Keep Current Screen', 'secondary'], ['review', 'Review Current Project', 'primary']], (answer) => {
+        if (answer !== 'review') return;
+        window.AppWrapStudio?.go?.('review');
+        toast('Review the current definition, inputs, signing and output. Build remains a separate explicit action.');
+      }, details);
+    };
+    actions.append(review); item.append(heading, message, actions); host.append(item);
   }
 
   function whenModalFree() {
@@ -321,10 +498,11 @@
 
   // -- small accessible choice dialog -------------------------------------
 
-  function choose(title, message, options, onChoice) {
+  function choose(title, message, options, onChoice, details = []) {
     const root = $('modal-root');
     const previous = document.activeElement;
-    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="choice-title" aria-describedby="choice-description"><h2 id="choice-title">${escapeHtml(title)}</h2><p id="choice-description">${escapeHtml(message)}</p><div class="modal-actions">${options.map(([value, label, kind]) => `<button class="button ${escapeHtml(kind)}" type="button" data-choice="${escapeHtml(value)}">${escapeHtml(label)}</button>`).join('')}</div></section></div>`;
+    const summary = details.length ? `<div class="panel"><dl class="info-rows">${details.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join('')}</dl></div>` : '';
+    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="choice-title" aria-describedby="choice-description"><h2 id="choice-title">${escapeHtml(title)}</h2><p id="choice-description">${escapeHtml(message)}</p>${summary}<div class="modal-actions">${options.map(([value, label, kind]) => `<button class="button ${escapeHtml(kind)}" type="button" data-choice="${escapeHtml(value)}">${escapeHtml(label)}</button>`).join('')}</div></section></div>`;
     let settled = false;
     const finish = (value) => {
       if (settled) return;
@@ -368,7 +546,7 @@
   }
 
   window.AppWrapProject = {
-    init, save, saveAs, open, openPath, markDirty, startUnnamed, checkRecovery, renderStatus, statusText,
+    init, save, saveAs, open, openPath, markDirty, startUnnamed, checkRecovery, renderStatus, statusText, confirmDiscardEdits,
     get state() { return { ...project }; },
   };
   init();

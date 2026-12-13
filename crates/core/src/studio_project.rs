@@ -232,6 +232,9 @@ pub struct BuildJournal {
     pub schema: u32,
     pub output: String,
     pub pid: u32,
+    /// OS creation identity; absent in legacy journals. Never infer ownership from PID alone.
+    #[serde(default)]
+    pub process_created_at: Option<u64>,
     pub started_at_ms: u64,
     pub phase: String,
 }
@@ -387,7 +390,7 @@ impl ProjectStore {
                 "the project folder is missing or its drive is disconnected",
             ));
         }
-        write_verified_replace(path, &bytes)?;
+        write_verified_replace(path, &bytes, expected, overwrite_changed)?;
         let saved_at_ms = now_ms();
         let fingerprint = Fingerprint::of_bytes(&bytes, modified_ms(path).unwrap_or(saved_at_ms));
         let mut warnings = Vec::new();
@@ -521,9 +524,16 @@ impl ProjectStore {
             if path.extension().and_then(|value| value.to_str()) != Some("json") {
                 continue;
             }
-            let draft = fs::read(&path)
+            let draft = read_capped(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Draft>(&bytes).ok());
+                .and_then(|(bytes, _)| serde_json::from_slice::<Draft>(&bytes).ok())
+                .filter(|draft| {
+                    draft.schema == PROJECT_SCHEMA
+                        && validate_project(&draft.project).is_ok()
+                        && validate_draft_id(&draft.draft_id).is_ok()
+                        && path.file_stem().and_then(|value| value.to_str())
+                            == Some(draft.draft_id.as_str())
+                });
             let Some(draft) = draft else {
                 if let Some(id) = path.file_stem().and_then(|value| value.to_str()) {
                     unreadable.push(id.to_owned());
@@ -589,6 +599,10 @@ impl ProjectStore {
             schema: PROJECT_SCHEMA,
             output: output.to_string_lossy().into_owned(),
             pid: std::process::id(),
+            process_created_at: process_identity(std::process::id())
+                .ok()
+                .flatten()
+                .map(|v| v.0),
             started_at_ms: now_ms(),
             phase: "starting".into(),
         };
@@ -634,18 +648,41 @@ impl ProjectStore {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(journal) = fs::read(&path)
+            let Some(journal) = read_capped(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<BuildJournal>(&bytes).ok())
+                .and_then(|(bytes, _)| serde_json::from_slice::<BuildJournal>(&bytes).ok())
             else {
-                let _ = fs::remove_file(&path);
                 continue;
             };
-            if journal.pid == std::process::id() {
+            if journal.schema != PROJECT_SCHEMA
+                || journal.pid == 0
+                || journal_owner_may_be_active(&journal)
+            {
                 continue;
             }
-            recovered.push(recover_build(&journal));
-            let _ = fs::remove_file(&path);
+            let mut result = recover_build(&journal);
+            if result.needs_attention.is_empty() {
+                let _ = fs::remove_file(&path);
+            } else {
+                // Keep unresolved recovery evidence after the launch report.
+                // A failed restore must not disappear with the live journal.
+                let evidence = path.with_extension("recovered.json");
+                if atomic_write(
+                    &evidence,
+                    &serde_json::to_vec_pretty(&result).unwrap_or_default(),
+                )
+                .is_ok()
+                {
+                    if let Some(first) = result.needs_attention.first_mut() {
+                        first.push_str(&format!(
+                            " Recovery evidence was retained at {}.",
+                            evidence.display()
+                        ));
+                    }
+                }
+                let _ = fs::remove_file(&path);
+            }
+            recovered.push(result);
         }
         recovered.sort_by_key(|item| std::cmp::Reverse(item.journal.started_at_ms));
         recovered
@@ -660,6 +697,93 @@ impl ProjectStore {
             unreadable_drafts,
             interrupted_builds,
         }
+    }
+}
+
+fn journal_owner_may_be_active(journal: &BuildJournal) -> bool {
+    match process_identity(journal.pid) {
+        Ok(None) => false,
+        Ok(Some((created, running))) => {
+            // A reused live PID could own new compiler work with the same prefix.
+            // Preserve it too; a stale journal is never authority to disturb that process.
+            running
+                || journal
+                    .process_created_at
+                    .is_some_and(|expected| expected != created)
+        }
+        Err(()) => true, // denied/unknown process state is not evidence of a dead owner
+    }
+}
+
+#[cfg(windows)]
+fn process_identity(pid: u32) -> Result<Option<(u64, bool)>, ()> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            created: *mut FileTime,
+            exited: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    unsafe {
+        let handle = OpenProcess(0x0010_1000, 0, pid);
+        if handle.is_null() {
+            return if GetLastError() == 87 {
+                Ok(None)
+            } else {
+                Err(())
+            };
+        }
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FileTime::default(),
+            FileTime::default(),
+            FileTime::default(),
+            FileTime::default(),
+        );
+        let valid = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        let state = WaitForSingleObject(handle, 0);
+        CloseHandle(handle);
+        if !valid || !matches!(state, 0 | 258) {
+            return Err(());
+        }
+        Ok(Some((
+            ((created.high as u64) << 32) | created.low as u64,
+            state == 258,
+        )))
+    }
+}
+
+#[cfg(not(windows))]
+fn process_identity(pid: u32) -> Result<Option<(u64, bool)>, ()> {
+    if !Path::new("/proc").is_dir() {
+        return Err(());
+    }
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            let fields = stat.rsplit_once(')').ok_or(())?.1;
+            let created = fields
+                .split_whitespace()
+                .nth(19)
+                .ok_or(())?
+                .parse()
+                .map_err(|_| ())?;
+            Ok(Some((created, true)))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
     }
 }
 
@@ -709,6 +833,13 @@ fn recover_build(journal: &BuildJournal) -> InterruptedBuild {
                     "The previous installer is at {}; it could not be moved back automatically.",
                     backup.display()
                 ));
+            }
+        }
+        let receipt = output.with_extension("build.json");
+        if let Some(receipt_name) = receipt.file_name().and_then(|name| name.to_str()) {
+            let backup = parent.join(format!(".{receipt_name}.appwrap-backup-{}", journal.pid));
+            if backup.is_file() {
+                needs_attention.push(format!("The previous build receipt is retained at {}. Review it together with the installer backup; no receipt was restored or deleted automatically.", backup.display()));
             }
         }
     }
@@ -786,6 +917,15 @@ fn read_capped(path: &Path) -> Result<(Vec<u8>, u64), SaveFailure> {
     file.take(MAX_PROJECT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io_failure(path, &error, true))?;
+    // Metadata is a snapshot. A file may grow after the initial size check.
+    if bytes.len() as u64 > MAX_PROJECT_BYTES {
+        return Err(failure(
+            SaveFailureKind::TooLarge,
+            path,
+            true,
+            "the file grew beyond 8 MiB while it was being read",
+        ));
+    }
     let modified = metadata
         .modified()
         .ok()
@@ -807,7 +947,12 @@ fn modified_ms(path: &Path) -> Option<u64> {
 
 /// Writes `bytes` beside `path`, flushes, reads back and compares, then
 /// atomically replaces `path`. Any failure leaves `path` untouched.
-fn write_verified_replace(path: &Path, bytes: &[u8]) -> Result<(), SaveFailure> {
+fn write_verified_replace(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&Fingerprint>,
+    overwrite_changed: bool,
+) -> Result<(), SaveFailure> {
     let temporary = temporary_sibling(path);
     let cleanup = |error: SaveFailure| {
         let _ = fs::remove_file(&temporary);
@@ -822,6 +967,33 @@ fn write_verified_replace(path: &Path, bytes: &[u8]) -> Result<(), SaveFailure> 
             true,
             "the saved bytes did not read back correctly; the previous file was kept",
         )));
+    }
+    // Recheck immediately before the atomic rename. Slow disks or external
+    // editors can change the destination after the initial conflict check.
+    if !overwrite_changed {
+        let current = match read_capped(path) {
+            Ok((existing, modified)) => Some(Fingerprint::of_bytes(&existing, modified)),
+            Err(error) if error.kind == SaveFailureKind::Unavailable && !path.exists() => None,
+            Err(error) => return Err(cleanup(error)),
+        };
+        let conflict = match (expected, &current) {
+            (Some(expected), Some(current)) => !expected.same_content(current),
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (None, None) => false,
+        };
+        if conflict {
+            return Err(cleanup(SaveFailure {
+                kind: SaveFailureKind::Conflict,
+                message: format!(
+                    "{} changed on disk while the save was being prepared; your edits were not saved",
+                    path.display()
+                ),
+                path: path.to_string_lossy().into_owned(),
+                previous_intact: true,
+                current,
+            }));
+        }
     }
     fs::rename(&temporary, path).map_err(|error| cleanup(io_failure(path, &error, true)))?;
     Ok(())
@@ -994,6 +1166,36 @@ pub fn scrub_secrets(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_preserves_live_owner_and_reused_pid_journals() {
+        let root = tempfile::tempdir().unwrap();
+        let store = super::ProjectStore::new(root.path().join("recovery"));
+        let output = root.path().join("Setup.exe");
+        let mut journal = store.begin_build(&output).unwrap();
+        let work = root
+            .path()
+            .join(format!(".appwrap-{}-123.payload", journal.pid));
+        std::fs::write(&work, b"active work").unwrap();
+        assert!(super::journal_owner_may_be_active(&journal));
+        assert!(store.recover_interrupted_builds().is_empty());
+        assert!(work.exists());
+        journal.process_created_at = Some(journal.process_created_at.unwrap_or(0) ^ 1);
+        store.write_journal(&journal).unwrap();
+        assert!(super::journal_owner_may_be_active(&journal));
+        assert!(store.recover_interrupted_builds().is_empty());
+        assert!(work.exists());
+    }
+
+    #[test]
+    fn malformed_recovery_journal_is_preserved_as_unknown() {
+        let root = tempfile::tempdir().unwrap();
+        let store = super::ProjectStore::new(root.path());
+        std::fs::create_dir_all(store.builds_dir()).unwrap();
+        let path = store.builds_dir().join("unknown.json");
+        std::fs::write(&path, b"incomplete journal").unwrap();
+        assert!(store.recover_interrupted_builds().is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), b"incomplete journal");
+    }
     use super::*;
 
     fn project(text: &str) -> StudioProject {
@@ -1335,6 +1537,7 @@ mod tests {
             schema: PROJECT_SCHEMA,
             output: output.to_string_lossy().into_owned(),
             pid: u32::MAX - 7,
+            process_created_at: None,
             started_at_ms: 1,
             phase: "signing".into(),
         };
@@ -1368,6 +1571,7 @@ mod tests {
             schema: PROJECT_SCHEMA,
             output: output.to_string_lossy().into_owned(),
             pid: u32::MAX - 9,
+            process_created_at: None,
             started_at_ms: 1,
             phase: "writing-receipt".into(),
         };
@@ -1414,6 +1618,57 @@ mod tests {
             classify_io(&IoError::from(ErrorKind::NotFound)),
             SaveFailureKind::Unavailable
         );
+    }
+
+    #[test]
+    fn oversized_recovery_json_is_bounded_and_preserved() {
+        let (_temp, store, folder) = setup();
+        fs::create_dir_all(store.drafts_dir()).unwrap();
+        let draft_path = store.draft_path("oversized-draft");
+        File::create(&draft_path)
+            .unwrap()
+            .set_len(MAX_PROJECT_BYTES + 1)
+            .unwrap();
+        let (drafts, unreadable) = store.recoverable_drafts();
+        assert!(drafts.is_empty());
+        assert_eq!(unreadable, vec!["oversized-draft"]);
+        assert_eq!(
+            fs::metadata(&draft_path).unwrap().len(),
+            MAX_PROJECT_BYTES + 1
+        );
+        fs::create_dir_all(store.builds_dir()).unwrap();
+        let output = folder.join("Setup.exe");
+        fs::write(&output, b"verified prior output").unwrap();
+        let journal_path = store.journal_path(&output);
+        File::create(&journal_path)
+            .unwrap()
+            .set_len(MAX_PROJECT_BYTES + 1)
+            .unwrap();
+        assert!(store.recover_interrupted_builds().is_empty());
+        assert!(journal_path.exists());
+        assert_eq!(fs::read(&output).unwrap(), b"verified prior output");
+    }
+
+    #[test]
+    fn mismatched_recovery_draft_identity_is_preserved_as_unreadable() {
+        let (_temp, store, _folder) = setup();
+        fs::create_dir_all(store.drafts_dir()).unwrap();
+        let draft = Draft {
+            schema: PROJECT_SCHEMA,
+            draft_id: "different-draft".into(),
+            project_path: None,
+            kind: None,
+            base: None,
+            updated_at_ms: 1,
+            project: project("schema_version = 1"),
+        };
+        let path = store.draft_path("actual-draft");
+        let bytes = serde_json::to_vec(&draft).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let (candidates, unreadable) = store.recoverable_drafts();
+        assert!(candidates.is_empty());
+        assert_eq!(unreadable, vec!["actual-draft"]);
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]

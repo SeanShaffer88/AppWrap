@@ -48,6 +48,11 @@ pub struct UninstallSummary {
     pub is_dry_run: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planned_actions: Vec<crate::model::PlannedAction>,
+    /// Intentional retained user/recovery data, including a running uninstaller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained_state: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleanup_warnings: Vec<String>,
 }
 
 pub fn load_installer(
@@ -268,7 +273,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     )?;
     let mut health = HealthMonitor::default();
     health.start();
-    let mut journal = match InstallJournal::load(paths.journal())? {
+    let existing_journal = InstallJournal::load(paths.journal())?
+        .filter(|journal| !terminal_journal_matches(journal, &loaded.manifest.package.id, &paths));
+    let mut journal = match existing_journal {
         Some(journal) => {
             if !request.resume {
                 return Err(Error::Validation("an interrupted installation exists; choose Resume or roll back before installing again".into()));
@@ -303,20 +310,85 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             )
         }
     };
-    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
-
-    let previous_receipt = match &migration_adoption {
-        // A verified CrimsonInstall installation is the "previous
-        // installation" to upgrade: the folder is backed up before any
-        // payload is written, exactly like an AppWrap-to-AppWrap upgrade.
-        Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
-        None => {
-            policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?
+    if journal.install_root != paths.root
+        || journal.staging_root != paths.staging
+        || journal.registry_backup != paths.state.join("integration-before.json")
+    {
+        return Err(Error::Validation(
+            "the interrupted journal points to different recovery paths".into(),
+        ));
+    }
+    if request.resume {
+        transaction::validate_no_links(&journal.registry_backup)?;
+    }
+    let resumed_snapshot = if request.resume && journal.registry_backup.exists() {
+        Some(IntegrationSnapshot::load(&journal.registry_backup)?)
+    } else {
+        if request.resume
+            && !matches!(
+                journal.stage,
+                JournalStage::Prepared | JournalStage::Extracting
+            )
+        {
+            return Err(Error::Validation("the original integration snapshot is missing; recovery must be completed before resuming".into()));
+        }
+        None
+    };
+    let previous_receipt = if let Some(snapshot) = &resumed_snapshot {
+        if snapshot.arp.as_ref().map(|receipt| &receipt.version)
+            != journal.previous_version.as_ref()
+            || snapshot.arp.as_ref().is_some_and(|receipt| {
+                receipt.app_id != journal.app_id || receipt.install_root != paths.root
+            })
+        {
+            return Err(Error::Validation(
+                "the original integration snapshot does not match the interrupted installation"
+                    .into(),
+            ));
+        }
+        snapshot.arp.clone()
+    } else {
+        match &migration_adoption {
+            // A verified CrimsonInstall installation is the "previous
+            // installation" to upgrade: the folder is backed up before any
+            // payload is written, exactly like an AppWrap-to-AppWrap upgrade.
+            Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
+            None => {
+                policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?
+            }
         }
     };
-    let root_existed = paths.root.exists();
+    let root_existed = if request.resume {
+        journal.previous_version.is_some()
+    } else {
+        paths.root.exists()
+    };
     let mut root_backup = None;
-    if root_existed {
+    if request.resume && journal.previous_version.is_some() {
+        let backup = paths.version_backup(
+            journal
+                .previous_version
+                .as_ref()
+                .expect("checked previous version"),
+        );
+        if let Some(recorded) = journal
+            .recovery
+            .as_ref()
+            .and_then(|recovery| recovery.backup_path.as_ref())
+        {
+            if recorded != &backup {
+                return Err(Error::Validation(
+                    "the recovery backup does not match the journal's previous version".into(),
+                ));
+            }
+        }
+        transaction::validate_no_links(&backup)?;
+        if !backup.is_dir() || resumed_snapshot.is_none() {
+            return Err(Error::Validation("the original installation backup or integration snapshot is unavailable; refusing to replace it with the interrupted installation".into()));
+        }
+        root_backup = Some(backup);
+        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+    } else if root_existed {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
             Error::Validation(
                 "the installation folder has no AppWrap receipt; refusing to overwrite it".into(),
@@ -332,6 +404,8 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 "this version is already installed; use update mode or uninstall it first".into(),
             ));
         }
+        // Eligibility is established before a new Prepared journal is written.
+        write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
         stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
         let backup = paths.version_backup(&receipt.version);
         if backup.exists() {
@@ -339,6 +413,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         }
         profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
         root_backup = Some(backup);
+    }
+    if !root_existed && !request.resume {
+        write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     }
 
     executor.set_step("extract");
@@ -361,17 +438,17 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         });
     }
     if let Err(error) = extraction_result {
-        // Extraction only stages payload files; the install root has not
-        // been modified, so leave the previous installation alone and drop
-        // this run's scratch backup instead of cycling the root.
+        // A new run has only staged files. A resumed run may already have a
+        // partial root, so restore its original snapshot and backup instead.
         return Err(
             match rollback_after_failure(
                 &paths,
                 root_existed,
                 root_backup.as_deref(),
                 &mut journal,
-                None,
-                false,
+                resumed_snapshot.as_ref(),
+                request.resume,
+                Vec::new(),
                 sink,
                 executor.as_ref(),
             ) {
@@ -395,26 +472,30 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     // Capture/save failures happen before the install root is modified, so
     // roll back with restore_files = false instead of propagating past the
     // recovery path entirely.
-    let snapshot_result = IntegrationSnapshot::capture(
-        executor.as_ref(),
-        &loaded.manifest,
-        &plan,
-        &paths.root,
-        scope,
-        &shortcuts,
-        &paths.state.join("ShortcutBackup"),
-        previous_receipt.clone(),
-    )
-    .and_then(|snapshot| {
-        snapshot.save(
-            executor.as_ref(),
-            &paths.state.join("integration-before.json"),
-        )?;
-        if let Some(backup) = &root_backup {
-            snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
-        }
+    let snapshot_result = if let Some(snapshot) = resumed_snapshot {
         Ok(snapshot)
-    });
+    } else {
+        IntegrationSnapshot::capture(
+            executor.as_ref(),
+            &loaded.manifest,
+            &plan,
+            &paths.root,
+            scope,
+            &shortcuts,
+            &paths.state.join("ShortcutBackup"),
+            previous_receipt.clone(),
+        )
+        .and_then(|snapshot| {
+            snapshot.save(
+                executor.as_ref(),
+                &paths.state.join("integration-before.json"),
+            )?;
+            if let Some(backup) = &root_backup {
+                snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
+            }
+            Ok(snapshot)
+        })
+    };
     let snapshot = match snapshot_result {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -425,6 +506,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 &mut journal,
                 None,
                 false,
+                Vec::new(),
                 sink,
                 executor.as_ref(),
             );
@@ -500,7 +582,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
-            uninstaller: ensure_uninstaller(executor.as_ref(), &paths.state)?,
+            uninstaller: ensure_uninstaller(executor.as_ref(), &paths.state, &loaded)?,
             estimated_size: installed.1,
             component_ids: plan.components.iter().cloned().collect(),
             previous_version: previous_receipt
@@ -588,16 +670,20 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     })();
 
     if let Err(error) = result {
+        let mut rollback_failures = Vec::new();
         for action in completed_actions.iter().rev() {
             if let Some(rollback) = &action.rollback {
-                let _ = execute_rollback(
+                if let Err(recovery) = execute_rollback(
                     executor.as_ref(),
                     &loaded.manifest,
                     action,
                     rollback,
                     &paths.staging,
                     &request,
-                );
+                ) {
+                    rollback_failures
+                        .push(format!("rollback action '{}': {recovery}", action.name));
+                }
             }
         }
         rollback_after_failure(
@@ -607,6 +693,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             &mut journal,
             Some(&snapshot),
             true,
+            rollback_failures,
             sink,
             executor.as_ref(),
         )
@@ -1079,6 +1166,7 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
 /// root was modified (payload extraction only touches staging), so a
 /// healthy previous installation is left alone rather than pointlessly
 /// deleted and re-renamed.
+#[allow(clippy::too_many_arguments)]
 fn rollback_after_failure(
     paths: &InstallPaths,
     root_existed: bool,
@@ -1086,6 +1174,7 @@ fn rollback_after_failure(
     journal: &mut InstallJournal,
     snapshot: Option<&IntegrationSnapshot>,
     restore_files: bool,
+    mut failed_steps: Vec<String>,
     sink: &dyn EventSink,
     executor: &dyn InstallerExecutor,
 ) -> Result<()> {
@@ -1093,7 +1182,6 @@ fn rollback_after_failure(
         level: "warning".into(),
         message: "Installation failed; rolling back".into(),
     });
-    let mut failed_steps: Vec<String> = Vec::new();
     if let Some(snapshot) = snapshot {
         if let Err(error) = snapshot.restore(executor) {
             failed_steps.push(format!("restore Windows integrations: {error}"));
@@ -1148,12 +1236,6 @@ fn rollback_after_failure(
                 paths.staging.display()
             ),
         });
-    } else if !restore_files {
-        // A backup made by this run for a failure that never touched the
-        // install root is this run's scratch data; drop it.
-        if let Some(backup) = root_backup {
-            let _ = executor.remove_dir_all(backup);
-        }
     }
     // Verify the restoration before recording success.
     let verified = if restore_files {
@@ -1235,7 +1317,7 @@ pub fn uninstall(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let loaded = load_installer(&installer, &[])?;
+    let (loaded, reader) = load_installer_with_reader(&installer, &[])?;
     if loaded.manifest.package.id != app_id {
         return Err(Error::Validation(
             "uninstall app id does not match this installer".into(),
@@ -1250,6 +1332,29 @@ pub fn uninstall(
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
+    validate_removal_root(&paths.root)?;
+    transaction::validate_no_links(&paths.root)?;
+    let receipt_identity = if dry_run {
+        None
+    } else {
+        Some(state_file_identity(&paths.receipt())?)
+    };
+    let journal_identity = if !dry_run {
+        transaction::validate_no_links(&paths.journal())?;
+        match InstallJournal::load(paths.journal())? {
+            Some(journal) if terminal_journal_matches(&journal, app_id, &paths) => {
+                Some(state_file_identity(&paths.journal())?)
+            }
+            Some(_) => {
+                return Err(Error::Validation(
+                    "unfinished recovery must be resolved before uninstalling".into(),
+                ))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
@@ -1264,9 +1369,17 @@ pub fn uninstall(
             .collect(),
         ..InstallRequest::default()
     };
-    let plan = create_plan(&loaded.manifest, &runtime_context()?.evaluation, None)?;
+    let mut context = runtime_context()?.evaluation;
+    context.per_machine = scope == InstallScope::PerMachine;
+    let selected = receipt.component_ids.iter().cloned().collect();
+    let plan = create_plan(&loaded.manifest, &context, Some(&selected))?;
     let staging = paths.staging.clone();
-    if !dry_run && !staging.exists() {
+    let has_uninstall_actions = loaded
+        .manifest
+        .actions
+        .iter()
+        .any(|action| matches!(action.phase, ActionPhase::Uninstall | ActionPhase::Both));
+    if !dry_run && has_uninstall_actions && !staging.exists() {
         return Err(Error::message(
             "uninstall assets are unavailable; restore the original installer before uninstalling",
         ));
@@ -1321,21 +1434,43 @@ pub fn uninstall(
     {
         let _ = executor.remove_firewall(rule);
     }
+    let removed_files = remove_owned_install_files(
+        executor.as_ref(),
+        &loaded.manifest,
+        &plan,
+        &context,
+        &paths.root,
+        &reader,
+        sink,
+    )?;
     executor.remove_arp(app_id, scope)?;
-    // Dry-runs never observe the tree, so there is nothing to count.
-    let removed_files = if dry_run {
-        0
-    } else {
-        count_files(&paths.root)?
-    };
-    validate_removal_root(&paths.root)?;
-    executor.remove_dir_all(&paths.root)?;
-    let _ = executor.remove_dir_all(&paths.staging);
-    let _ = executor.remove_file(&paths.receipt());
-    let _ = executor.remove_file(&paths.journal());
+    let (retained_state, cleanup_warnings) = cleanup_uninstall_state(
+        executor.as_ref(),
+        &paths,
+        &receipt,
+        &reader,
+        &loaded.path,
+        receipt_identity.as_ref(),
+        journal_identity.as_ref(),
+    )?;
+    for warning in &cleanup_warnings {
+        sink.emit(InstallEvent::Log {
+            level: "warning".into(),
+            message: warning.clone(),
+        });
+    }
     sink.emit(InstallEvent::Log {
         level: "info".into(),
-        message: "Uninstall complete".into(),
+        message: if dry_run {
+            "Uninstall simulation complete; no application or state files were changed.".into()
+        } else if retained_state.is_empty() {
+            "Uninstall complete; no state remains in this app's state directory.".into()
+        } else {
+            format!(
+                "Application uninstalled; user/recovery state retained at {}.",
+                paths.state.display()
+            )
+        },
     });
     Ok(UninstallSummary {
         app_id: app_id.into(),
@@ -1344,6 +1479,8 @@ pub fn uninstall(
         removed_files,
         is_dry_run: dry_run,
         planned_actions: executor.planned_actions(),
+        retained_state,
+        cleanup_warnings,
     })
 }
 
@@ -1814,26 +1951,386 @@ fn stop_for_update(
     Ok(())
 }
 
-fn ensure_uninstaller(executor: &dyn InstallerExecutor, state: &Path) -> Result<PathBuf> {
-    let current = std::env::current_exe().map_err(|source| Error::Io {
-        path: PathBuf::from("current_exe"),
-        source,
-    })?;
-    let destination = state.join("uninstall.exe");
-    if current != destination {
-        executor.copy_file(&current, &destination)?;
+fn ensure_uninstaller(
+    executor: &dyn InstallerExecutor,
+    state: &Path,
+    loaded: &LoadedInstaller,
+) -> Result<PathBuf> {
+    let current = &loaded.path;
+    let source_hash = appwrap_core::integrity::sha256_file(current)?;
+    let destination = uninstaller_destination(state, &source_hash);
+    if executor.mode().is_dry_run() {
+        if current != &destination {
+            executor.copy_file(current, &destination)?;
+        }
+        return Ok(destination);
+    }
+    transaction::validate_no_links(current)?;
+    let verified = load_installer(current, &[parse_public_key(&loaded.public_key)?.to_bytes()])?;
+    if !verified.trusted
+        || verified.key_id != loaded.key_id
+        || serde_json::to_vec(&verified.manifest)? != serde_json::to_vec(&loaded.manifest)?
+    {
+        return Err(Error::Integrity(
+            "the verified source installer changed before uninstaller preparation".into(),
+        ));
+    }
+    if current != &destination {
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => {
+                transaction::validate_no_links(&destination)?;
+                if appwrap_core::integrity::sha256_file(&destination)? != source_hash {
+                    return Err(Error::Integrity(
+                        "an immutable uninstaller path contains different bytes".into(),
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                executor.copy_file(current, &destination)?
+            }
+            Err(error) => {
+                return Err(Error::Io {
+                    path: destination,
+                    source: error,
+                })
+            }
+        }
+    }
+    if appwrap_core::integrity::sha256_file(current)? != source_hash
+        || appwrap_core::integrity::sha256_file(&destination)? != source_hash
+    {
+        return Err(Error::Integrity(
+            "uninstaller does not match the verified source installer".into(),
+        ));
     }
     Ok(destination)
 }
 
-fn count_files(root: &Path) -> Result<usize> {
-    let mut count = 0;
-    for entry in fs::read_dir(root).context(root)? {
-        let entry = entry.context(root)?;
-        if entry.path().is_dir() {
-            count += count_files(&entry.path())?;
+fn uninstaller_destination(state: &Path, source_hash: &[u8; 32]) -> PathBuf {
+    state
+        .join("Uninstallers")
+        .join(hex::encode(source_hash))
+        .join("uninstall.exe")
+}
+
+type StateFileIdentity = (u64, [u8; 32]);
+fn state_file_identity(path: &Path) -> Result<StateFileIdentity> {
+    transaction::validate_no_links(path)?;
+    let metadata = fs::symlink_metadata(path).context(path)?;
+    if !metadata.is_file() {
+        return Err(Error::Validation(
+            "state cleanup requires a regular file".into(),
+        ));
+    }
+    Ok((metadata.len(), appwrap_core::integrity::sha256_file(path)?))
+}
+fn remove_verified_state_file(
+    executor: &dyn InstallerExecutor,
+    path: &Path,
+    expected: &StateFileIdentity,
+) -> Result<()> {
+    transaction::validate_no_links(path)?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(Error::Io {
+                path: path.into(),
+                source: error,
+            })
+        }
+        Ok(_) => {}
+    }
+    if state_file_identity(path)? != *expected {
+        return Err(Error::Integrity(format!(
+            "Changed state file retained: {}",
+            path.display()
+        )));
+    }
+    executor.remove_file(path)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cleanup_uninstall_state(
+    executor: &dyn InstallerExecutor,
+    paths: &InstallPaths,
+    receipt: &InstallReceipt,
+    reader: &ArchiveReader,
+    running_installer: &Path,
+    receipt_identity: Option<&StateFileIdentity>,
+    journal_identity: Option<&StateFileIdentity>,
+) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    if executor.mode().is_dry_run() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut failures = Vec::new();
+    let mut warnings = Vec::new();
+    let mut directories = BTreeSet::new();
+    let entries: BTreeMap<_, _> = reader
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    for (relative, entry) in entries {
+        let attempt = (|| -> Result<()> {
+            let target = appwrap_core::archive::safe_join(&paths.staging, relative)?;
+            remove_verified_state_file(executor, &target, &(entry.full_size, entry.file_hash))?;
+            for parent in target.parent().into_iter().flat_map(Path::ancestors) {
+                if !parent.starts_with(&paths.staging) {
+                    break;
+                }
+                directories.insert(parent.to_path_buf());
+            }
+            Ok(())
+        })();
+        if let Err(error) = attempt {
+            failures.push(error.to_string());
+        }
+    }
+    // Empty preimages contain no preexisting user/system data. Nonempty
+    // snapshots and rollback versions remain available for explicit recovery.
+    let preimage = paths.state.join("integration-before.json");
+    let attempt = (|| -> Result<()> {
+        transaction::validate_no_links(&preimage)?;
+        match fs::symlink_metadata(&preimage) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(Error::Io {
+                    path: preimage.clone(),
+                    source: error,
+                })
+            }
+            Ok(metadata) if metadata.len() > 8 * 1024 * 1024 || !metadata.is_file() => {
+                return Err(Error::Validation(
+                    "unexpected integration preimage retained".into(),
+                ))
+            }
+            Ok(_) => {}
+        }
+        let identity = state_file_identity(&preimage)?;
+        let snapshot = IntegrationSnapshot::load(&preimage)?;
+        if snapshot.registry.is_empty()
+            && snapshot.environment.is_empty()
+            && snapshot.associations.is_empty()
+            && snapshot.shortcuts.is_empty()
+            && snapshot.services.is_empty()
+            && snapshot.firewall.is_empty()
+            && snapshot.arp.is_none()
+        {
+            remove_verified_state_file(executor, &preimage, &identity)?;
         } else {
-            count += 1;
+            warnings.push(format!(
+                "Prior user/system integration data retained: {}",
+                preimage.display()
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(error) = attempt {
+        failures.push(error.to_string());
+    }
+    let uninstaller = &receipt.uninstaller;
+    if !uninstaller.starts_with(&paths.state)
+        || uninstaller
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        failures.push("uninstaller state path is outside its owned state directory".into());
+    } else if platform::normalize_image_path(uninstaller)
+        == platform::normalize_image_path(running_installer)
+    {
+        warnings.push(format!(
+            "Running uninstaller retained until a separate reviewed cleanup: {}",
+            uninstaller.display()
+        ));
+    } else {
+        match state_file_identity(running_installer)
+            .and_then(|identity| remove_verified_state_file(executor, uninstaller, &identity))
+        {
+            Ok(()) => {}
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    if failures.is_empty() {
+        for (path, identity) in [
+            (paths.receipt(), receipt_identity),
+            (paths.journal(), journal_identity),
+        ] {
+            if let Some(identity) = identity {
+                if let Err(error) = remove_verified_state_file(executor, &path, identity) {
+                    failures.push(error.to_string());
+                }
+            }
+        }
+    }
+    directories.extend([
+        paths.staging.clone(),
+        paths.state.join("ShortcutBackup"),
+        paths.logs.clone(),
+        paths.rollback.clone(),
+        paths.state.join("Uninstallers"),
+        paths.state.clone(),
+    ]);
+    if uninstaller.starts_with(&paths.state) {
+        if let Some(parent) = uninstaller.parent() {
+            directories.insert(parent.to_path_buf());
+        }
+    }
+    let mut directories: Vec<_> = directories.into_iter().collect();
+    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    for directory in directories {
+        let attempt =
+            transaction::validate_no_links(&directory).and_then(|()| {
+                match fs::remove_dir(&directory) {
+                    Ok(()) => Ok(()),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                        ) =>
+                    {
+                        Ok(())
+                    }
+                    Err(error) => Err(Error::Io {
+                        path: directory.clone(),
+                        source: error,
+                    }),
+                }
+            });
+        if let Err(error) = attempt {
+            failures.push(error.to_string());
+        }
+    }
+    let mut retained = Vec::new();
+    let listing = transaction::validate_no_links(&paths.state)
+        .and_then(|()| fs::read_dir(&paths.state).context(&paths.state));
+    match listing {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) if retained.len() < 64 => retained.push(entry.path()),
+                    Ok(_) => {
+                        retained = vec![paths.state.clone()];
+                        break;
+                    }
+                    Err(error) => failures.push(error.to_string()),
+                }
+            }
+        }
+        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => failures.push(error.to_string()),
+    }
+    retained.sort();
+    for path in &retained {
+        warnings.push(format!(
+            "Uninstall preserved state or unknown/user content: {}",
+            path.display()
+        ));
+    }
+    if !failures.is_empty() {
+        return Err(Error::message(format!(
+            "Application removal finished, but state cleanup is incomplete: {}. Retained state: {}",
+            failures.join("; "),
+            paths.state.display()
+        )));
+    }
+    Ok((retained, warnings))
+}
+
+fn terminal_journal_matches(journal: &InstallJournal, app_id: &str, paths: &InstallPaths) -> bool {
+    journal.schema_version == 1
+        && journal.app_id == app_id
+        && journal.install_root == paths.root
+        && journal.staging_root == paths.staging
+        && journal.registry_backup == paths.state.join("integration-before.json")
+        && journal.recovery.is_none()
+        && matches!(
+            journal.stage,
+            JournalStage::Complete | JournalStage::RolledBack
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remove_owned_install_files(
+    executor: &dyn InstallerExecutor,
+    manifest: &PackageManifest,
+    plan: &InstallPlan,
+    context: &appwrap_core::EvaluationContext,
+    root: &Path,
+    reader: &ArchiveReader,
+    sink: &dyn EventSink,
+) -> Result<usize> {
+    let mut count = 0usize;
+    let mut directories = BTreeSet::new();
+    let archive: BTreeMap<_, _> = reader
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    for file in &plan.files {
+        if !manifest.file_is_selected(file, &plan.components, context) {
+            continue;
+        }
+        let destination = destination_root(root, &file.destination)?;
+        // External data roots are not part of uninstall's program-file scope.
+        if destination != root {
+            continue;
+        }
+        let target =
+            appwrap_core::archive::safe_join(root, &relative_destination(&file.destination)?)?;
+        transaction::validate_no_links(&target)?;
+        let archive_path = payload_archive_path(&file.destination)?;
+        let entry = archive.get(archive_path.as_str()).ok_or_else(|| {
+            Error::Integrity("installed file has no matching archive entry".into())
+        })?;
+        if executor.mode().is_dry_run() {
+            executor.remove_file(&target)?;
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(&target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(Error::Io {
+                    path: target,
+                    source: error,
+                })
+            }
+        };
+        if !metadata.is_file()
+            || metadata.len() != entry.full_size
+            || appwrap_core::integrity::sha256_file(&target)? != entry.file_hash
+        {
+            sink.emit(InstallEvent::Log {
+                level: "warning".into(),
+                message: format!("Preserved changed installed file: {}", target.display()),
+            });
+            continue;
+        }
+        executor.remove_file(&target)?;
+        count += 1;
+        for directory in target.parent().into_iter().flat_map(Path::ancestors) {
+            if !directory.starts_with(root) {
+                break;
+            }
+            directories.insert(directory.to_path_buf());
+        }
+    }
+    // Non-recursive removal cannot consume a newly created user file.
+    let mut directories: Vec<_> = directories.into_iter().collect();
+    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    for directory in directories {
+        transaction::validate_no_links(&directory)?;
+        match fs::remove_dir(&directory) {
+            Ok(()) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            Err(error) => {
+                return Err(Error::Io {
+                    path: directory,
+                    source: error,
+                })
+            }
         }
     }
     Ok(count)
@@ -1841,4 +2338,96 @@ fn count_files(root: &Path) -> Result<usize> {
 
 fn read_overlay(path: &Path) -> Result<OverlayInfo> {
     appwrap_core::archive::read_overlay(path)
+}
+
+#[cfg(test)]
+mod recovery_eligibility_tests {
+    use super::*;
+    fn owned_fixture_directory(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "appwrap-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        path
+    }
+    #[test]
+    fn different_installer_versions_never_share_uninstaller_bytes() {
+        let root = owned_fixture_directory("uninstaller-identities");
+        let old = uninstaller_destination(&root, &appwrap_core::integrity::sha256(b"v1"));
+        let new = uninstaller_destination(&root, &appwrap_core::integrity::sha256(b"v2"));
+        assert_ne!(old, new);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::write(&old, b"v1").unwrap();
+        fs::write(&new, b"v2").unwrap();
+        // Even when v2 fails later, its preparation cannot alter v1's ARP target.
+        assert_eq!(fs::read(&old).unwrap(), b"v1");
+        fs::remove_file(&old).unwrap();
+        fs::remove_file(&new).unwrap();
+        fs::remove_dir(old.parent().unwrap()).unwrap();
+        fs::remove_dir(new.parent().unwrap()).unwrap();
+        fs::remove_dir(root.join("Uninstallers")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn state_cleanup_refuses_modified_bytes_and_leaves_unknown_content() {
+        let root = owned_fixture_directory("state-cleanup");
+        let known = root.join("known");
+        let unknown = root.join("user-data");
+        fs::write(&known, b"verified").unwrap();
+        fs::write(&unknown, b"user content").unwrap();
+        let identity = state_file_identity(&known).unwrap();
+        fs::write(&known, b"changed").unwrap();
+        let executor = from_mode(ExecutionMode::for_request(false));
+        assert!(remove_verified_state_file(executor.as_ref(), &known, &identity).is_err());
+        assert_eq!(fs::read(&known).unwrap(), b"changed");
+        assert_eq!(fs::read(&unknown).unwrap(), b"user content");
+        let actual = state_file_identity(&known).unwrap();
+        remove_verified_state_file(executor.as_ref(), &known, &actual).unwrap();
+        assert!(!known.exists());
+        assert!(unknown.exists());
+        fs::remove_file(unknown).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn terminal_journal_reuse_requires_matching_owned_paths_and_no_recovery() {
+        let paths = InstallPaths {
+            root: PathBuf::from("owned/app"),
+            staging: PathBuf::from("owned/state/Staging"),
+            state: PathBuf::from("owned/state"),
+            rollback: PathBuf::from("owned/state/Versions"),
+            logs: PathBuf::from("owned/state/Logs"),
+        };
+        let mut journal = InstallJournal::new(
+            "fixture",
+            Version::parse("1.0.0").unwrap(),
+            None,
+            paths.root.clone(),
+            paths.staging.clone(),
+            paths.state.join("integration-before.json"),
+        );
+        assert!(!terminal_journal_matches(&journal, "fixture", &paths));
+        for stage in [JournalStage::Complete, JournalStage::RolledBack] {
+            journal.stage = stage;
+            assert!(terminal_journal_matches(&journal, "fixture", &paths));
+            assert!(!terminal_journal_matches(&journal, "other", &paths));
+            let mut foreign = journal.clone();
+            foreign.install_root = PathBuf::from("foreign");
+            assert!(!terminal_journal_matches(&foreign, "fixture", &paths));
+            let mut unresolved = journal.clone();
+            unresolved.recovery = Some(appwrap_core::journal::RecoveryRecord {
+                reason: "unresolved".into(),
+                backup_path: None,
+                failed_steps: vec!["failed".into()],
+            });
+            assert!(!terminal_journal_matches(&unresolved, "fixture", &paths));
+        }
+        journal.stage = JournalStage::Failed;
+        assert!(!terminal_journal_matches(&journal, "fixture", &paths));
+    }
 }

@@ -71,7 +71,9 @@ First check: someone new to AppWrap can build the sample installer from a folder
 
 ### PortableApps Builder
 
-AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general-purpose PortableApps Builder and the **PAF** and **Both** buttons in Studio are still previews. See the [current packaging notes](packaging/README.md).
+AppWrap 1.13.0 uses the official compiler to package AppWrap itself. Studio now has a generic pinned-tool PAF compiler and a shared Setup+PAF path. See the [current packaging notes](packaging/README.md).
+
+Current implementation status: PAF/Both configuration, artwork/Launcher.ini validation, complete offline tool-closure inspection, real PAL/Installer compilation, and identity-bound paired publication are present. Installation, upgrade, relocation, and runtime portability qualification remain separate gates.
 
 1. **Import and review existing projects.** Open a PortableApps folder and check the app ID, version, guide, launch target, and package files. Show proposed fixes before saving. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection. Preview the app icon and supported banner options.
 2. **Preview upgrades before building.** Compare with the previous package. Show what will be added, replaced, removed, or kept. Preserve user settings and files in `Data` by default. Warn when an app ID change would create a separate install instead of upgrading the old one.
@@ -120,7 +122,7 @@ Protect the author’s work separately from installer rollback. A power outage m
 - Recovery drafts are written after a 1.5 s pause, and at least every 30 s during continuous editing. They are kept apart from the project, and secret-shaped Studio fields are removed. At launch, Studio offers **Reopen / Save as a copy / Discard / Not now**. It never offers to reopen a draft over a saved file that changed after the draft began.
 - Builds are written to `.appwrap-<pid>-*` work files. The signed installer is re-verified before publishing: the signature matches the selected key, the embedded archive is the one just written, and every chunk hash checks out. Work files are removed on every failure. A build journal lets the next launch report the interrupted step, remove leftovers, and restore a half-replaced installer. Nothing is rebuilt, signed or published automatically.
 
-Still open: a side-by-side review of draft versus saved version, a one-click safe retry for an interrupted build, and the manual release check below.
+Implemented in this slice: bounded side-by-side draft-versus-saved comparison, dirty-edit protection before recovery apply, retained recovery evidence for unresolved restores, and explicit review navigation for interrupted builds. Qualification remains pending for power-loss, full-disk, disconnected-drive, and interrupted-publish scenarios; recovery never replays a journal without complete build inputs.
 
 **Release check:** Confirm that Ctrl+S saves from both the code editor and a normal field without starting a build. Then stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
 

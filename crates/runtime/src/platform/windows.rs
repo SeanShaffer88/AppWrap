@@ -884,7 +884,7 @@ pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
 }
 
 pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
-    let _ = run_process(
+    let result = run_process(
         &system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
@@ -895,7 +895,14 @@ pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
         ],
         Path::new("."),
         Duration::from_secs(30),
-    );
+    )?;
+    if !result.status.success() {
+        return Err(Error::message(format!(
+            "firewall rule removal failed ({}): {}",
+            result.status,
+            result.stderr.trim()
+        )));
+    }
     Ok(())
 }
 
@@ -940,9 +947,14 @@ pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<(
         &path,
         "UninstallString",
         &RegistryValue::String(format!(
-            "\"{}\" --cli uninstall --app-id {} --silent",
+            "\"{}\" --cli uninstall --app-id {} --scope {} --silent",
             receipt.uninstaller.display(),
-            receipt.app_id
+            receipt.app_id,
+            if scope == RegistryHive::Hklm {
+                "machine"
+            } else {
+                "user"
+            }
         )),
     )?;
     write_registry(
@@ -950,9 +962,14 @@ pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<(
         &path,
         "QuietUninstallString",
         &RegistryValue::String(format!(
-            "\"{}\" --cli uninstall --app-id {} --silent",
+            "\"{}\" --cli uninstall --app-id {} --scope {} --silent",
             receipt.uninstaller.display(),
-            receipt.app_id
+            receipt.app_id,
+            if scope == RegistryHive::Hklm {
+                "machine"
+            } else {
+                "user"
+            }
         )),
     )?;
     write_registry(
@@ -1391,14 +1408,21 @@ pub fn run_process(
 fn kill_process_tree(child: &mut std::process::Child) {
     let pid = child.id();
     let taskkill = system_exe("taskkill.exe");
-    if taskkill.is_file() {
-        let _ = Command::new(taskkill)
+    let killed_tree = if taskkill.is_file() {
+        Command::new(taskkill)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     } else {
+        false
+    };
+    if !killed_tree {
+        // `taskkill` can be absent, denied, or race with process exit. Always
+        // terminate owned root process so timeout handling stays bounded.
         let _ = child.kill();
     }
 }
@@ -1585,8 +1609,13 @@ mod tests {
         // promptly instead of waiting for natural exit.
         let started = std::time::Instant::now();
         let result = run_process(
-            system_exe("cmd.exe"),
-            &["/C".into(), "ping -n 60 127.0.0.1 >nul".into()],
+            system_exe("powershell.exe"),
+            &[
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                "Start-Sleep -Seconds 60".into(),
+            ],
             std::env::temp_dir().as_path(),
             Duration::from_secs(2),
         );

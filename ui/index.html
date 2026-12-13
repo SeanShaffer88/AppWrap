@@ -190,6 +190,8 @@
           </div>
 
           <div class="template-strip" aria-label="Starter templates">
+            <button id="start-from-folder" class="template-chip" type="button">Start from a folder…</button>
+            <button id="next-release-start" class="template-chip" type="button">Build the next release…</button>
             <span>Or start from a template:</span>
             <button class="template-chip" type="button" data-template="desktop-app">Desktop app</button>
             <button class="template-chip" type="button" data-template="portable-utility">Portable utility</button>
@@ -438,8 +440,10 @@
               </div>
             </section>
 
+            <section id="interrupted-builds" class="stack" aria-label="Interrupted Build Recovery" hidden></section>
             <section class="panel sandbox-panel"><div class="panel-heading"><div><h2>Test sandbox</h2><p>Safe rehearsal using the disposable plan preview. No Windows settings or files are changed.</p></div><span class="status-pill">Dry run</span></div><div id="sandbox-results" class="stack"><p class="muted">This validates the install journey and cleanup plan. A full disposable-VM test runner is tracked in ROADMAP.md.</p></div><div class="field-actions"><button id="run-sandbox" class="button secondary" type="button">Run install rehearsal</button><button id="setup-preview-review" class="button ghost" type="button">Preview installer screens</button></div></section>
 
+            <section class="panel"><div class="panel-heading"><div><h2>Optional Sandboxie analysis</h2><p>Capture one selected payload in a newly owned local box. No host fallback.</p></div></div><label for="sandboxie-directory">Sandboxie-Plus installation<input id="sandboxie-directory" placeholder="Local installation directory" /></label><label for="sandboxie-payload">Payload to run<input id="sandboxie-payload" placeholder="Installer or executable" /></label><label for="sandboxie-observation">Observation folder<input id="sandboxie-observation" placeholder="Empty local evidence folder" /></label><div class="button-row"><button id="sandboxie-capability" class="button secondary" type="button">Check local capability</button><button id="sandboxie-capture" class="button primary" type="button">Capture changes</button></div><p id="sandboxie-status" class="help" role="status">Not checked. Dry run remains available.</p><details><summary>Evidence and limitations</summary><pre id="sandboxie-evidence" class="code-output">No observations captured.</pre></details></section>
             <section id="builds-section" class="panel recommendations-panel" aria-labelledby="recommend-heading"><div class="panel-heading"><div><h2 id="recommend-heading">Local recommendations</h2><p>Explainable, on-device suggestions.</p></div></div><div id="recommendations" class="recommendations"><p class="muted">Validate a package to generate recommendations.</p></div></section>
 
             <section class="panel build-console" aria-labelledby="progress-heading">
@@ -457,21 +461,30 @@
             <div id="receipt-panel" class="panel" hidden>
               <div class="panel-heading"><div><h2>Reproducible build receipt</h2><p>Inputs, configuration, tool versions, and output hashes. No private keys.</p></div><span id="receipt-verification" class="status-pill">Saved</span></div>
               <div id="receipt-summary" class="stack"></div>
-              <div class="field-actions"><button id="copy-receipt" class="button secondary small" type="button">Copy receipt</button><button id="verify-receipt" class="button ghost small" type="button">Verify output hash</button><button id="open-output" class="button primary small" type="button">Open output folder</button></div>
+              <div class="field-actions"><button id="copy-receipt" class="button secondary small" type="button">Copy receipt</button><button id="verify-receipt" class="button ghost small" type="button">Verify output hash</button><button id="open-output" class="button primary small" type="button">Open output folder</button><button id="next-release" class="button secondary small" type="button">Build the next release…</button></div>
             </div>
           </section>
 
           <!-- ─────────── PortableApps (builder lands in a later release) ─────────── -->
           <section class="tab-page" id="portableapps-step" role="tabpanel" aria-labelledby="tab-portableapps" hidden>
-            <div class="paf-notice" role="note"><strong>PortableApps Builder is coming in a later release.</strong> This stage previews the planned layout. The fields are placeholders — nothing here builds a .paf.exe package yet.</div>
+            <div class="paf-notice" role="note"><strong>PortableApps configuration and offline build.</strong> PAF builds run from a pinned local PortableApps tool closure. Installation, upgrades, and runtime portability remain separate verification results.</div>
             <div class="files-workspace">
               <section class="panel source-panel" aria-labelledby="paf-heading">
                 <div class="panel-heading"><h2 id="paf-heading">PortableApps Builder</h2><span class="badge paf-badge">PAF only</span></div>
-                <div class="field-rows paf-form" aria-disabled="true">
+                <div class="field-rows paf-form">
                   <label class="field-row-control" for="paf-source"><span>Source</span><select id="paf-source" disabled><option>Existing PAF folder</option></select></label>
-                  <label class="field-row-control" for="paf-folder"><span>App folder</span><span class="field-browse"><input id="paf-folder" type="text" value="SampleAppPortable" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the app folder">…</button></span></label>
-                  <label class="field-row-control" for="paf-icon"><span>App icon</span><span class="field-browse"><input id="paf-icon" type="text" value="appicon.ico" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the app icon">…</button></span></label>
-                  <label class="field-row-control" for="paf-banner"><span>Left banner</span><span class="field-browse"><input id="paf-banner" type="text" value="sample-banner.bmp" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the left banner">…</button></span></label>
+                  <label class="field-row-control" for="paf-folder"><span>Portable folder</span><span class="field-browse"><input id="paf-folder" type="text" autocomplete="off" spellcheck="false" /><button id="paf-browse-folder" class="button ghost small" type="button" aria-label="Browse for the portable folder">…</button></span></label>
+                  <label class="field-row-control" for="paf-icon"><span>App icon</span><span class="field-browse"><input id="paf-icon" type="text" placeholder="appicon.ico" autocomplete="off" spellcheck="false" /><button id="paf-browse-icon" class="button ghost small" type="button" aria-label="Browse for the app icon">…</button></span></label>
+                  <label class="field-row-control" for="paf-banner"><span>Left pane</span><span class="field-browse"><input id="paf-banner" type="text" placeholder="installer-left.bmp" autocomplete="off" spellcheck="false" /><button id="paf-browse-banner" class="button ghost small" type="button" aria-label="Browse for the installer left pane">…</button></span></label>
+                  <label for="paf-installer-icon">Installer icon<input id="paf-installer-icon" placeholder="Custom installer .ico" /></label>
+                  <label for="paf-png-icons">PNG icon variants (JSON)<textarea id="paf-png-icons" rows="3" spellcheck="false" placeholder='[{"size":32,"path":"C:\\Artwork\\appicon_32.png"}]'></textarea></label>
+                  <label for="paf-tools">Prepared offline tools<input id="paf-tools" placeholder="Official Installer and PAL tool directory" /></label>
+                  <label for="paf-tool-pins">Pinned toolchain closures (JSON)<textarea id="paf-tool-pins" rows="4" spellcheck="false" placeholder='{"installerToolchain":null,"launcherToolchain":null}'></textarea></label>
+                  <label for="paf-output">PAF output<input id="paf-output" placeholder="New destination .paf.exe" /></label>
+                  <label for="paf-launcher-ini">Launcher.ini<textarea id="paf-launcher-ini" rows="7" spellcheck="false" placeholder="[Launch]&#10;ProgramExecutable=Sample\Sample.exe&#10;WaitForProgram=true"></textarea></label>
+                  <label for="paf-installer-ini">Installer.ini preservation rules<textarea id="paf-installer-ini" rows="5" spellcheck="false" placeholder="[DirectoriesToPreserve]&#10;PreserveDirectory1=Data"></textarea></label>
+                  <button id="paf-readiness" class="button secondary" type="button">Check offline readiness</button>
+                  <p id="paf-readiness-status" class="help" role="status">Not checked. No tools will be downloaded and no package will be executed.</p>
                 </div>
                 <div class="paf-divider" aria-hidden="true"></div>
                 <label class="check-row paf-check"><input type="checkbox" checked disabled /> Keep user data on upgrade</label>
@@ -497,7 +510,7 @@
                     </div>
                   </div>
                 </figure>
-                <p class="help paf-note">The illustration previews the planned wizard look. No portable package is produced in this stage.</p>
+                <p class="help paf-note">The illustration previews the planned wizard look. Build uses the pinned local PortableApps tool closure; lifecycle testing remains separate.</p>
               </section>
             </div>
           </section>
@@ -609,8 +622,8 @@
       <span class="output-title">Output</span>
       <div class="segmented" role="group" aria-label="What to build">
         <button type="button" class="segmented-button active" id="output-mode-setup" aria-pressed="true">Setup</button>
-        <button type="button" class="segmented-button" id="output-mode-paf" disabled title="PortableApps Builder lands in a later release">PAF</button>
-        <button type="button" class="segmented-button" id="output-mode-both" disabled title="PortableApps Builder lands in a later release">Both</button>
+        <button type="button" class="segmented-button" id="output-mode-paf" aria-pressed="false" title="Build a PortableApps.com package using the pinned local tool closure">PAF</button>
+        <button type="button" class="segmented-button" id="output-mode-both" aria-pressed="false" title="Build Setup and PAF from one shared request">Both</button>
       </div>
       <span class="output-divider" aria-hidden="true"></span>
       <div class="output-paths">
@@ -683,5 +696,6 @@
 </body>
 <script src="studio.js"></script>
 <script src="app.js"></script>
+<script src="recovery-diff.js"></script>
 <script src="project.js"></script>
 </html>

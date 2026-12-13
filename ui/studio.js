@@ -215,7 +215,7 @@
     }
     activateTab(stepTab[step]);
     refreshGuide();
-    $('header-build-label').textContent = 'Build installer';
+    $('header-build-label').textContent = studio.portableMode && studio.portableMode !== 'setup' ? 'Review output readiness' : 'Build installer';
     if (options.scroll !== false) $('main-content').scrollTo({ top: 0, behavior: 'smooth' });
     if (step === 'review') refreshReview();
     if (step === 'configure') scanSource(true);
@@ -247,7 +247,7 @@
     for (const id of ['start-build', 'output-build-button']) {
       const buildButton = $(id);
       if (buildButton) {
-        buildButton.disabled = !reviewReady();
+        buildButton.disabled = state.busy || ((!studio.portableMode || studio.portableMode === 'setup') && !reviewReady());
         if (buildButton.disabled) buildButton.title = 'Run review and clear the blocking issues first'; else buildButton.removeAttribute('title');
       }
     }
@@ -263,6 +263,8 @@
     });
   }
   function requestBuild() {
+    if (studio.portableMode === 'paf') { buildPortable(); return; }
+    if (studio.portableMode === 'both') { buildPortable(); return; }
     if (studio.mode === 'basic') {
       const blocked = earliestIncompleteIndex();
       if (blocked !== -1 && blockingSteps[blocked] !== 'review') {
@@ -514,13 +516,15 @@
     if ($('manifest-format').value === 'json') {
       const document = JSON.parse(text || '{}');
       if (!document.components?.length) document.components = [{ id: component, name: 'Application', required: true, default: true }];
-      document.files = withDest.map((file) => ({ source: file.source, destination: file.destination, component }));
+      const existing = new Map((document.files || []).map((file) => [file.source, file]));
+      document.files = withDest.map((file) => existing.get(file.source) || { source: file.source, destination: file.destination, component });
       $('manifest-editor').value = `${JSON.stringify(document, null, 2)}\n`;
     } else {
-      text = stripTomlFiles(text);
+      const included = new Set((state.manifest?.files || []).map((file) => file.source));
       const hasComponents = /^\s*\[\[components\]\]/m.test(text);
       if (!hasComponents) text += `\n\n[[components]]\nid = ${JSON.stringify(component)}\nname = "Application"\nrequired = true\ndefault = true\n`;
       for (const file of withDest) {
+        if (included.has(file.source)) continue;
         text += `\n\n[[files]]\nsource = ${JSON.stringify(file.source)}\ndestination = ${JSON.stringify(file.destination)}\ncomponent = ${JSON.stringify(component)}\n`;
       }
       $('manifest-editor').value = `${text.trimEnd()}\n`;
@@ -565,18 +569,19 @@
       const folders = [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0]));
       const fileNodes = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
       for (const [name, child] of folders) {
-        rows.push(`<button class="tree-row tree-folder" type="button" role="treeitem" aria-expanded="true" data-depth="${depth}" data-folder="${escapeHtml(name)}" style="--depth:${depth}"><svg class="tree-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3l6 5-6 5z"/></svg><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg><span class="tree-label">${escapeHtml(name)}</span><span class="tree-count">${countFiles(child)}</span></button>`);
+        rows.push(`<button class="tree-row tree-folder" type="button" role="treeitem" tabindex="-1" aria-expanded="true" data-depth="${depth}" data-folder="${escapeHtml(name)}" style="--depth:${depth}"><svg class="tree-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3l6 5-6 5z"/></svg><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg><span class="tree-label">${escapeHtml(name)}</span><span class="tree-count">${countFiles(child)}</span></button>`);
         rows.push(`<div class="tree-children" data-parent="${escapeHtml(name)}">`);
         emit(child, depth + 1);
         rows.push('</div>');
       }
       for (const file of fileNodes) {
         const selected = file.source === studio.selectedFile;
-        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span></button>`);
+        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span></button>`);
       }
     };
     emit(buildSourceTree(files), 0);
     host.innerHTML = rows.join('');
+    host.querySelector('.tree-row')?.setAttribute('tabindex', '0');
   }
   function selectTreeFile(source) {
     studio.selectedFile = source;
@@ -607,7 +612,7 @@
     const destName = destination.split(/[\\/]/).pop() || base;
     $('file-name').value = destName;
     const mainExe = state.manifest?.package?.main_executable || '';
-    $('file-role').value = mainExe && destName === mainExe ? 'main' : 'support';
+    $('file-role').value = mainExe && destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\') === mainExe.replaceAll('/', '\\') ? 'main' : 'support';
     const root = $('source-root').value.trim();
     const dir = source.includes('\\') || source.includes('/') ? source.replace(/[\\/][^\\/]+$/, '') : '';
     $('file-source-path').textContent = dir ? `${rootLabel(root)}\\${dir}` : rootLabel(root);
@@ -617,36 +622,235 @@
     if (!source) return;
     const edits = studio.fileEdits || (studio.fileEdits = {});
     edits[source] = { ...(edits[source] || {}), destination: $('file-destination').value, name: $('file-name').value.trim() || source.split(/[\\/]/).pop(), role: $('file-role').value };
-    const included = state.manifest?.files?.some((file) => file.source === source);
-    if (included) replaceFiles(studio.sourceScan?.files || []);
+    const included = state.manifest?.files?.find((file) => file.source === source);
+    if (!included) { toast('Include this file before changing its installation options.', true); return; }
+    const priorDestination = included.destination || `{app}\\${source}`;
+    const parent = priorDestination.replace(/[\\/][^\\/]*$/, '').replace(/^\{[^}]+\}/, edits[source].destination);
+    const destination = `${parent}\\${edits[source].name}`;
+    if (edits[source].role === 'main' && !/^\{app\}[\\/]/i.test(destination)) { toast('The main application must be installed inside the app folder.', true); return; }
+    const priorMain = priorDestination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\');
+    if (edits[source].role === 'support' && state.manifest?.package?.main_executable?.replaceAll('/', '\\') === priorMain) {
+      $('file-role').value = 'main'; toast('Choose another main application before changing this file to a support file.', true); return;
+    }
+    let manifestText = $('manifest-editor').value;
+    if ($('manifest-format').value === 'json') {
+      const document = JSON.parse(manifestText);
+      document.files = document.files.map((file) => file.source === source ? { ...file, destination } : file);
+      manifestText = `${JSON.stringify(document, null, 2)}\n`;
+    } else {
+      // Change only this table's destination; preserve comments, components and metadata.
+      const tables = manifestText.split(/(?=^\s*\[\[files\]\]\s*$)/m);
+      let fileIndex = 0;
+      manifestText = tables.map((table) => {
+        if (!/^\s*\[\[files\]\]/.test(table)) return table;
+        const file = state.manifest.files[fileIndex++];
+        if (file?.source !== source) return table;
+        const boundary = table.search(/\n\s*\[(?!\[files\]\])/);
+        let row = boundary < 0 ? table : table.slice(0, boundary);
+        const tail = boundary < 0 ? '' : table.slice(boundary);
+        const line = `destination = ${JSON.stringify(destination)}`;
+        row = /^\s*destination\s*=/m.test(row) ? row.replace(/^\s*destination\s*=.*$/m, line) : `${row.trimEnd()}\n${line}\n`;
+        return row + tail;
+      }).join('');
+    }
+    $('manifest-editor').value = manifestText;
     if (edits[source].role === 'main') {
       const text = $('manifest-editor').value;
-      const name = edits[source].name;
+      const name = destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\');
       const updated = writePackageField(text, 'main_executable', name);
       if (updated !== text) { $('manifest-editor').value = updated; syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); updatePreview(); }
-    } else if (edits[source].role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable === edits[source].name) {
+    } else if (edits[source].role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable.replaceAll('/', '\\') === destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\')) {
       $('file-role').value = 'main';
       toast('This file is the main app. Choose another main app first, then change this one.', true);
       return;
     }
-    markUnsaved();
+    syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); markUnsaved();
+  }
+  function resetDerivedProjectState() {
+    studio.fileEdits = {}; studio.sourceScan = null; studio.selectedFile = null;
+    studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
+    studio.predecessorReceipt = null;
+    setPortableConfiguration({});
+    state.fileBodies = {}; state.manifest = null; state.virtualPreview = null;
+    for (const id of ['source-root', 'output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
+    $('key-id').value = 'appwrap'; $('overwrite-output').checked = false;
+    $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
+    $('build-stage').textContent = 'Ready when you are.';
+    $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
+    $('receipt-summary').innerHTML = '';
+    $('receipt-panel').hidden = true;
+    $('build-progress').value = 0;
+    renderSourceTree(); updateFileOptions();
+  }
+  const portableFields = { sourceRoot: 'paf-folder', appIcon: 'paf-icon', pngIcons: 'paf-png-icons', leftPane: 'paf-banner', installerIcon: 'paf-installer-icon', toolchainRoot: 'paf-tools', toolPins: 'paf-tool-pins', output: 'paf-output', launcherIni: 'paf-launcher-ini', installerIni: 'paf-installer-ini' };
+  function portableConfiguration() {
+    return { ...Object.fromEntries(Object.entries(portableFields).map(([key, id]) => [key, $(id)?.value || ''])), outputMode: studio.portableMode || 'setup' };
+  }
+  function setPortableConfiguration(value) {
+    for (const [key, id] of Object.entries(portableFields)) if ($(id)) $(id).value = typeof value?.[key] === 'string' ? value[key] : '';
+    setOutputMode(['setup', 'paf', 'both'].includes(value?.outputMode) ? value.outputMode : 'setup', false);
+    if ($('paf-readiness-status')) $('paf-readiness-status').textContent = 'Configuration saved; readiness has not been checked.';
+  }
+  function setOutputMode(mode, navigate = true) {
+    studio.portableMode = mode;
+    for (const item of ['setup', 'paf', 'both']) { const button = $(`output-mode-${item}`); button?.classList.toggle('active', item === mode); button?.setAttribute('aria-pressed', String(item === mode)); }
+    $('header-build-label').textContent = mode === 'setup' ? 'Build installer' : 'Review output readiness';
+    if (navigate) { markUnsaved(); refreshGuide(); if (mode !== 'setup') { activateTab('portableapps'); toast(`${mode === 'both' ? 'Both outputs' : 'PAF'} build selected. Review the pinned tool closure before building.`); } }
+  }
+  async function checkPortableReadiness() {
+    const config = portableConfiguration();
+    const node = $('paf-readiness-status');
+    node.textContent = 'Inspecting local inputs. No compiler is executed.';
+    try {
+      await validateManifest(true);
+      if (config.toolPins.length > 1024 * 1024 || config.pngIcons.length > 1024 * 1024) throw new Error('Readiness JSON exceeds the 1 MiB editor limit.');
+      const pins = config.toolPins.trim() ? JSON.parse(config.toolPins) : {};
+      const pngIcons = config.pngIcons.trim() ? JSON.parse(config.pngIcons) : [];
+      if (!Array.isArray(pngIcons) || pngIcons.length > 8) throw new Error('Supply at most eight PNG icon variants.');
+      const result = await invoke('portable_readiness', { request: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null } });
+      if (JSON.stringify(config) !== JSON.stringify(portableConfiguration())) { node.textContent = 'Settings changed during inspection; check again.'; return; }
+      node.textContent = `${result.readiness.status}: ${result.diagnostics.map((item) => item.message).join(' ')} No package was built. A folder hint is not authenticated closure evidence; the supplied exact pins are used for readiness only.`;
+    } catch (error) { node.textContent = `Unavailable: ${errorMessage(error)}. Configuration retained; no package was built.`; }
+  }
+  async function buildPortable() {
+    if (state.busy) return;
+    const mode = studio.portableMode;
+    const config = portableConfiguration();
+    const setupDraft = compileRequest();
+    const signature = JSON.stringify({ mode, config, setupDraft });
+    const unchanged = () => signature === JSON.stringify({ mode: studio.portableMode, config: portableConfiguration(), setupDraft: compileRequest() });
+    const node = $('paf-readiness-status');
+    state.busy = true; render();
+    try {
+      await validateManifest(true);
+      if (!unchanged() || !state.manifest) throw new Error('Project settings changed or validation failed. Review the build again.');
+      const pins = config.toolPins.trim() ? JSON.parse(config.toolPins) : {};
+      const pngIcons = config.pngIcons.trim() ? JSON.parse(config.pngIcons) : [];
+      const outputs = [config.output, ...(mode === 'both' ? [setupDraft.output] : [])];
+      if (outputs.some((path) => typeof path !== 'string' || !path.trim())) throw new Error('Choose every output destination first.');
+      const paths = outputs.flatMap((path) => [path, `${path}.build.json`]);
+      const pathKey = (path) => path.replace(/\\/g, '/').toLowerCase();
+      if (new Set(paths.map(pathKey)).size !== paths.length) throw new Error('Output and receipt destinations must be distinct.');
+      node.textContent = 'Reading exact output and receipt identities before replacement review…';
+      const expectedOutputs = await invoke('portable_output_review', { paths });
+      const seen = new Set();
+      if (!Array.isArray(expectedOutputs) || expectedOutputs.some((item) => {
+        if (!item || typeof item.path !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/i.test(item.sha256 || '')) return true;
+        const key = pathKey(item.path);
+        if (!paths.some((path) => pathKey(path) === key) || seen.has(key)) return true;
+        seen.add(key); return false;
+      })) throw new Error('Output review returned invalid identities; nothing was authorized.');
+      if (!unchanged()) throw new Error('Project settings changed during output review. Review again.');
+      if (expectedOutputs.length && !await confirmPortableReplacement(expectedOutputs)) {
+        node.textContent = 'Build cancelled. No compiler was started.'; return;
+      }
+      if (!unchanged()) throw new Error('Project settings changed after confirmation. Review again.');
+      node.textContent = 'Building in a private workspace. No host installer is run.';
+      const result = await invoke('build_portable', { request: {
+        portable: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null },
+        setup: mode === 'both' ? { manifestText: setupDraft.manifestText, format: setupDraft.format, output: setupDraft.output, runtimeTemplate: setupDraft.runtimeTemplate, signingKey: setupDraft.signingKey, keyId: setupDraft.keyId, hardwareId: setupDraft.hardwareId } : null,
+        expectedOutputs, timeoutSeconds: 900
+      } });
+      if (!result || !Array.isArray(result.outputs) || result.outputs.length !== paths.length || result.outputs.some((item) => !item || typeof item.path !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/i.test(item.sha256 || '') || !paths.some((path) => pathKey(path) === pathKey(item.path))) || new Set(result.outputs.map((item) => pathKey(item.path))).size !== paths.length) throw new Error('Build returned an invalid result. Inspect output paths and recovery evidence before retrying.');
+      node.textContent = `${mode === 'both' ? 'Setup + PAF' : 'PAF'} built: ${result.outputs.map((item) => `${item.path} (${item.bytes} bytes)`).join(', ')}. Installation and runtime portability remain unverified.`;
+      toast(`${mode === 'both' ? 'Setup + PAF' : 'PAF'} build completed.`);
+    } catch (error) { node.textContent = `Build failed: ${errorMessage(error)}. Existing outputs and recovery evidence were preserved where possible.`; toast('Build failed.', true); }
+    finally { state.busy = false; render(); }
+  }
+  function confirmPortableReplacement(identities) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const close = openModal('Replace these outputs?', `<p>Only these exact reviewed files are authorized for replacement. Changed files will be refused.</p><div class="panel"><ul>${identities.map((item) => `<li><strong>${escapeHtml(item.path)}</strong><br>${item.bytes} bytes<br><code>${escapeHtml(item.sha256)}</code></li>`).join('')}</ul></div><div class="modal-actions"><button id="portable-replace-cancel" class="button secondary" type="button">Cancel</button><button id="portable-replace-confirm" class="button primary" type="button">Replace reviewed files and build</button></div>`);
+      const root = $('modal-root');
+      const dialog = root.firstElementChild;
+      const observer = new MutationObserver(() => { if (root.firstElementChild !== dialog) finish(false); });
+      const finish = (answer) => {
+        if (settled) return;
+        settled = true; observer.disconnect();
+        if (root.firstElementChild === dialog) close();
+        resolve(answer);
+      };
+      observer.observe(root, { childList: true });
+      $('portable-replace-cancel').onclick = () => finish(false);
+      $('portable-replace-confirm').onclick = () => finish(true);
+      $('portable-replace-cancel').focus();
+    });
+  }
+  async function checkSandboxieCapability() {
+    const directory = $('sandboxie-directory').value.trim();
+    $('sandboxie-status').textContent = 'Inspecting local files and service status only…';
+    try {
+      const result = await invoke('sandboxie_capability', { request: { installationDirectory: directory || null, expectedFiles: [] } });
+      if (directory !== $('sandboxie-directory').value.trim()) { $('sandboxie-status').textContent = 'Installation selection changed; check again.'; return; }
+      $('sandboxie-status').textContent = `${result.status}; service ${result.serviceState}. Capture requires a pinned Start.exe hash and a real local service.`;
+      $('sandboxie-evidence').textContent = JSON.stringify(result, null, 2);
+    } catch (error) { $('sandboxie-status').textContent = `Unavailable: ${errorMessage(error)}. Dry-run rehearsal remains available; no application was executed.`; }
+  }
+  async function captureSandboxie() {
+    const installationDirectory = $('sandboxie-directory').value.trim();
+    const payload = $('sandboxie-payload').value.trim();
+    const observationRoot = $('sandboxie-observation').value.trim();
+    if (!installationDirectory || !payload || !observationRoot) { $('sandboxie-status').textContent = 'Choose Sandboxie, payload, and evidence folder first.'; return; }
+    if (state.busy || $('modal-root').innerHTML.trim()) { toast('Finish the current task or dialog first.'); return; }
+    const root = $('modal-root');
+    const previous = document.activeElement;
+    try {
+      // Existing read-only identity command validates local/no-follow file access.
+      const identities = await invoke('portable_output_review', { paths: [payload] });
+      const identity = identities[0];
+      if (!identity?.sha256 || state.busy || root.innerHTML.trim()) throw new Error('Payload identity is unavailable or another task started.');
+      root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="capture-review-title"><h2 id="capture-review-title">Review Isolated Capture</h2><div class="panel"><p>Run only <strong>${escapeHtml(payload)}</strong> in a fresh provider-issued box. No host-execution fallback, driver installation, certificate check, or elevation.</p><p>SHA-256: <code class="hash">${escapeHtml(identity.sha256)}</code></p><p>Retain evidence in <strong>${escapeHtml(observationRoot)}</strong>. This directory must already exist and be empty. Unsupported inherited host-access policy causes refusal.</p><label for="capture-review-arguments">Arguments (JSON string array)<textarea id="capture-review-arguments" rows="2" spellcheck="false">[]</textarea></label><label for="capture-review-files">Declared app-owned state folders (one absolute local path per line)<textarea id="capture-review-files" rows="3" spellcheck="false"></textarea></label><label for="capture-review-registry">Declared app-owned HKCU Software keys (one per line)<textarea id="capture-review-registry" rows="3" spellcheck="false"></textarea></label><p class="help">Empty scopes mean evidence only. Observations produce proposed PAL rules and portable data; nothing is applied to this project automatically. Completion does not qualify relocation, upgrade, crash recovery or whole-host cleanliness.</p></div><div class="modal-actions"><button id="capture-review-cancel" class="button secondary" type="button">Keep Current Work</button><button id="capture-review-run" class="button primary" type="button">Capture Reviewed Payload</button></div></section></div>`;
+      const warning = document.createElement('p');
+      warning.textContent = 'Capture evidence retains raw file contents, registry values and stdout/stderr. These can contain secrets. Review the evidence before sharing it; it is not automatically deleted.';
+      root.querySelector('.panel').prepend(warning);
+      const owned = root.firstElementChild;
+      const close = () => { root.removeEventListener('keydown', key); if (root.firstElementChild === owned) root.innerHTML = ''; previous?.focus?.(); };
+      const key = (event) => { if (event.key === 'Escape') { event.preventDefault(); close(); } else trapFocus(event); };
+      root.addEventListener('keydown', key);
+      $('capture-review-cancel').onclick = close;
+      $('capture-review-run').onclick = async () => {
+        try {
+          const text = $('capture-review-arguments').value;
+          if (text.length > 32768) throw new Error('Arguments exceed the supported limit.');
+          const args = JSON.parse(text);
+          if (!Array.isArray(args) || args.length > 128 || args.some((arg) => typeof arg !== 'string')) throw new Error('Arguments must be a bounded JSON string array.');
+          const split = (id) => $(id).value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+          const fileScopes = split('capture-review-files'), registryScopes = split('capture-review-registry');
+          if (fileScopes.length > 64 || registryScopes.length > 64) throw new Error('At most 64 scopes of each kind are supported.');
+          if (state.busy || installationDirectory !== $('sandboxie-directory').value.trim() || payload !== $('sandboxie-payload').value.trim() || observationRoot !== $('sandboxie-observation').value.trim()) throw new Error('Capture selections changed; review the request again.');
+          close(); setBusy(true, 'Capturing reviewed payload…');
+          $('sandboxie-status').textContent = 'Checking fixed tools, running core and fresh native lease before payload launch…';
+          try {
+            const result = await invoke('sandboxie_capture', { request: { installationDirectory, payload, observationRoot, arguments: args, timeoutSeconds: 300, boxName: null, expectedStartSha256: null, expectedPayloadSha256: identity.sha256, fileScopes, registryScopes } });
+            $('sandboxie-status').textContent = result.complete ? `Scoped capture checkpoint complete: ${result.files.length} file records; owned configuration removed. Evidence retained; rules require review.` : `Capture incomplete; evidence/config recovery retained where needed: ${result.diagnostics.join(' ')}`;
+            $('sandboxie-evidence').textContent = JSON.stringify(result, null, 2);
+          } finally { setBusy(false); }
+        } catch (error) { $('sandboxie-status').textContent = `Capture refused/incomplete: ${errorMessage(error)}. No host fallback. Retained evidence is never automatically deleted.`; }
+      };
+      $('capture-review-cancel').focus();
+    } catch (error) { $('sandboxie-status').textContent = `Capture unavailable: ${errorMessage(error)}. No host fallback was used.`; }
   }
   async function loadTemplate(id) {
     try {
       const response = await fetch(`examples/${id}.toml`, { cache: 'no-store' });
       if (!response.ok) throw new Error('This starter template is unavailable.');
+      const text = await response.text();
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return;
+      window.AppWrapProject?.startUnnamed();
+      resetDerivedProjectState();
       $('manifest-format').value = 'toml';
-      $('manifest-editor').value = await response.text();
+      $('manifest-editor').value = text;
       setEditorMode(studio.mode === 'expert' ? 'toml' : 'visual');
       syncVisualFromEditor();
       syncInstallFields();
       await validateManifest(true);
+      markUnsaved();
       const metadata = studio.templates.find((item) => item.id === id);
       $('author-explanation').textContent = metadata ? `Template ${metadata.name} v${metadata.version}. Required: ${metadata.requiredFields.join(', ')}. ${metadata.validationRules.join(' ')}` : 'Template loaded. Choose your app files in Configure; AppWrap will add them to this editable definition.';
       toast('Starter template loaded.');
     } catch (error) { toast(errorMessage(error), true); }
   }
-  function generateFromLanguage() {
+  async function generateFromLanguage() {
     const description = $('plain-language').value.trim();
     if (!description) { toast('Describe the app first, or choose a starter template.', true); $('plain-language').focus(); return; }
     const called = description.match(/(?:called|named)\s+["']?([\w .&-]+?)(?:[,.;]|,\s*(?:version|published|by)|$)/i);
@@ -658,15 +862,106 @@
     const noLaunch = /do not launch|don't launch|without launching|portable/i.test(description);
     const portable = /portable|utility/i.test(description);
     const text = `schema_version = 1\n\n[package]\nid = ${JSON.stringify(id)}\nname = ${JSON.stringify(name)}\nversion = ${JSON.stringify(version?.[1] || '1.0.0')}\npublisher = ${JSON.stringify(publisher?.[1]?.trim() || 'Acme Software')}\ndescription = ${JSON.stringify(description.replace(/\s+/g, ' ').slice(0, 200))}\nmain_executable = "${name.replace(/\s+/g, '')}.exe"\n\n[install]\ndefault_scope = "${allUsers ? 'per_machine' : 'per_user'}"\ndefault_dir = "{localappdata}\\\\Programs\\{app.id}"\narchitectures = ["x64"]\nlaunch_after_install = ${!noLaunch}\n\n[[components]]\nid = "core"\nname = ${JSON.stringify(name)}\nrequired = true\ndefault = true\nfeatures = [${portable ? '"utility"' : '"desktop"'}]\n\n[update]\nenabled = false\nautomatic_check = false\n`;
+    if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return;
+    window.AppWrapProject?.startUnnamed();
+    resetDerivedProjectState();
     $('manifest-format').value = 'toml';
     $('manifest-editor').value = text;
     setEditorMode('visual');
     syncVisualFromEditor();
     syncInstallFields();
+    markUnsaved();
     validateManifest(true).then(() => {
       $('author-explanation').textContent = `Created “${name}” with ${allUsers ? 'an all-users install' : 'a current-user install'}, x64 target, ${noLaunch ? 'no automatic launch' : 'automatic launch after installation'}, and a required core component. Next: choose the app files.`;
     }).catch((error) => { $('author-explanation').textContent = errorMessage(error); });
   }
+  async function startFromFolder() {
+    if (!globalThis.__TAURI__?.core?.invoke) { toast('Start from a folder uses the desktop app’s native folder picker. No project has been changed.', true); return; }
+    if (state.busy) { toast('Wait for the current task to finish before starting a new project.'); return; }
+    try {
+      const folder = await invoke('choose_directory');
+      if (!folder) return;
+      const scan = await invoke('scan_source_folder', { sourceRoot: folder });
+      if (!Array.isArray(scan.files) || !scan.files.length) { toast('This folder has no package files. The current project is unchanged.', true); return; }
+      if (state.busy || $('modal-root').innerHTML.trim()) { toast('The folder was scanned. Finish the current dialog or task before starting a new project.'); return; }
+      showFolderStarter(scan);
+    } catch (error) { toast(`Could not start from the folder: ${errorMessage(error)}. The current project is unchanged.`, true); }
+  }
+
+  function showFolderStarter(scan, previous = null) {
+    const folder = displayPath(scan.root);
+    const folderName = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    const executables = scan.files.map((file) => file.source).filter((source) => /\.exe$/i.test(source));
+    if (executables.length > 256) { toast('This folder has more than 256 executable candidates. Narrow the folder or choose files manually; the current project is unchanged.', true); return; }
+    const onlyName = executables.length === 1 ? executables[0].split(/[\\/]/).pop() : '';
+    const obviousHelper = /^(?:unins\d*|uninstall(?:er)?|setup|installer|update(?:r)?|crashpad_handler|helper)\.exe$/i.test(onlyName);
+    const suggested = executables.length === 1 && !obviousHelper ? executables[0] : '';
+    const defaultName = suggested ? suggested.split(/[\\/]/).pop().replace(/\.exe$/i, '') : (folderName && !folderName.includes(':') ? folderName : 'Application');
+    const values = previous || { name: defaultName, publisher: '', launch: suggested || (executables.length ? '' : '__none__'), desktop: true, startMenu: true };
+    const root = $('modal-root'); const before = document.activeElement;
+    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-starter-title"><div class="panel-heading"><h2 id="folder-starter-title">Start from a folder</h2></div><p>${escapeHtml(folder)} · ${plural(scan.files.length, 'file')} · ${bytes(scan.totalBytes)}. No application has been run.</p><div class="panel"><label for="folder-starter-name">App name<input id="folder-starter-name" type="text" maxlength="120" value="${escapeHtml(values.name)}" /></label><label for="folder-starter-publisher">Publisher<input id="folder-starter-publisher" type="text" maxlength="120" value="${escapeHtml(values.publisher || '')}" placeholder="Your name or organization" /></label><label for="folder-starter-launch">Launch file<select id="folder-starter-launch">${executables.length ? '<option value="">Choose the main application…</option>' : ''}${executables.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(source)}${source === suggested ? ' (only executable found)' : ''}</option>`).join('')}<option value="__none__">No launch file — data files only</option></select></label><label><input id="folder-starter-menu" type="checkbox" /> Start Menu shortcut</label><label><input id="folder-starter-desktop" type="checkbox" /> Desktop shortcut</label><div id="folder-starter-preview" class="help" aria-live="polite"></div><p class="help">This creates an editable project. Choose the output location and signing key in Files. PortableApps layout is only a preview until separately exported and tested.</p></div><div class="modal-actions"><button id="folder-starter-cancel" class="button secondary" type="button">Cancel</button><button id="folder-starter-create" class="button primary" type="button">Create editable project</button></div></section></div>`;
+    $('folder-starter-launch').value = values.launch;
+    $('folder-starter-menu').checked = values.startMenu;
+    $('folder-starter-desktop').checked = values.desktop;
+    const ownedModal = root.firstElementChild;
+    let active = true;
+    const appId = (name) => name.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'application';
+    const capture = () => ({ name: $('folder-starter-name').value.trim(), publisher: $('folder-starter-publisher').value.trim(), launch: $('folder-starter-launch').value, desktop: $('folder-starter-desktop').checked, startMenu: $('folder-starter-menu').checked });
+    const preview = () => {
+      const form = capture(); const launch = form.launch && form.launch !== '__none__';
+      $('folder-starter-menu').disabled = !launch; $('folder-starter-desktop').disabled = !launch;
+      $('folder-starter-preview').textContent = `Installation preview: current user · {localappdata}\\Programs\\${appId(form.name)}. ${launch ? `Launch: {app}\\${form.launch}. Shortcuts: ${[form.startMenu && 'Start Menu', form.desktop && 'Desktop'].filter(Boolean).join(', ') || 'none'}. Executable architecture has not been inspected.` : 'No launch file or shortcuts selected.'} Relative folders are preserved.`;
+    };
+    const close = () => { if (!active) return; active = false; if (root.firstElementChild === ownedModal) root.innerHTML = ''; root.removeEventListener('keydown', onKey); before?.focus?.(); };
+    const onKey = (event) => { if (event.key === 'Escape') { event.preventDefault(); close(); } else trapFocus(event); };
+    root.addEventListener('keydown', onKey);
+    for (const id of ['folder-starter-name', 'folder-starter-launch', 'folder-starter-menu', 'folder-starter-desktop']) $(id).addEventListener('input', preview);
+    $('folder-starter-cancel').addEventListener('click', close);
+    $('folder-starter-create').addEventListener('click', async () => {
+      const form = capture();
+      if (!form.name || !form.publisher || !form.launch) { toast('Enter an app name and publisher, then choose a launch file or data files only.', true); return; }
+      const launch = form.launch !== '__none__' ? form.launch : null;
+      if (launch && !executables.includes(launch)) { toast('Choose a launch file from this scan.', true); return; }
+      const manifest = {
+        schema_version: 1,
+        package: { id: appId(form.name), name: form.name, publisher: form.publisher, version: '1.0.0', ...(launch ? { main_executable: launch } : {}) },
+        install: { default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', architectures: ['x64'], launch_after_install: Boolean(launch),
+          shortcuts: launch ? [['start_menu', form.startMenu], ['desktop', form.desktop]].filter(([, selected]) => selected).map(([location]) => ({ name: form.name, target: `{app}\\${launch}`, location })) : [] },
+        components: [{ id: 'core', name: form.name, required: true, default: true }],
+        files: scan.files.map((file) => ({ source: file.source, destination: `{app}\\${file.source}`, component: 'core' })),
+      };
+      const text = `${JSON.stringify(manifest, null, 2)}\n`;
+      if (new TextEncoder().encode(text).length > 4 * 1024 * 1024) { toast('This folder exceeds the package-definition size budget. Narrow the folder; the current project is unchanged.', true); return; }
+      $('folder-starter-create').disabled = true;
+      let validated;
+      try { validated = await invoke('validate_manifest', { manifestText: text, format: 'json' }); }
+      catch (error) { if (active && root.firstElementChild === ownedModal) { $('folder-starter-create').disabled = false; toast(`The generated project needs review: ${errorMessage(error)}. Nothing was changed.`, true); } return; }
+      if (!active || root.firstElementChild !== ownedModal) return;
+      close();
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { if (!$('modal-root').innerHTML.trim()) showFolderStarter(scan, form); return; }
+      if (state.busy) { toast('A task started while the project was being reviewed. Nothing was replaced.'); return; }
+      window.AppWrapProject?.startUnnamed();
+      $('manifest-editor').value = text; $('manifest-format').value = 'json';
+      state.manifest = validated; state.fileBodies = {}; state.virtualPreview = buildVirtualPreview(validated, text, 'json');
+      $('source-root').value = folder;
+      for (const id of ['output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
+      $('overwrite-output').checked = false;
+      $('key-id').value = 'appwrap';
+      studio.fileEdits = {}; studio.sourceScan = scan; studio.selectedFile = null; studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
+      $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
+      $('build-stage').textContent = 'Ready when you are.';
+      $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
+      $('receipt-summary').innerHTML = '';
+      $('receipt-verification').textContent = 'Saved'; $('receipt-verification').className = 'status-pill';
+      setEditorMode('visual'); syncVisualFromEditor(); syncInstallFields(); renderSourceTree(); renderPreview(); updatePreview(); markUnsaved();
+      $('source-summary').textContent = `${plural(scan.files.length, 'file')} included from the selected folder. Review destination and shortcuts before building.`;
+      $('include-files').disabled = false;
+      go('configure'); refreshGuide();
+      toast('Editable project created from the folder. Review Files, output and signing settings; nothing has been built.');
+    });
+    preview(); $('folder-starter-name').focus();
+  }
+
   async function scanSource(quiet = false) {
     const root = $('source-root').value.trim();
     if (!root) { studio.sourceScan = null; studio.selectedFile = null; $('source-summary').textContent = 'Choose a folder to scan it locally.'; $('include-files').disabled = true; renderSourceTree(); return; }
@@ -712,6 +1007,8 @@
       const template = data.template;
       if (data.schemaVersion !== 1 || !template?.manifest || !['toml', 'json'].includes(template.manifest.format) || typeof template.manifest.text !== 'string') throw new Error('This is not a supported AppWrap template file.');
       if (!Array.isArray(template.requiredFields) || !Array.isArray(template.validationRules)) throw new Error('The template must declare requiredFields and validationRules.');
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return;
+      window.AppWrapProject?.startUnnamed(); resetDerivedProjectState();
       $('manifest-format').value = template.manifest.format;
       $('manifest-editor').value = template.manifest.text;
       setEditorMode('visual');
@@ -719,6 +1016,7 @@
       syncInstallFields();
       await validateManifest(true);
       $('author-explanation').textContent = `Imported ${template.name || file.name} v${template.version || '1'}. Required: ${template.requiredFields.join(', ')}. ${template.validationRules.join(' ')}`;
+      markUnsaved();
       toast('Template imported and validated locally.');
     } catch (error) { toast(errorMessage(error), true); }
   }
@@ -993,6 +1291,7 @@
       configuration: { scope: manifest.install.default_scope, architectures: manifest.install.architectures, minimumWindows: manifest.install.min_windows || null, compression: manifest.compression, update: manifest.update, hardwareBinding: Boolean(manifest.security.hardware_binding) },
       signing: { keyId: result.key_id, publicKey: result.public_key, privateKeyIncluded: false },
       requirements: manifest.prerequisites || [],
+      releaseReview: { shortcuts: manifest.install.shortcuts || [], install: manifest.install, actions: manifest.actions || [], integrations: { registry: manifest.registry || [], environment: manifest.environment || [], services: manifest.services || [], firewall: manifest.firewall || [], associations: manifest.associations || [] } },
       actions: manifest.actions || [],
       plugins: manifest.plugins || [],
       integrations: { registry: manifest.registry || [], environment: manifest.environment || [], services: manifest.services || [], firewall: manifest.firewall || [], associations: manifest.associations || [] },
@@ -1014,6 +1313,7 @@
   }
   async function build() {
     if (state.busy) return;
+    if (studio.portableMode && studio.portableMode !== 'setup') { requestBuild(); return; }
     go('build');
     studio.log = [];
     $('build-log').textContent = 'Starting local build…';
@@ -1095,6 +1395,62 @@
       $('receipt-verification').textContent = result.valid ? 'Hash verified' : 'Hash mismatch';
       $('receipt-verification').className = `status-pill ${result.valid ? 'good' : 'error'}`;
       toast(result.valid ? 'The installer matches the receipt hash.' : 'The installer does not match the receipt.', !result.valid);
+    } catch (error) { toast(errorMessage(error), true); }
+  }
+  async function prepareNextRelease() {
+    if (state.busy) { toast('Wait for the current task to finish.'); return; }
+    const prior = studio.currentReceipt || studio.predecessorReceipt;
+    if (!prior?.package?.id || !Array.isArray(prior.inputs?.inputFiles) || !prior.outputs?.installer || !/^[a-f0-9]{64}$/i.test(prior.outputs.installerSha256 || '')) { toast('Build this project and keep a complete, hashed build receipt first.', true); return; }
+    const capturedText = $('manifest-editor').value;
+    try {
+      await validateManifest(true);
+      if (capturedText !== $('manifest-editor').value) return;
+      const manifest = state.manifest;
+      if (manifest.package.id !== prior.package.id) throw new Error('The receipt belongs to a different app ID. Open the matching project first.');
+      const analysis = await invoke('analyze_package', { request: compileRequest() });
+      if (capturedText !== $('manifest-editor').value || state.busy) { toast('The project changed during review. Open next-release review again.'); return; }
+      const previous = new Map(prior.inputs.inputFiles.map((file) => [file.source, file]));
+      const current = new Map((analysis.files || []).map((file) => [file.source, file]));
+      const changes = [];
+      for (const path of new Set([...previous.keys(), ...current.keys()])) {
+        const before = previous.get(path), after = current.get(path);
+        changes.push(`${path}: ${!before ? 'added' : !after ? 'missing or excluded' : !before.sha256 || !after.sha256 ? 'content comparison unavailable; review required' : before.sha256 !== after.sha256 || before.size !== after.size ? 'changed' : 'unchanged'}`);
+      }
+      const priorInstall = prior.releaseReview?.install || prior.configuration?.install || {};
+      const priorShortcuts = prior.releaseReview?.shortcuts || priorInstall.shortcuts || [];
+      const priorData = prior.releaseReview ? { actions: prior.releaseReview.actions || [], integrations: prior.releaseReview.integrations || {} } : { actions: prior.actions || [], integrations: prior.integrations || {} };
+      const currentData = { actions: manifest.actions || [], integrations: { registry: manifest.registry || [], environment: manifest.environment || [], services: manifest.services || [], firewall: manifest.firewall || [], associations: manifest.associations || [] } };
+      const changeLine = (label, before, after) => `${label}: ${JSON.stringify(before) === JSON.stringify(after) ? 'unchanged' : `changed from ${formatValue(before)} to ${formatValue(after)}`}`;
+      const configurationChanges = [
+        changeLine('Install scope', priorInstall.default_scope ?? prior.configuration?.scope, manifest.install.default_scope),
+        changeLine('Install folder', priorInstall.default_dir, manifest.install.default_dir),
+        changeLine('Shortcuts', priorShortcuts, manifest.install.shortcuts || []),
+        changeLine('Data and integrations', priorData, currentData),
+      ];
+      const parts = String(prior.package.version || manifest.package.version).match(/^(\d+)\.(\d+)\.(\d+)(?:-.*)?$/);
+      if (!parts || !Number.isSafeInteger(Number(parts[3]) + 1)) throw new Error('Enter a valid three-part version before preparing a release.');
+      const suggestion = `${parts[1]}.${parts[2]}.${Number(parts[3]) + 1}`;
+      const root = $('modal-root');
+      root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="release-title"><h2 id="release-title">Build the next release</h2><div class="panel"><p>App ID stays <strong>${escapeHtml(manifest.package.id)}</strong>. This prepares edits; nothing is built or replaced.</p><p class="help">Predecessor receipt: ${escapeHtml(prior.package.version || 'unknown')} · output hash present. Upgrade qualification remains untested.</p><label for="release-version">Next version<input id="release-version" value="${escapeHtml(suggestion)}" /></label><details open><summary>Configuration review</summary><ul>${configurationChanges.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></details><details open><summary>Payload review (${changes.length})</summary><ul>${changes.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></details><label><input id="release-reviewed" type="checkbox" /> I reviewed the files, install scope, shortcuts, data handling and payload.</label><p class="help">A new output destination is required. Replacing an existing output still requires explicit replacement confirmation in Files.</p></div><div class="modal-actions"><button id="release-cancel" class="button secondary">Cancel</button><button id="release-prepare" class="button primary">Prepare release</button></div></section></div>`;
+      const owned = root.firstElementChild;
+      const close = () => { if (root.firstElementChild === owned) root.innerHTML = ''; };
+      $('release-cancel').onclick = close;
+      root.onkeydown = (event) => { if (event.key === 'Escape') close(); };
+      $('release-prepare').onclick = () => {
+        const next = $('release-version').value.trim();
+        const nextParts = next.match(/^(\d+)\.(\d+)\.(\d+)(?:-.*)?$/);
+        const priorParts = String(prior.package.version || '').match(/^(\d+)\.(\d+)\.(\d+)(?:-.*)?$/);
+        const greater = nextParts && priorParts && [1, 2, 3].some((index) => Number(nextParts[index]) > Number(priorParts[index])) && [1, 2, 3].every((index) => Number(nextParts[index]) >= Number(priorParts[index]));
+        if (!versionPattern.test(next) || !greater) { toast('Choose a valid version greater than the predecessor.', true); return; }
+        if (!$('release-reviewed').checked) { toast('Review and confirm the release changes first.'); return; }
+        if (capturedText !== $('manifest-editor').value || state.busy) { close(); toast('The project changed. Review it again.', true); return; }
+        $('manifest-editor').value = writePackageField(capturedText, 'version', next);
+        $('output-path').value = ''; $('overwrite-output').checked = false;
+        studio.analysis = null;
+        close(); syncVisualFromEditor(); syncInstallFields(); markUnsaved(); go('configure');
+        $('output-path').focus(); toast('Release edits prepared. Choose a new output and review before building.');
+      };
+      $('release-version').focus();
     } catch (error) { toast(errorMessage(error), true); }
   }
   function download(filename, text, type = 'text/plain') {
@@ -1515,6 +1871,16 @@
       if (fileRow) selectTreeFile(fileRow.dataset.source);
     });
     $('source-tree').addEventListener('keydown', (event) => {
+      const rows = [...$('source-tree').querySelectorAll('.tree-row')].filter((row) => row.getClientRects().length);
+      const current = event.target.closest('.tree-row');
+      if (current && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const index = rows.indexOf(current);
+        const next = event.key === 'Home' ? rows[0] : event.key === 'End' ? rows.at(-1) : rows[Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))];
+        rows.forEach((row) => row.setAttribute('tabindex', row === next ? '0' : '-1'));
+        next?.focus();
+        return;
+      }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       const fileRow = event.target.closest('.tree-file');
       if (fileRow) { event.preventDefault(); selectTreeFile(fileRow.dataset.source); }
@@ -1560,6 +1926,8 @@
     $('download-log').addEventListener('click', () => download('appwrap-build.log', studio.log.join('\n')));
     $('copy-receipt').addEventListener('click', () => studio.currentReceipt && copyText(JSON.stringify(studio.currentReceipt, null, 2), 'Build receipt copied.'));
     $('verify-receipt').addEventListener('click', verifyReceipt);
+    $('next-release')?.addEventListener('click', prepareNextRelease);
+    $('next-release-start')?.addEventListener('click', prepareNextRelease);
     $('open-output').addEventListener('click', () => studio.currentReceipt && openOutput(studio.currentReceipt.outputs.installer));
     $('receipt-file').addEventListener('change', async () => {
       const files = [...$('receipt-file').files].slice(0, 2);
@@ -1581,6 +1949,16 @@
   function init() {
     if (studio.initialized) return;
     studio.initialized = true;
+    $('start-from-folder')?.addEventListener('click', startFromFolder);
+    for (const mode of ['setup', 'paf', 'both']) $(`output-mode-${mode}`)?.addEventListener('click', () => setOutputMode(mode));
+    for (const id of Object.values(portableFields)) $(id)?.addEventListener('input', () => { $('paf-readiness-status').textContent = 'Settings changed; readiness must be checked again.'; markUnsaved(); });
+    $('paf-readiness')?.addEventListener('click', checkPortableReadiness);
+    $('sandboxie-capability')?.addEventListener('click', checkSandboxieCapability);
+    $('sandboxie-capture')?.addEventListener('click', captureSandboxie);
+    for (const [button, input, filter] of [['paf-browse-icon', 'paf-icon', 'Icons (*.ico)|*.ico'], ['paf-browse-banner', 'paf-banner', 'Bitmap artwork (*.bmp)|*.bmp']]) $(button)?.addEventListener('click', async () => {
+      try { const path = await invoke('choose_file', { filter }); if (path) { $(input).value = displayPath(path); markUnsaved(); } } catch (error) { toast(errorMessage(error), true); }
+    });
+    $('paf-browse-folder')?.addEventListener('click', async () => { try { const path = await invoke('choose_directory'); if (path) { $('paf-folder').value = displayPath(path); markUnsaved(); } } catch (error) { toast(errorMessage(error), true); } });
     ideInit();
     wire();
     setLayout(storageGet(LAYOUT_KEY, 'studio'), false);
@@ -1599,11 +1977,21 @@
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
   }
   window.AppWrapStudio = {
-    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, openLayoutPicker, setLayout,
+    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, openLayoutPicker, setLayout, resetDerivedProjectState,
     onPreviewUpdate: updateConfigureSummary,
+    onDocumentEdited() {
+      if (!studio.currentReceipt || state.busy) return;
+      $('build-state').textContent = 'Edits pending';
+      $('build-state').className = 'status-pill warning';
+      $('receipt-verification').textContent = 'Previous build — current edits unbuilt';
+    },
     onIdle: updateConfigureSummary,
     ide: { activateTab: ideActivateTab, showConsoleView: ideShowConsoleView, setFilter: ideSetFilter, refresh: ideRefresh },
     get analysis() { return studio.analysis; },
+    get portableConfiguration() { return portableConfiguration(); },
+    setPortableConfiguration,
+    get releaseReceipt() { return studio.currentReceipt || studio.predecessorReceipt || null; },
+    setReleaseReceipt(receipt) { studio.predecessorReceipt = receipt?.schemaVersion === 1 && typeof receipt.package?.id === 'string' && Array.isArray(receipt.inputs?.inputFiles) ? receipt : null; },
     get fileEdits() { return studio.fileEdits || {}; },
     setFileEdits(edits) { studio.fileEdits = edits && typeof edits === 'object' ? edits : {}; ideRefresh(); updateConfigureSummary(); },
     get mode() { return studio.mode; },

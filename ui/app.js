@@ -752,7 +752,8 @@ function showConfirm(title, message, onConfirm, label = 'Continue') {
   const root = $('modal-root');
   root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description"><h2 id="confirm-title">${escapeHtml(title)}</h2><p id="confirm-description">${escapeHtml(message)}</p><div class="modal-actions"><button class="button secondary" id="confirm-cancel" type="button">Cancel</button><button class="button primary" id="confirm-ok" type="button">${escapeHtml(label)}</button></div></section></div>`;
   const previous = document.activeElement;
-  const close = () => { root.innerHTML = ''; root.removeEventListener('keydown', trapFocus); previous?.focus?.(); };
+  const close = () => { root.innerHTML = ''; root.removeEventListener('keydown', trapFocus); delete root.__closeModal; previous?.focus?.(); };
+  root.__closeModal = close;
   $('confirm-cancel').addEventListener('click', close);
   $('confirm-ok').addEventListener('click', async () => { close(); await onConfirm(); });
   $('confirm-cancel').focus();
@@ -761,7 +762,7 @@ function showConfirm(title, message, onConfirm, label = 'Continue') {
 }
 function trapFocus(event) {
   const root = $('modal-root');
-  if (event.key === 'Escape') { root.innerHTML = ''; root.removeEventListener('keydown', trapFocus); return; }
+  if (event.key === 'Escape') { root.__closeModal?.(); return; }
   if (event.key !== 'Tab') return;
   const focusable = [...$('modal-root').querySelectorAll('button, [href], input, select, textarea, [tabindex="0"]')].filter((node) => !node.disabled);
   if (!focusable.length) return;
@@ -940,16 +941,18 @@ async function boot() {
   $('manifest-file').addEventListener('change', async () => {
     try {
       const file = await loadFile('manifest-file');
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return;
+      window.AppWrapProject?.startUnnamed();
+      window.AppWrapStudio?.resetDerivedProjectState?.();
       $('manifest-editor').value = file.text;
       $('manifest-format').value = file.name.toLowerCase().endsWith('.json') ? 'json' : 'toml';
       setEditorMode('toml');
       syncVisualFromEditor();
-      window.AppWrapProject?.startUnnamed();
-      await validateManifest(true); toast(`Loaded ${file.name}. Use Save As to keep changes in a project file.`);
+      await validateManifest(true); markUnsaved(); toast(`Loaded ${file.name}. Use Save As to keep changes in a project file.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('new-manifest').addEventListener('click', async () => {
-    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); $('manifest-editor').value = await response.text(); $('manifest-format').value = 'toml'; setEditorMode('visual'); window.AppWrapProject?.startUnnamed(); await validateManifest(true); toast('Example manifest loaded.'); }
+    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {

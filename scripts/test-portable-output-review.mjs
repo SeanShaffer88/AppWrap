@@ -1,0 +1,65 @@
+// Original focused GUI orchestration regression checks. No native tool runs.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const source = readFileSync(new URL('../ui/studio.js', import.meta.url), 'utf8');
+const start = source.indexOf('  async function buildPortable() {');
+const end = source.indexOf('  function confirmPortableReplacement(', start);
+assert.ok(start >= 0 && end > start, 'canonical portable build function must exist');
+const buildSource = source.slice(start, end);
+const hash = 'a'.repeat(64);
+async function scenario(options = {}) {
+  const config = { output: 'C:/owned/App.paf.exe', sourceRoot: 'C:/owned/source', toolPins: '', pngIcons: '' };
+  const setupDraft = { manifestText: 'definition', format: 'toml', output: 'C:/owned/Setup.exe', runtimeTemplate: '', signingKey: 'C:/owned/key', keyId: 'release', hardwareId: null };
+  const paths = [config.output, `${config.output}.build.json`, setupDraft.output, `${setupDraft.output}.build.json`];
+  const identities = paths.map((path) => ({ path, bytes: 42, sha256: hash }));
+  const state = { busy: false, manifest: { package: { id: 'fixture', version: '1.0.0' } } };
+  const studio = { portableMode: 'both' };
+  const node = { textContent: '' };
+  const calls = [];
+  const notices = [];
+  const context = {
+    state, studio, $: () => node, render() {}, validateManifest: async () => {},
+    portableConfiguration: () => ({ ...config }), compileRequest: () => ({ ...setupDraft }),
+    errorMessage: (error) => error.message, toast: (text) => notices.push(text),
+    confirmPortableReplacement: async (actual) => {
+      assert.equal(JSON.stringify(actual), JSON.stringify(identities));
+      if (options.mutateAfterConfirmation) setupDraft.manifestText = 'changed';
+      return !options.cancel;
+    },
+    invoke: async (command, request) => {
+      calls.push({ command, request });
+      if (command === 'portable_output_review') {
+        assert.equal(JSON.stringify(request.paths), JSON.stringify(paths));
+        if (options.mutateDuringReview) config.output = 'C:/owned/changed.paf.exe';
+        return options.invalidReview ? ['not an identity'] : identities;
+      }
+      assert.equal(command, 'build_portable');
+      assert.equal(JSON.stringify(request.request.expectedOutputs), JSON.stringify(identities));
+      assert.equal(request.request.setup.manifestText, 'definition');
+      if (options.buildFailure) throw new Error('recoveryRequired: retained backup');
+      return { outputs: options.invalidResult ? [identities[0], identities[0], identities[0], identities[0]] : identities };
+    },
+  };
+  const build = vm.runInNewContext(`(() => { ${buildSource}; return buildPortable; })()`, context);
+  await build();
+  assert.equal(state.busy, false, 'busy must always release');
+  return { calls, text: node.textContent, notices };
+}
+
+const success = await scenario();
+assert.equal(success.calls.length, 2);
+assert.ok(success.text.includes('Setup + PAF built'));
+for (const options of [{ cancel: true }, { invalidReview: true }, { mutateDuringReview: true }, { mutateAfterConfirmation: true }]) {
+  const result = await scenario(options);
+  assert.equal(result.calls.filter((call) => call.command === 'build_portable').length, 0);
+  assert.ok(!result.notices.some((text) => text.includes('completed')));
+}
+for (const options of [{ invalidResult: true }, { buildFailure: true }]) {
+  const result = await scenario(options);
+  assert.ok(!result.notices.some((text) => text.includes('completed')));
+  assert.ok(!result.text.includes('No output was published'));
+  assert.ok(result.text.includes('Build failed'));
+}
+console.log('Portable output review: 7 scenarios passed (no native execution).');

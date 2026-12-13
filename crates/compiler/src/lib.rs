@@ -4,6 +4,7 @@
 //! hashes every input, writes an atomic AWRAP archive, and appends that archive
 //! to a reviewed runtime template.
 
+pub mod portable;
 mod signing;
 
 use std::collections::BTreeSet;
@@ -106,12 +107,12 @@ pub fn compile_text_with_progress(
 ) -> Result<CompileResult> {
     let started = std::time::Instant::now();
     progress("validating");
-    validate_options(&options)?;
     if manifest_text.len() > 4 * 1024 * 1024 {
         return Err(Error::Validation("package manifest exceeds 4 MiB".into()));
     }
     let mut manifest = PackageManifest::parse(manifest_text, format)?;
     let source_root = canonical_directory(&options.source_root)?;
+    validate_options(&options, &manifest, &source_root)?;
     let runtime_template = canonical_file(&options.runtime_template)?;
     let signing_key = parse_signing_key(&options.signing_key)?;
     let output_parent = options
@@ -277,14 +278,18 @@ pub fn compile_text_with_progress(
         payload_bytes: manifest.files.iter().filter_map(|file| file.size).sum(),
         inputs: input_records.clone(),
     };
-    // The record is written before publishing and moved into place right
-    // after, so the window in which installer and record disagree is a
-    // single rename; Studio's recovery reports a build stopped in it.
+    // Keep both prior members until both new members are published. A receipt
+    // rename failure rolls the installer back instead of leaving a mismatched pair.
     let record_json = serde_json::to_vec_pretty(&record)?;
     fs::write(&temporary_record, record_json).context(&temporary_record)?;
     progress("writing-receipt");
-    publish_atomic(&temporary_output, &options.output, options.overwrite)?;
-    fs::rename(&temporary_record, &build_record_path).context(&build_record_path)?;
+    publish_pair(
+        &temporary_output,
+        &options.output,
+        &temporary_record,
+        &build_record_path,
+        options.overwrite,
+    )?;
     let _ = fs::remove_file(&archive_path);
     progress("complete");
     Ok(CompileResult {
@@ -314,7 +319,11 @@ pub fn keygen(output: impl AsRef<Path>, overwrite: bool) -> Result<String> {
     Ok(hex::encode(signing_key.verifying_key().to_bytes()))
 }
 
-fn validate_options(options: &CompileOptions) -> Result<()> {
+fn validate_options(
+    options: &CompileOptions,
+    manifest: &PackageManifest,
+    source_root: &Path,
+) -> Result<()> {
     if options.key_id.is_empty()
         || options.key_id.len() > 32
         || options
@@ -343,6 +352,37 @@ fn validate_options(options: &CompileOptions) -> Result<()> {
         return Err(Error::Validation(
             "output must not replace the runtime template or manifest".into(),
         ));
+    }
+    let receipt = options.output.with_extension("build.json");
+    for protected in [
+        &options.manifest_path,
+        &options.runtime_template,
+        &options.signing_key,
+    ] {
+        if same_path(&receipt, protected) {
+            return Err(Error::Validation(
+                "build receipt must not replace the manifest, runtime template or signing key"
+                    .into(),
+            ));
+        }
+    }
+    for source in manifest
+        .files
+        .iter()
+        .map(|file| file.source.clone())
+        .chain(manifest.all_relative_assets())
+    {
+        let input = safe_source(source_root, &source)?;
+        if same_path(&options.output, &input) {
+            return Err(Error::Validation(
+                "output must not replace a payload file or manifest asset".into(),
+            ));
+        }
+        if same_path(&receipt, &input) {
+            return Err(Error::Validation(
+                "build receipt must not replace a payload file or manifest asset".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -432,34 +472,148 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn publish_atomic(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
-    if !overwrite || !destination.exists() {
-        fs::rename(source, destination).context(destination)?;
-        return Ok(());
-    }
-    let backup = destination.with_file_name(format!(
-        ".{}.appwrap-backup-{}",
-        destination
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("output"),
-        std::process::id()
-    ));
-    fs::rename(destination, &backup).context(destination)?;
-    if let Err(error) = fs::rename(source, destination) {
-        let restore = fs::rename(&backup, destination);
-        if let Err(restore_error) = restore {
-            return Err(Error::message(format!(
-                "publish failed ({error}); restoring the previous output also failed ({restore_error}); backup retained at {}",
-                backup.display()
+fn publish_pair(
+    source: &Path,
+    destination: &Path,
+    receipt: &Path,
+    receipt_destination: &Path,
+    overwrite: bool,
+) -> Result<()> {
+    publish_pair_with(
+        source,
+        destination,
+        receipt,
+        receipt_destination,
+        overwrite,
+        &mut |from, to| fs::rename(from, to),
+    )
+}
+
+fn publish_pair_with(
+    source: &Path,
+    destination: &Path,
+    receipt: &Path,
+    receipt_destination: &Path,
+    overwrite: bool,
+    rename: &mut impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let members = [(source, destination), (receipt, receipt_destination)];
+    let backups: Vec<PathBuf> = members
+        .iter()
+        .map(|(_, target)| {
+            target.with_file_name(format!(
+                ".{}.appwrap-backup-{}",
+                target
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("output"),
+                std::process::id()
+            ))
+        })
+        .collect();
+    let hashes = [sha256_file(source)?, sha256_file(receipt)?];
+    let mut existed = [false; 2];
+    for (index, (_, target)) in members.iter().enumerate() {
+        match fs::symlink_metadata(target) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                if !overwrite {
+                    return Err(Error::Validation(
+                        "output or receipt already exists; review replacement first".into(),
+                    ));
+                }
+                existed[index] = true;
+            }
+            Ok(_) => {
+                return Err(Error::Validation(
+                    "output and receipt must be regular files".into(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if backups[index].try_exists().context(&backups[index])? {
+            return Err(Error::Validation(format!(
+                "retained publication backup requires review: {}",
+                backups[index].display()
             )));
         }
-        return Err(error.into());
     }
-    if let Err(error) = fs::remove_file(&backup) {
+    let mut backed_up = [false; 2];
+    let mut published = [false; 2];
+    let attempt: std::io::Result<()> = (|| {
+        for (index, (_, target)) in members.iter().enumerate() {
+            if existed[index] {
+                rename(target, &backups[index])?;
+                backed_up[index] = true;
+            }
+        }
+        for (index, (temporary, target)) in members.iter().enumerate() {
+            if target.try_exists()? {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "publication target appeared",
+                ));
+            }
+            rename(temporary, target)?;
+            published[index] = true;
+        }
+        Ok(())
+    })();
+    if let Err(error) = attempt {
+        let mut retained = Vec::new();
+        for index in (0..members.len()).rev() {
+            let target = members[index].1;
+            if published[index] {
+                let unchanged = fs::symlink_metadata(target)
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false)
+                    && sha256_file(target)
+                        .map(|hash| hash == hashes[index])
+                        .unwrap_or(false);
+                if !unchanged || fs::remove_file(target).is_err() {
+                    retained.push(format!(
+                        "changed or unavailable new member: {}",
+                        target.display()
+                    ));
+                    continue;
+                }
+            }
+            if backed_up[index] {
+                match target.try_exists() {
+                    Ok(false) => {
+                        if let Err(restore) = rename(&backups[index], target) {
+                            retained.push(format!("{} ({restore})", backups[index].display()));
+                        }
+                    }
+                    _ => retained.push(format!(
+                        "{} (destination occupied or unknown)",
+                        backups[index].display()
+                    )),
+                }
+            }
+        }
         return Err(Error::message(format!(
-            "installer published, but the previous output backup remains at {}: {error}",
-            backup.display()
+            "installer/receipt publication failed: {error}. {}",
+            if retained.is_empty() {
+                "Previous output/receipt pair restored.".into()
+            } else {
+                format!(
+                    "Recovery paths retained; review before rebuilding: {}",
+                    retained.join("; ")
+                )
+            }
+        )));
+    }
+    let mut retained = Vec::new();
+    for (index, backup) in backups.iter().enumerate() {
+        if backed_up[index] && fs::remove_file(backup).is_err() {
+            retained.push(backup.display().to_string());
+        }
+    }
+    if !retained.is_empty() {
+        return Err(Error::message(format!(
+            "New installer and receipt published together, but prior backups require review: {}",
+            retained.join("; ")
         )));
     }
     Ok(())
@@ -481,6 +635,70 @@ fn _file_open_check(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn receipt_publication_failure_restores_both_prior_members() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("Setup.exe");
+        let receipt = root.path().join("Setup.build.json");
+        let new_output = root.path().join("new.exe");
+        let new_receipt = root.path().join("new.json");
+        std::fs::write(&output, b"old installer").unwrap();
+        std::fs::write(&receipt, b"old receipt").unwrap();
+        std::fs::write(&new_output, b"new installer").unwrap();
+        std::fs::write(&new_receipt, b"new receipt").unwrap();
+        let error = super::publish_pair_with(
+            &new_output,
+            &output,
+            &new_receipt,
+            &receipt,
+            true,
+            &mut |from, to| {
+                if from == new_receipt {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "owned receipt rename fixture",
+                    ));
+                }
+                std::fs::rename(from, to)
+            },
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Previous output/receipt pair restored"));
+        assert_eq!(std::fs::read(&output).unwrap(), b"old installer");
+        assert_eq!(std::fs::read(&receipt).unwrap(), b"old receipt");
+    }
+
+    #[test]
+    fn receipt_failure_without_predecessor_removes_only_new_output() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("Setup.exe");
+        let receipt = root.path().join("Setup.build.json");
+        let new_output = root.path().join("new.exe");
+        let new_receipt = root.path().join("new.json");
+        std::fs::write(&new_output, b"new installer").unwrap();
+        std::fs::write(&new_receipt, b"new receipt").unwrap();
+        assert!(super::publish_pair_with(
+            &new_output,
+            &output,
+            &new_receipt,
+            &receipt,
+            false,
+            &mut |from, to| {
+                if from == new_receipt {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "owned receipt rename fixture",
+                    ));
+                }
+                std::fs::rename(from, to)
+            }
+        )
+        .is_err());
+        assert!(!output.exists());
+        assert!(!receipt.exists());
+    }
     use super::*;
     use appwrap_core::archive::ArchiveReader;
 

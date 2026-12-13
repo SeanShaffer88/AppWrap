@@ -2,6 +2,9 @@
 
 //! Headless studio services shared by Tauri, the CLI, and MCP adapters.
 
+pub mod sandboxie;
+pub mod sandboxie_capture;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -172,6 +175,7 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
                                 "source": file.source.display().to_string(),
                                 "destination": file.destination,
                                 "size": metadata.len(), "exists": true,
+                                "sha256": sha256_file(&source).map(hex::encode).ok(),
                                 "component": file.component
                             }));
                         }
