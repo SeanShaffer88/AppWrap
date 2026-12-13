@@ -406,7 +406,6 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         executor.as_ref(),
         &loaded.manifest,
         &plan,
-        &paths.root,
         scope,
         &shortcuts,
         &paths.state.join("ShortcutBackup"),
@@ -1330,13 +1329,15 @@ pub fn uninstall(
         sink,
     )?;
     for shortcut in &loaded.manifest.install.shortcuts {
-        let path = transaction::shortcut_path(
+        // Uninstall's existing proof of the selected target remains. Only
+        // install snapshot planning may proceed before that target exists.
+        platform::resolve_target(
             &paths.root,
-            shortcut,
-            scope,
+            &shortcut.target,
             &loaded.manifest.package.version,
             platform::architecture(),
         )?;
+        let path = platform::shortcut_path(shortcut, scope)?;
         executor.remove_shortcut(&path)?;
     }
     for entry in loaded
