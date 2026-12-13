@@ -21,6 +21,23 @@ jobs:
           ref: 1eb6e456b5e42485f196e2672bbb105bb531b485
           path: exact
           persist-credentials: false
+      - name: Check the fixture harness before building
+        shell: pwsh
+        run: |
+          $required = @(
+            'scripts/static-crt/Test-AppWrapCrt.ps1',
+            'scripts/static-crt/Test-CleanGuest.ps1',
+            'scripts/static-crt/inspect-pe-imports.py'
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path './harness' $path) -PathType Leaf)) {
+              throw "Missing fixture input: $path"
+            }
+            git -C ./harness ls-files --error-unmatch -- $path
+            if ($LASTEXITCODE -ne 0) { throw "Untracked fixture input: $path" }
+          }
+          python -B ./harness/scripts/static-crt/inspect-pe-imports.py --help
+          if ($LASTEXITCODE -ne 0) { throw 'PE verifier could not start.' }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: 1.100.1
