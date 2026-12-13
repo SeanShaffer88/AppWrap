@@ -15,6 +15,11 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 - This branch does not verify signatures, files, Windows registration, permissions, update eligibility, or completeness of the installer cache. Do not make it accept uninstalls or hand it to the MCP command handler.
 - Keep the command ahead of the normal logger: check-only must not create a local diagnostics folder, start an app, or require elevation. Native subprocess tests redirect both AppWrap state roots into their own synthetic folders and compare the output and unchanged files.
 
+## Unreleased: PortableApps folder review
+
+- The PortableApps command reads only the selected folder's bounded AppInfo declaration and uses file metadata for launcher and project-file presence. Do not open launcher or installer settings to guess how custom scripts work. Never read the Data tree during this check. Supported encodings here are UTF-8 and UTF-16 LE with BOM; duplicate reviewed keys block interpretation.
+- Compare the four numeric package-version fields, not the display version. A different app ID may install alongside the old copy; a case-only change also needs review. Command success means a report exists. It does not verify a launcher binary, embedded icon, compatible upgrade, or installed data.
+
 ## Unreleased: NSIS script review
 
 - [PR #75](https://github.com/SeanShaffer88/AppWrap/pull/75) adds a bounded static reader in `crates/importer/src/nsis.rs` and a new optional `nsis_review` field in the version-1 import report. Normal NSIS preview exits with 6 (manual work). If the script uses unsupported behavior, it exits with 7 (blocked) and still returns the review. Neither state produces a manifest. Do not treat either as a shell failure without reading the report.

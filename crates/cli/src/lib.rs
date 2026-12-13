@@ -41,6 +41,8 @@ Commands:
           [--hardware-id <id>] [--overwrite] [--json]
   scan <folder> [--json]
   environment [--json]
+  paf-review <portable-folder> [--previous <older-portable-folder>] [--json]
+          Review metadata and file presence only. Does not run or build it.
   compile <package.toml|package.json> --root <folder> --output <Setup.exe>
           --signing-key <private-key> [--runtime <AppWrap.exe>] [--key-id <id>]
           [--hardware-id <id>] [--hardware-secret-env <variable>] [--overwrite]
@@ -204,6 +206,58 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
             .transpose()?;
         let report = installed_status::read(required(&parsed, "app-id")?, scope)?;
         print_output(&parsed, &report, &report.summary());
+        return Ok(0);
+    }
+    if parsed.options.contains_key("previous") && parsed.command != "paf-review" {
+        return Err(Error::Validation(
+            "--previous is only for paf-review".into(),
+        ));
+    }
+    if parsed.command == "paf-review" {
+        if parsed.positionals.len() != 1
+            || !parsed.passthrough.is_empty()
+            || parsed.flags.iter().any(|name| name != "json")
+            || !parsed.repeated.is_empty()
+            || parsed.options.keys().any(|name| name != "previous")
+        {
+            return Err(Error::Validation(
+                "paf-review needs one folder and accepts --previous and --json only".into(),
+            ));
+        }
+        let report = appwrap_importer::portable::review_portable_folders(
+            Path::new(&parsed.positionals[0]),
+            parsed.options.get("previous").map(Path::new),
+        );
+        let mut summary =
+            String::from("PortableApps folder review. No files were changed or run.\n");
+        for (label, folder) in std::iter::once(("Selected folder", &report.current)).chain(
+            report
+                .previous
+                .iter()
+                .map(|folder| ("Earlier folder", folder)),
+        ) {
+            summary.push_str(&format!(
+                "{label}: {}\n  App ID: {}\n  Package version: {}\n  Launcher: {}\n  App icon file: {}\n",
+                folder.name.as_deref().unwrap_or("not confirmed"),
+                folder.app_id.as_deref().unwrap_or("not confirmed"),
+                folder.package_version.as_deref().unwrap_or("not confirmed"),
+                folder.launcher.replace('_', " "),
+                folder.app_icon.replace('_', " "),
+            ));
+            if !folder.findings.is_empty() {
+                summary.push_str(&format!(
+                    "  Review: {}\n",
+                    folder.findings.join(", ").replace('_', " ")
+                ));
+            }
+        }
+        if let Some(comparison) = report.comparison {
+            summary.push_str(&format!("Comparison: {}\n", comparison.replace('_', " ")));
+        }
+        summary.push_str(
+            "This review does not verify user data, installer or launcher icons, or an upgrade.\n",
+        );
+        print_output(&parsed, &report, &summary);
         return Ok(0);
     }
     let logger = Logger::new(
@@ -1412,6 +1466,7 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                     "lines",
                     "name",
                     "template-version",
+                    "previous",
                 ]
                 .contains(&name)
                 {
