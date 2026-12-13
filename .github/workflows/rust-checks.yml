@@ -180,6 +180,22 @@ jobs:
             }
             exit $smokeExit
           }
+      - name: Per-user upgrade and rollback smoke test
+        shell: pwsh
+        run: ./scripts/test-install-upgrade.ps1 -Executable ./target/release/appwrap.exe
+      - name: Default Start Menu shortcut lifecycle
+        shell: pwsh
+        run: ./scripts/test-default-shortcut.ps1 -Executable ./target/release/appwrap.exe
+      - name: Per-user install and registered uninstaller smoke test
+        shell: pwsh
+        run: |
+          try {
+            & ./scripts/test-installed-entry.ps1 -Executable ./target/release/appwrap.exe
+          } catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$message"
+            exit 1
+          }
       - name: Build portable job fixture
         shell: pwsh
         run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
@@ -204,6 +220,12 @@ jobs:
             }
             exit $lifecycleExit
           }
+      - name: Released 1.12.0 upgrade, rollback and uninstall qualification
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-released-predecessor.ps1 -Executable ./target/release/appwrap.exe
       - name: Upload Windows diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

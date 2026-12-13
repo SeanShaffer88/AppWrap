@@ -187,6 +187,9 @@ appwrap --cli rollback list Sample-Setup.exe [--json]
 appwrap --cli rollback to Sample-Setup.exe 1.0.0
 ```
 
+Manual rollback needs the receipt and uninstaller saved by the upgrade. If either
+is missing or changed, AppWrap refuses before it touches the install.
+
 Updates are discovered from signed local feeds. Rollback never selects a version newer than the installed version.
 
 ## Review an installer project
