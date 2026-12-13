@@ -315,3 +315,50 @@ fn unsupported_fields_are_never_silently_dropped() {
     // No silent success: outcome cannot be Ready with unknowns present.
     assert_ne!(report.outcome, ImportOutcome::Ready);
 }
+
+#[test]
+fn localappdata_destination_stays_local_for_per_user_installs() {
+    for authored in [
+        r"{localappdata}\Programs\Fixture",
+        "{LOCALAPPDATA}/Programs/Fixture",
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let iss = temp.path().join("fixture.iss");
+        fs::write(temp.path().join("app.exe"), "fixture").expect("payload");
+        fs::write(
+            &iss,
+            format!(
+                r#"[Setup]
+AppId=Fixture
+AppName=Fixture
+AppVersion=1.0.0
+AppPublisher=Fixture Publisher
+PrivilegesRequired=lowest
+DefaultDirName={authored}
+[Files]
+Source: "app.exe"; DestDir: "{{app}}"; Flags: ignoreversion
+"#
+            ),
+        )
+        .expect("project");
+        let report = import_inno_project(&ImportOptions {
+            source: iss,
+            root: None,
+        })
+        .expect("import succeeds");
+        assert!(report.manifest_valid);
+        let manifest = report.manifest.as_deref().expect("draft is present");
+        assert!(manifest.contains(r#"default_scope = "per_user""#));
+        assert!(
+            manifest.contains(r"default_dir = '{localappdata}\Programs\Fixture'"),
+            "{authored} became a different directory: {manifest}"
+        );
+        for code in [
+            "inno.defaultdir-constant",
+            "inno.defaultdir-roaming",
+            "inno.scope-dir-mismatch",
+        ] {
+            assert!(find_finding(&report, code).is_none(), "unexpected {code}");
+        }
+    }
+}

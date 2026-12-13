@@ -13,13 +13,39 @@ The complete public command set is:
 ```text
 keygen validate analyze scan environment compile inspect verify preview sandbox
 install uninstall installed-status check-update update self-update rollback delta sign recommend
-plugins receipt template open-output log telemetry finish
+plugins receipt template open-output log telemetry finish paf-review
 ```
 
 All operations default to offline/local behavior. `analyze`, `scan`,
 `environment`, `receipt`, `template`, `log`, and `open-output` expose the same
 services used by Studio Review and automation. For AI-client access through MCP,
 see [MCP server reference](MCP.md).
+
+## Review a PortableApps folder
+
+Run this command from a development build. Select an already unpacked
+PortableApps folder, not a .paf.exe installer.
+
+    appwrap.exe --cli paf-review "E:\Packages\ExamplePortable" --json
+    appwrap.exe --cli paf-review "E:\Packages\New\ExamplePortable" --previous "E:\Packages\Old\ExamplePortable" --json
+
+The report reads the fixed `App/AppInfo/appinfo.ini` file. It shows the app
+ID, package version, main launcher path, and whether standard project files
+are present. With two folders, it compares the declared IDs and the four
+parts of the package version. An ID change or case change needs review.
+Use existing project folders that no other process is editing.
+
+A successful command means AppWrap produced a report, not that the project
+is ready to ship. Check `current.findings` and, if present,
+`previous.findings` and `comparison`. On Windows, this reader rejects explicit
+network paths and linked project entries. It accepts UTF-8 and UTF-16 LE
+with a byte order mark. For other encodings, review a copy saved in UTF-8.
+
+AppWrap does not open the launcher, read user settings, read scripts,
+change project files, write a log, or run Setup. It does not compare
+payload contents, verify embedded icons, or qualify an upgrade. This
+command is not exposed through MCP. See the
+[PortableApps.com format](https://portableapps.com/development/portableapps.com_format).
 
 ## Keys and manifests
 

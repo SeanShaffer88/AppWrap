@@ -657,6 +657,18 @@ impl Converter {
 fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
     let value = raw.trim().replace('/', "\\");
     let lower = value.to_ascii_lowercase();
+    const LOCAL_APP_DATA_PREFIX: &str = "{localappdata}\\";
+    if lower
+        .strip_prefix(LOCAL_APP_DATA_PREFIX)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains(['{', '}']))
+    {
+        // Inno and AppWrap use the same non-roaming per-user folder.
+        return format!(
+            "{}{}",
+            LOCAL_APP_DATA_PREFIX,
+            &value[LOCAL_APP_DATA_PREFIX.len()..]
+        );
+    }
     let (token, rest) = if lower.contains("{autopf}")
         || lower.contains("{commonpf}")
         || lower.contains("{pf}")
