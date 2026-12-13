@@ -5,11 +5,11 @@ Last updated: 2026-12-09.
 ## Unreleased: 1.12.0 per-user upgrade candidate (2026-12-13)
 
 Hosted Windows Server 2025 x64, not Windows 11. Published 1.12.0 and 1.13.0 Setups, test-only candidate key,
-synthetic settings. `scripts/test-released-predecessor.ps1`, run 49138982856.
+synthetic settings. `scripts/test-released-predecessor.ps1`, run 49141227666.
 
 - Passed: clean preview; 1.13.0 refusal reproduced; candidate upgrade keeps settings; automatic rollback after a
-  failed launch; registered uninstall (refuses while an unknown file is present, then removes the app).
-- Failed: manual `rollback to 1.12.0`. The journal stays at 1.13.0 and the uninstall image is not restored.
+  failed launch; manual `rollback to 1.12.0` followed by a second upgrade; registered uninstall (refuses while an
+  unknown file is present, then removes the app).
 - Not tested: Windows 11, interactive Setup, Windows Settings uninstall, all-users, app launch.
 
 ## v1.13.0 release (classic wizard, branch `arena/325b62c6-appwrap`)
