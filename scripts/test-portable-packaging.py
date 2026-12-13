@@ -82,6 +82,14 @@ class PortablePackagingTests(unittest.TestCase):
         self.assertIn("@ICON@", (ROOT / "crates/portable-launcher/windows.rc").read_text())
         self.assertIn('join("icon.ico")', (ROOT / "crates/portable-launcher/build.rs").read_text())
 
+    def test_paf_build_checks_icon_resources_in_both_executables(self) -> None:
+        packager = (ROOT / "scripts/package_release.py").read_text()
+        self.assertIn('setup_icon = tool_copy / "App/installer/PortableApps.comInstaller.ico"', packager)
+        self.assertIn("copy_file(menu_icon, setup_icon)", packager)
+        self.assertIn('"Other/Source/PortableApps.comInstaller.ico": setup_icon', packager)
+        self.assertIn("require_embedded_icon(portable_paf, menu_icon)", packager)
+        self.assertIn('require_embedded_icon(verification / "AppWrapPortable.exe", menu_icon)', packager)
+
     def test_help_source_and_license_are_packaged(self) -> None:
         self.assertTrue((ROOT / "packaging/AppWrap-Portable-help.html").is_file())
         self.assertIn("Data", (ROOT / "packaging/AppWrap-Portable-help.html").read_text())

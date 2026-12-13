@@ -65,8 +65,9 @@ when the last session exits, the launcher terminates remaining child processes a
 removes temporary/WebView2 state while preserving settings and logs. Interrupted
 sessions are recovered on the next launch.
 
-The official PortableApps.com Installer code is unmodified. Only its left-pane
-bitmap is replaced in an isolated tool copy. The installer portions are
+The official PortableApps.com Installer code is unmodified. Its app icon and left-pane
+bitmap are replaced in an isolated tool copy. The build checks that the installer
+and portable launcher use the reviewed small icon frames. The installer portions are
 GPL-2.0-or-later; the official installer Corresponding Source, license, custom
 artwork, and launcher source are included in `Other/Source`. AppWrap itself
 remains MIT-licensed.
