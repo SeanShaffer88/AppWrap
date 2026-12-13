@@ -15,6 +15,7 @@ pub mod inno;
 pub mod installforge;
 pub mod nsis;
 pub mod parse;
+pub mod portable;
 pub mod preprocess;
 pub mod report;
 pub mod wix;
