@@ -755,3 +755,15 @@ IDE view (re-themed light, logic untouched), the generated-installer preview.
 - Reconciled #70 with main without dropping the archive containment check or the current path separator handling. Treat only an absent path as absent. Refuse a path that Windows cannot inspect.
 - The exact checked source was 882f44fefee2ed154851d2ed82c61ef42794571a. The merge 3706f8e50d1c67c05751b59e7807b8568509dc93 has the same tree. The Windows core and runtime tests passed locally (71 tests), and both Windows and both Linux GitHub checks passed on the refreshed candidate.
 - The tests check app-owned staging, installed state, and safe archive paths. They do not replace an elevated installer upgrade, rollback, or uninstall in a disposable Windows guest. No release was made.
+
+## Blue carton icon
+
+Regenerate the checked-in icons with `python scripts/regenerate-brand-icons.py`
+using Pillow. The 16 px mark is drawn separately. Tauri and the portable launcher
+use matching ICO files. The pinned PortableApps.com Installer 3.9.26 generator
+copies `App/installer/PortableApps.comInstaller.ico` to the package's source
+directory and uses it for the compiled Setup, independently of the platform
+menu's `App/AppInfo/appicon.ico`. Replace only that asset in the isolated
+compiler copy, not the installed official toolkit. Verify the archived source
+icon and the small Windows icon resources in both portable executables before
+taking a package as ready.
