@@ -12,7 +12,7 @@ The complete public command set is:
 
 ```text
 keygen validate analyze scan environment compile inspect verify preview sandbox
-install uninstall check-update update self-update rollback delta sign recommend
+install uninstall installed-status check-update update self-update rollback delta sign recommend
 plugins receipt template open-output log telemetry finish
 ```
 
@@ -125,6 +125,31 @@ Uninstall uses the original installer or its retained staging assets:
 ```powershell
 appwrap --cli uninstall --app-id sample --scope user [--silent]
 ```
+
+## Check AppWrap install records
+
+```powershell
+appwrap --cli installed-status --app-id sample --json
+appwrap --cli installed-status --app-id sample --scope user --json
+```
+
+Use the package ID from its manifest. Without `--scope`, AppWrap checks both
+the current user and all-users records. With `--scope user` or `--scope machine`,
+it checks only that scope. It does not ask for administrator permission or
+write a log, and it does not start or remove an app.
+
+Exit code 0 means the check ran. Read `result` in the JSON:
+
+| Result | What it means |
+| --- | --- |
+| `recorded` | One completed record matches the package ID, version, and scope. |
+| `multiple` | Both scopes have completed records. AppWrap does not choose one. |
+| `no_record` | AppWrap found no records in the requested scope or scopes. Other installers may still have installed the app. |
+| `unconfirmed` | A record is missing, incomplete, unreadable, or does not agree with the other record. AppWrap does not report a version for that scope. |
+
+The command checks records, not installed files, Windows registration, or
+package signatures. A completed record alone is not a repair or uninstall
+check. The command is not available through MCP.
 
 ## Updates and rollback
 

@@ -157,6 +157,8 @@ jobs:
             }
             exit $buildExit
           }
+      - name: Read-only install status CLI
+        run: cargo test --locked -p appwrap-cli --test installed_status
       - name: CLI and MCP stdio smoke test
         shell: pwsh
         run: |

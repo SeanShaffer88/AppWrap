@@ -9,6 +9,12 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
+## Draft: read-only install-record check
+
+- `installed-status` reports completed version and scope only when the expected receipt and journal agree. Report dual scope separately. A missing, invalid, interrupted, mismatched or linked record must not become a confirmed install. Never open the app path or absolute filenames found inside a record.
+- This branch does not verify signatures, files, Windows registration, permissions, update eligibility, or completeness of the installer cache. Do not make it accept uninstalls or hand it to the MCP command handler.
+- Keep the command ahead of the normal logger: check-only must not create a local diagnostics folder, start an app, or require elevation. Native subprocess tests redirect both AppWrap state roots into their own synthetic folders and compare the output and unchanged files.
+
 ## Unreleased: NSIS script review
 
 - [PR #75](https://github.com/SeanShaffer88/AppWrap/pull/75) adds a bounded static reader in `crates/importer/src/nsis.rs` and a new optional `nsis_review` field in the version-1 import report. Normal NSIS preview exits with 6 (manual work). If the script uses unsupported behavior, it exits with 7 (blocked) and still returns the review. Neither state produces a manifest. Do not treat either as a shell failure without reading the report.
