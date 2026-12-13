@@ -196,6 +196,12 @@ jobs:
             Write-Output "::error::$message"
             exit 1
           }
+      - name: Released 1.12.0 upgrade, rollback and uninstall qualification
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-released-predecessor.ps1 -Executable ./target/release/appwrap.exe
       - name: Build portable job fixture
         shell: pwsh
         run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"
