@@ -153,9 +153,9 @@ pub fn compile_text_with_progress(
     let payload_path = output_parent.join(format!(".appwrap-{work_id}.payload"));
     let temporary_output = output_parent.join(format!(".appwrap-{work_id}.exe"));
     let temporary_record = output_parent.join(format!(".appwrap-{work_id}.build.tmp"));
-    // Removed on every exit path, so a failed or rejected build leaves only
-    // the previous installer behind. A crash leaves them for Studio's
-    // interrupted-build recovery, which matches the `.appwrap-<pid>-` prefix.
+    // Remove this build's staging files when it returns. An abrupt exit
+    // leaves them for inspection; a path prefix or PID is not permission
+    // for a later process to remove them.
     let _work_files = WorkFiles(vec![
         archive_path.clone(),
         payload_path.clone(),
@@ -538,6 +538,9 @@ fn publish_verified_pair(
         }
     }
 
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-backup");
+
     let receipt_result = move_output(staged_record, record, has_record);
     if let Err(error) = receipt_result {
         if has_record {
@@ -545,6 +548,9 @@ fn publish_verified_pair(
         }
         return Err(error).context(record);
     }
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-record");
+
     if let Err(error) = move_output(staged_installer, installer, has_installer) {
         // If a different program changed the new receipt, never overwrite or
         // delete its unknown bytes. Retain the earlier copy and block retry.
@@ -568,6 +574,9 @@ fn publish_verified_pair(
         }
         return Err(error).context(installer);
     }
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-installer");
+
     if has_record {
         // An otherwise verified build is still usable if backup cleanup fails.
         let _ = fs::remove_file(&backup);
@@ -633,6 +642,7 @@ fn _file_open_check(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use appwrap_core::archive::ArchiveReader;
+    use std::collections::BTreeMap;
 
     #[test]
     fn compiles_a_signed_offline_installer() {
@@ -680,12 +690,16 @@ mod tests {
         fs::write(&manifest_path, include_str!("../../../tests/minimal.toml")).unwrap();
         let key_path = temp.join("signing.key");
         keygen(&key_path, false).unwrap();
+        fixture_options(temp)
+    }
+
+    fn fixture_options(temp: &Path) -> CompileOptions {
         CompileOptions {
-            manifest_path,
-            source_root: source,
+            manifest_path: temp.join("package.toml"),
+            source_root: temp.join("source"),
             output: temp.join("out").join("Demo-Setup.exe"),
             runtime_template: temp.join("runtime.exe"),
-            signing_key: key_path,
+            signing_key: temp.join("signing.key"),
             key_id: "test".into(),
             hardware_id: None,
             hardware_secret: None,
@@ -797,6 +811,193 @@ mod tests {
         assert_eq!(fs::read(&first.output).unwrap(), installer);
         assert_eq!(fs::read(&first.build_record).unwrap(), record);
         assert_eq!(fs::read(lock).unwrap(), b"previous marker");
+    }
+
+    // Only the test binary can request a stop. Normal builds have no
+    // stop hook, and unrelated tests cannot set this thread-local value.
+    thread_local! {
+        static PUBLICATION_STOP: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn stop_at_publication_boundary(boundary: &str) {
+        PUBLICATION_STOP.with(|stop| {
+            if stop.get() == Some(boundary) {
+                // No Rust unwinding or Drop handlers run.
+                std::process::exit(73);
+            }
+        });
+    }
+
+    #[test]
+    fn publication_interruption_worker() {
+        let Ok(stop) = std::env::var("APPWRAP_TEST_PUBLICATION_STOP") else {
+            return;
+        };
+        let stop = match stop.as_str() {
+            "after-backup" => "after-backup",
+            "after-record" => "after-record",
+            "after-installer" => "after-installer",
+            other => panic!("unknown test stop {other}"),
+        };
+        let folder = std::env::current_dir().unwrap();
+        assert!(folder
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("appwrap-publication-test-"));
+        assert_eq!(
+            fs::read(folder.join("fixture-marker")).unwrap(),
+            b"appwrap synthetic signed test fixture"
+        );
+        PUBLICATION_STOP.with(|point| point.set(Some(stop)));
+        let result = compile(fixture_options(&folder));
+        panic!("compiler did not reach stop '{stop}': {result:?}");
+    }
+
+    fn output_snapshot(folder: &Path) -> BTreeMap<String, [u8; 32]> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                (name, sha256_file(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    fn record_output_hash(record: &[u8]) -> String {
+        let record: serde_json::Value = serde_json::from_slice(record).unwrap();
+        record["output_sha256"].as_str().unwrap().to_owned()
+    }
+
+    fn assert_signed_payload(image: &Path, options: &CompileOptions, expected: &[u8]) {
+        let overlay = read_overlay(image).unwrap();
+        let key = parse_signing_key(&options.signing_key).unwrap();
+        assert!(overlay
+            .verify_signature(&[key.verifying_key().to_bytes()])
+            .unwrap());
+        let mut archive = ArchiveReader::open_overlay(image, &overlay).unwrap();
+        archive.verify(None, None).unwrap();
+        assert_eq!(
+            archive.read_file("payload/app/App.exe", None).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn interrupted_publication_retains_evidence_and_refuses_to_guess_on_retry() {
+        for (case, live_is_old, record_is_old) in [
+            ("after-backup", true, true),
+            ("after-record", true, false),
+            ("after-installer", false, false),
+        ] {
+            let temp = tempfile::Builder::new()
+                .prefix("appwrap-publication-test-")
+                .tempdir()
+                .unwrap();
+            let options = fixture(temp.path());
+            let first = compile(options.clone()).unwrap();
+            let output_folder = first.output.parent().unwrap();
+            let prior_record = fs::read(&first.build_record).unwrap();
+            fs::write(
+                temp.path().join("fixture-marker"),
+                b"appwrap synthetic signed test fixture",
+            )
+            .unwrap();
+            fs::write(
+                output_folder.join("owner-note.txt"),
+                b"not part of the build",
+            )
+            .unwrap();
+            fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::publication_interruption_worker",
+                    "--nocapture",
+                ])
+                .current_dir(temp.path())
+                .env("APPWRAP_TEST_PUBLICATION_STOP", case)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("interruption worker timed out: {case}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            };
+            assert_eq!(status.code(), Some(73), "{case}: {status}");
+            let files = output_snapshot(output_folder);
+            let backups = files
+                .keys()
+                .filter(|name| name.ends_with(".previous-build.json"))
+                .collect::<Vec<_>>();
+            assert_eq!(backups.len(), 1, "{case}");
+            assert_eq!(
+                fs::read(output_folder.join(backups[0])).unwrap(),
+                prior_record,
+                "{case}"
+            );
+            let work = backups[0].strip_suffix(".previous-build.json").unwrap();
+            let live_hash = hex::encode(sha256_file(&first.output).unwrap());
+            let live_record = fs::read(&first.build_record).unwrap();
+            assert_eq!(live_hash == first.sha256, live_is_old, "{case}");
+            assert_eq!(live_record == prior_record, record_is_old, "{case}");
+            assert_eq!(
+                record_output_hash(&live_record) == live_hash,
+                live_is_old == record_is_old,
+                "{case}"
+            );
+            assert_signed_payload(
+                &first.output,
+                &options,
+                if live_is_old {
+                    b"demo payload"
+                } else {
+                    b"next payload"
+                },
+            );
+
+            let next_image = if live_is_old {
+                output_folder.join(format!("{work}.exe"))
+            } else {
+                first.output.clone()
+            };
+            let next_record = if record_is_old {
+                fs::read(output_folder.join(format!("{work}.build.tmp"))).unwrap()
+            } else {
+                live_record
+            };
+            assert_signed_payload(&next_image, &options, b"next payload");
+            let next_hash = hex::encode(sha256_file(&next_image).unwrap());
+            assert_eq!(record_output_hash(&next_record), next_hash, "{case}");
+            assert_ne!(next_hash, first.sha256, "{case}");
+            assert!(
+                first
+                    .output
+                    .with_extension("appwrap-publish.lock")
+                    .is_file(),
+                "{case}"
+            );
+
+            // A fresh compiler call may stage a new signed build, but it
+            // must refuse to publish over this unknown prior result. It
+            // must neither change a live pair nor discard the evidence.
+            let retry = compile(options).unwrap_err();
+            assert!(
+                retry.to_string().contains("another or unfinished build"),
+                "{case}: {retry}"
+            );
+            assert_eq!(output_snapshot(output_folder), files, "{case}");
+        }
     }
 
     #[cfg(windows)]
