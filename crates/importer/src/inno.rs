@@ -297,12 +297,15 @@ fn match_tail(tail: &[&str], parts: &[String], recursive: bool, ti: usize, pi: u
         return pi >= parts.len();
     }
     let current = tail[ti];
-    if recursive && is_wildcard(current) && ti + 1 == tail.len() {
-        // Trailing wildcard absorbs the remainder of the tree.
-        return true;
-    }
     if pi >= parts.len() {
         return false;
+    }
+    if recursive && is_wildcard(current) && ti + 1 == tail.len() {
+        // Search subfolders with the same filename filter. Inno's *.* also
+        // matches files without an extension.
+        return parts
+            .last()
+            .is_some_and(|name| current == "*.*" || glob_match(current, name));
     }
     if recursive && is_wildcard(current) && ti + 1 < tail.len() {
         for end in (pi + 1)..=parts.len() {
