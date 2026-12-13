@@ -33,7 +33,7 @@ use crate::model::{
 use crate::platform;
 use crate::policy;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
-use crate::transaction::{self, IntegrationSnapshot};
+use crate::transaction::IntegrationSnapshot;
 use crate::{backup_metadata, install_journal, migration};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
