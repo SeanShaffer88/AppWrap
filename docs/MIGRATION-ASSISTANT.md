@@ -102,6 +102,10 @@ Choose two different paths that do not already exist. AppWrap saves the
 report first. If it cannot save the draft, the report remains available.
 A report can show that a draft is not ready even if the command writes it.
 
+When a file pattern such as `*.txt` searches subfolders, the draft keeps
+the folder layout. Check the draft file list against the Inno Setup
+build. AppWrap matches visible filenames, not Windows short names.
+
 ## Read the result
 
 - **0:** AppWrap produced a draft with no blocked settings found. Review

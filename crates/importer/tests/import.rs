@@ -441,3 +441,79 @@ Source: "app.exe"; DestDir: "{{app}}"
         }
     }
 }
+
+#[test]
+fn inno_recursive_files_keep_the_filename_filter_and_relative_folders() {
+    use appwrap_core::manifest::{ManifestFormat, PackageManifest};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let iss = root.join("fixture.iss");
+    let all = [
+        "LICENSE",
+        "Nested/Deep/Details.bin",
+        "Nested/Deep/Details.txt",
+        "Nested/Guide.TXT",
+        "Nested/Guide.bin",
+        "ReadMe.txt",
+        "notes.bin",
+    ];
+    for rel in all {
+        let path = root.join("payload").join(rel);
+        fs::create_dir_all(path.parent().unwrap()).expect("payload dir");
+        fs::write(path, "fixture").expect("payload");
+    }
+
+    let text_files = ["Nested/Deep/Details.txt", "Nested/Guide.TXT", "ReadMe.txt"];
+    for (pattern, flags, expected) in [
+        ("*.txt", "; Flags: recursesubdirs", text_files.as_slice()),
+        ("*.txt", "", &["ReadMe.txt"]),
+        ("*", "; Flags: recursesubdirs", all.as_slice()),
+        ("*.*", "; Flags: recursesubdirs", all.as_slice()),
+    ] {
+        fs::write(
+            &iss,
+            format!(
+                r#"[Setup]
+AppId=Fixture
+AppName=Fixture
+AppVersion=1.0.0
+AppPublisher=Fixture Publisher
+PrivilegesRequired=lowest
+DefaultDirName={{localappdata}}\Programs\Fixture
+[Files]
+Source: "payload\{pattern}"; DestDir: "{{app}}\Docs"{flags}
+"#
+            ),
+        )
+        .expect("project");
+        let report = import_inno_project(&ImportOptions {
+            source: iss.clone(),
+            root: None,
+        })
+        .expect("import succeeds");
+        assert_eq!(report.outcome, ImportOutcome::Ready, "{pattern}{flags}");
+        let draft = PackageManifest::parse(
+            report.manifest.as_deref().expect("draft written"),
+            ManifestFormat::Toml,
+        )
+        .expect("valid draft");
+        let mut actual_files: Vec<_> = draft
+            .files
+            .into_iter()
+            .map(|file| {
+                (
+                    file.source.to_string_lossy().replace('\\', "/"),
+                    file.destination,
+                )
+            })
+            .collect();
+        actual_files.sort();
+        let mut expected_files: Vec<_> = expected
+            .iter()
+            .map(|rel| (format!("payload/{rel}"), format!("{{app}}/Docs/{rel}")))
+            .collect();
+        expected_files.sort();
+        assert_eq!(actual_files, expected_files, "{pattern}{flags}");
+    }
+}
