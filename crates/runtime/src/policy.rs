@@ -45,6 +45,16 @@ pub fn load_validated_receipt(
     app_id: &str,
     expected_version: Option<&Version>,
 ) -> Result<Option<InstallReceipt>> {
+    load_validated_receipt_bytes(path, app_id, expected_version)
+        .map(|result| result.map(|(receipt, _)| receipt))
+}
+
+/// Keep the exact validated bytes when an upgrade may need to restore them.
+pub(crate) fn load_validated_receipt_bytes(
+    path: &Path,
+    app_id: &str,
+    expected_version: Option<&Version>,
+) -> Result<Option<(InstallReceipt, Vec<u8>)>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -69,7 +79,7 @@ pub fn load_validated_receipt(
             )));
         }
     }
-    Ok(Some(receipt))
+    Ok(Some((receipt, bytes)))
 }
 
 /// Locates the installed instance of `app_id` by scanning the per-user and
