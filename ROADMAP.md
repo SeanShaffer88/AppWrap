@@ -52,6 +52,16 @@ Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls
 - **Expert can show more.** Put tools such as PortableApps, migration, and the Workflow Library in **Tools** or in panels users can pin or hide. Reuse the existing layouts and offer a reset to the default. Do not add a new step for every feature.
 - **One project behind both modes.** Basic and Expert use the same settings, checks, and build output. Switching views or hiding a panel never changes what gets packaged. Add optional tools as AppWrap modules; defer an external plug-in system until a real workflow needs it.
 
+#### Studio design quality
+
+Give AppWrap a premium, precise Windows interface that feels calm and quick. Keep the recognizable classic wizard in Basic and use one visual system across Studio and the AppWrap-generated Setup screens. This is a design target, not a claim that the current release meets it.
+
+- **Polished by design.** Use a shared type scale, spacing grid, aligned form rows, and consistent icons and control sizes. Give each screen one clear primary action. Use plain, consistent labels for the same action and pair status colors with words and symbols. Test empty, loading, warning, error, and success states as carefully as the default view.
+- **Adaptive without surprises.** Basic keeps the first-build path and shows details on request. Expert adds panels that users can pin, resize, or hide. Both modes use the same project, checks, and build settings. Switching a mode or layout preserves edits and does not change what gets built. Preserve focus and safe window placement when panes change or a display is disconnected.
+- **Fast feedback, not fake progress.** Keep navigation responsive during scans, comparisons, and builds. Target visible input feedback within 100 ms for routine controls on the documented Windows test machine; measure before claiming it. For longer work, show the current step, real progress where measurable, and Cancel where cancellation is safe. Use short transitions only when they clarify a change. Respect Windows reduced-motion settings; motion must never delay an action.
+- **Readable and reachable.** Check the existing [760 × 560 minimum](docs/ui-layout.md) and wider layouts at 100%, 125%, 150%, and 200% Windows scaling. Keep Back, Next, Build, and blocking errors reachable without horizontal scrolling at the supported minimum when the display has room for that viewport. Stack optional panels before shrinking text. Check long labels, larger text, all supported themes, Windows high contrast, keyboard-only use, and Narrator. Preserve a visible focus indicator and return focus after closing a dialog.
+- **Check the real experience before shipping it.** Review project-specific mockups before visual implementation. Verify the first build, upgrade review, narrow-window reflow, mode switching, focus, and safe recovery in the real Windows WebView2 app. Compare reference screenshots for alignment and clipping; separately record keyboard, Narrator, and mixed-DPI results. A mockup, automated contrast check, or browser preview is not native verification. Test the Basic first-build path with someone who has not used AppWrap; it must still be clear without opening Expert or searching for instructions.
+
 #### First build and next release
 
 - Add **Start from a folder** to the existing starter flow. Suggest the app name and launch file when there is a clear match. Ask when there are several candidates. Show the destination and shortcut choices before building.
@@ -69,6 +79,35 @@ Make it easy to switch from any installer compiler, even when AppWrap cannot ope
 Before building, compare the old and new install location, app identity, shortcuts, settings to keep, and silent install commands. Call out anything that will work differently, including actions that need to be rebuilt by hand. Before recommending a switch, test an upgrade from the exact previously shipped installer on disposable Windows. Verify that settings survive, there is one valid Installed Apps entry, and uninstall works. If that test has not passed, label the migration unverified.
 
 First check: someone new to AppWrap can build the sample installer from a folder with the keyboard and never enter Expert. Then have a returning author build an update, understand the changes, and verify the same output in either view.
+
+### Signature Review tools
+
+Put these planned tools in the existing **Review** and **Build & Test** flow, not in four new wizard pages. Begin by reusing the install plan, build receipts, and disposable Windows checks. Keep **Planned**, **Not tested**, **Passed**, **Failed**, and **Unknown** distinct. An observed result applies only to the exact build and Windows scenario tested. None of these tools is a substitute for the existing install, upgrade, uninstall, or recovery gates.
+
+#### Protect This
+
+In Review, select a file, shortcut, or Installed Apps entry and choose a promise such as **Keep this file unchanged**, **This shortcut opens the app**, or **Keep one Installed Apps entry**. Add a keyboard-accessible action beside the selected item. Save the promise as part of the project so it survives the next build and is available in expert automation. Of these added promises, only ones the author marks required can block a release handoff. The built-in release gates stay in force. Show the affected item and the condition that failed.
+
+- **First slice:** With an inert fixture on disposable Windows, seed one synthetic settings file, then upgrade the exact previous per-user build. A good update passes. An update that replaces the file must fail the promise and identify the file without requiring the author to read a log.
+- **Next:** Match results to the package hash and scenario, including scope and predecessor. When the promise, package, or scenario changes, or the real test cannot run, show **Not tested**. Never read or send real personal file contents to prove a preservation promise. Add shortcut and registration promises after the file case is reliable.
+
+#### Follow This File
+
+Select a file in Review and follow it from the source rule to the component and installed path, then to its upgrade and removal behavior. Show why it was included, excluded, retained, replaced, or removed. Link each known step to the relevant project setting. Keep imported or custom script effects **Unknown** when AppWrap cannot interpret them; do not run a script to explain a preview.
+
+- **First slice:** Trace a file matched by an inclusion rule and then excluded or replaced by another rule. The trace identifies the deciding rule and the destination, and it changes when the author edits that rule. Keep planned behavior separate from any observation from a disposable test.
+
+#### Change One Thing
+
+In Review, compare two copies of the same plan with exactly one author choice changed: for example **Just me → All users**. Dim unchanged rows and explain what moves, what needs permission, and what happens to settings. At narrow widths, use a stacked change list instead of shrinking the two previews. A comparison does not change the project until the author chooses a result.
+
+- **First slice:** Compare per-user and all-users plans for the same payload while holding everything else fixed. Show changed folders and shortcuts and an unchanged file list. Label both sides as plans. Add Setup versus PAF once both outputs can be planned comparably; do not imply an ordinary install and a portable launch act identically.
+
+#### Failure Postcard
+
+Add **Copy what went wrong** to AppWrap-generated Setup errors. Let users inspect a small, read-only report before sharing it. Include the exact build identifier, last recorded step, and known result codes. Do not include personal paths, account names, file contents, or keys. Open it in Studio against its matching build record and jump to the relevant step. Never execute or replay an imported report, and say when the build record is missing.
+
+- **First slice:** Use a synthetic Setup failure between the Install click and file copy. The postcard shows that Setup received the click but did not record a copy start. Verify the exported data contains no private fields and that corrupt or mismatched reports cannot produce a false result.
 
 ### PortableApps Builder
 
