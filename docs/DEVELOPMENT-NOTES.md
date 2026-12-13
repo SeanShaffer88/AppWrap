@@ -9,6 +9,13 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
+## Draft: Studio save and build recovery
+
+- The original #73 branch cleared the dirty flag when a save completed, even if the author typed after the save started. Another blank project could also inherit the previous project's output and signing paths. The headless UI tests use controlled command completion to verify the earlier save and later draft separately.
+- Recovery IDs belong to editing sessions, not paths. Do not clear all drafts for a project on Save. In particular, two Studio windows can make independent edits from the same saved version. A moved project is a conflict, not a silent recreation.
+- Treat a journal from another process as an unknown outcome, not proof of a crash. Do not delete files based on a process ID and a filename prefix. The launch report is read-only.
+- The compiler previously replaced its EXE before it tried to publish the matching record. A blocked record path could report a failed build after changing the EXE. Now it prepares and backs up the record first, serializes the commit per output, and restores the earlier record if the EXE cannot be replaced. Do not clear the publication lock on an incomplete restore. Verification of interrupted builds on a real Windows guest, including full disk, disconnected drive, and sudden power loss, is still required.
+
 ## Unreleased: NSIS script review
 
 - [PR #75](https://github.com/SeanShaffer88/AppWrap/pull/75) adds a bounded static reader in `crates/importer/src/nsis.rs` and a new optional `nsis_review` field in the version-1 import report. Normal NSIS preview exits with 6 (manual work). If the script uses unsupported behavior, it exits with 7 (blocked) and still returns the review. Neither state produces a manifest. Do not treat either as a shell failure without reading the report.

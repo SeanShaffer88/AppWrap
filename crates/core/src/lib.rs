@@ -15,6 +15,7 @@ pub mod plugin;
 pub mod preview;
 pub mod profiler;
 pub mod recommend;
+pub mod studio_project;
 pub mod telemetry;
 pub mod theme;
 pub mod update;

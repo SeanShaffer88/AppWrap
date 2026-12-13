@@ -84,8 +84,8 @@ async function applySystemAppearance() {
 function setBusy(busy, label) {
   state.busy = busy;
   document.querySelectorAll('button, input, select, textarea, .theme-file-button').forEach((node) => { node.disabled = busy; });
-  $('compiler-status').textContent = busy ? (label || 'Working…') : 'All changes saved';
-  $('compiler-status').classList.toggle('good', !busy);
+  if (busy) { $('compiler-status').textContent = label || 'Working…'; $('compiler-status').classList.remove('good'); }
+  else window.AppWrapProject?.renderStatus();
   if (!busy) window.AppWrapStudio?.onIdle?.();
 }
 
@@ -210,7 +210,7 @@ function updatePreview() {
 }
 
 function markUnsaved() {
-  $('compiler-status').textContent = 'Unsaved changes';
+  window.AppWrapProject?.markDirty();
   updatePreview();
 }
 
@@ -235,7 +235,6 @@ async function validateManifest(quiet = false) {
     node.textContent = `${manifest.package.name} ${manifest.package.version} · ${plural(manifest.files.length, 'file')} · ${plural(manifest.components.length, 'component')} · ${plural(manifest.actions.length, 'action')}`;
     $('preview-validation').className = 'validation-banner';
     $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files &amp; signing are verified before building.</small></span>';
-    $('compiler-status').textContent = 'All changes saved';
     if (!quiet) toast('Manifest validated.');
     window.AppWrapStudio?.refreshGuide?.();
     return manifest;
@@ -367,6 +366,7 @@ async function showCompiler() {
   syncVisualFromEditor();
   window.AppWrapStudio?.init();
   void validateManifest(true).catch(() => {});
+  void window.AppWrapProject?.checkRecovery();
 }
 
 async function showInstaller(pkg) {
@@ -835,20 +835,6 @@ function initMenuBar() {
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAll(); });
 }
 
-function saveManifestDefinition() {
-  const format = $('manifest-format').value === 'json' ? 'json' : 'toml';
-  const text = $('manifest-editor').value;
-  const base = ($('package-id').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'package');
-  const blob = new Blob([text], { type: format === 'json' ? 'application/json' : 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${base}.${format === 'json' ? 'json' : 'toml'}`;
-  anchor.click();
-  URL.revokeObjectURL(url);
-  toast('Package definition saved.');
-}
-
 let dialogReturnFocus = null;
 function openDialog(id) {
   const backdrop = $(id);
@@ -920,15 +906,12 @@ async function boot() {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
   }
   $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
-  $('toolbar-open').addEventListener('click', () => $('manifest-file').click());
-  $('toolbar-save').addEventListener('click', saveManifestDefinition);
   $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.());
   $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());
   $('toolbar-build').addEventListener('click', () => window.AppWrapStudio?.requestBuild?.());
   $('toolbar-help').addEventListener('click', () => $('menu-about').click());
   $('menu-file-new').addEventListener('click', () => $('new-manifest').click());
   $('menu-file-open').addEventListener('click', () => $('toolbar-open').click());
-  $('menu-file-save').addEventListener('click', () => $('toolbar-save').click());
   $('wizard-cancel').addEventListener('click', () => $('menu-exit').click());
   $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
   document.addEventListener('keydown', (event) => {
@@ -961,16 +944,16 @@ async function boot() {
       $('manifest-format').value = file.name.toLowerCase().endsWith('.json') ? 'json' : 'toml';
       setEditorMode('toml');
       syncVisualFromEditor();
-      await validateManifest(true); toast(`Loaded ${file.name}.`);
+      window.AppWrapProject?.startUnnamed();
+      await validateManifest(true); toast(`Loaded ${file.name}. Use Save As to keep changes in a project file.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('new-manifest').addEventListener('click', async () => {
-    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); $('manifest-editor').value = await response.text(); $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); toast('Example manifest loaded.'); }
+    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); $('manifest-editor').value = await response.text(); $('manifest-format').value = 'toml'; setEditorMode('visual'); window.AppWrapProject?.startUnnamed(); await validateManifest(true); toast('Example manifest loaded.'); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {
     if (event.key === 'Tab') { event.preventDefault(); const editor = event.currentTarget; editor.setRangeText('  ', editor.selectionStart, editor.selectionEnd, 'end'); }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); buildInstaller(); }
   });
   let validationTimer;
   $('manifest-editor').addEventListener('input', () => { syncVisualFromEditor(); markUnsaved(); clearTimeout(validationTimer); validationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 700); });

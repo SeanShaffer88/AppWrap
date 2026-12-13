@@ -53,10 +53,13 @@ jobs:
         run: node scripts/test-ui-contrast.mjs
       - name: UI accessibility structure
         run: node scripts/test-ui-a11y.mjs
+      - name: Studio save and recovery behavior
+        run: node --test scripts/test-studio-recovery.mjs
       - name: UI syntax
         run: |
           node --check ui/app.js
           node --check ui/studio.js
+          node --check ui/project.js
           node --check scripts/dev-server.mjs
 
   windows-workspace:

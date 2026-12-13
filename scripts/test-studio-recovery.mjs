@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const script = readFileSync(new URL('../ui/project.js', import.meta.url), 'utf8');
+const initial = { format: 'toml', text: 'old' };
+const path = 'C:\\Fixture\\one.awproj';
+const fingerprint = { sha256: 'a'.repeat(64), bytes: 10, modifiedMs: 1 };
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+function hold() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function studio(overrides = {}) {
+  const nodes = new Map();
+  const messages = [];
+  const calls = [];
+  const events = {};
+  const host = {
+    'studio_open_project': ({ path }) => ({
+      path, kind: 'project', fingerprint, project: { manifest: initial },
+    }),
+    'studio_write_draft': ({ draft }) => ({ ...draft, updatedAtMs: 3600 }),
+    'studio_save_project': ({ path }) => ({
+      path, kind: 'project', fingerprint, savedAtMs: 1000, warnings: [],
+    }),
+    'choose_save_file': () => path,
+    'studio_discard_draft': () => {},
+    ...overrides,
+  };
+  const invoke = async (command, args) => {
+    calls.push({ command, args });
+    assert.ok(host[command], 'Unexpected command: ' + command);
+    return host[command](args);
+  };
+  const handlers = new Map();
+  let timer = 0;
+  const get = (id) => {
+    if (!nodes.has(id)) nodes.set(id, { value: id === 'manifest-format' ? 'toml' : '', classList: { toggle() {} }, addEventListener() {} });
+    return nodes.get(id);
+  };
+  const context = {
+    __TAURI__: { core: { invoke } }, invoke,
+    $: get,
+    window: { addEventListener() {} },
+    document: { addEventListener(name, fn) { events[name] = fn; } },
+    state: { busy: false },
+    clone: (v) => JSON.parse(JSON.stringify(v)),
+    toast: (text) => messages.push(text),
+    errorMessage: (error) => error.message || String(error),
+    console: { warn() {} },
+    setTimeout: (fn) => { handlers.set(++timer, fn); return timer; },
+    clearTimeout: (id) => { handlers.delete(id); },
+    setEditorMode() {},
+    syncVisualFromEditor() {},
+    updatePreview() {},
+    validateManifest: async () => {},
+  };
+  vm.runInNewContext(script, context, { filename: 'project.js' });
+  return {
+    project: context.window.AppWrapProject, get, calls, messages, events,
+    edit(text) { get('manifest-editor').value = text; context.window.AppWrapProject.markDirty(); },
+    runTimer() { const queued = [...handlers]; handlers.clear(); for (const [, fn] of queued) fn(); },
+  };
+}
+
+test('opening an empty project does not keep prior build or signing paths', async () => {
+  const app = studio({
+    studio_open_project: ({ path: requested }) => ({
+      path: requested, kind: 'project', fingerprint,
+      project: {
+        manifest: initial,
+        build: requested === path ? { sourceRoot: 'C:\\Other\\payload', signingKey: 'C:\\Other\\key', outputPath: 'C:\\Other\\Setup.exe', keyId: 'other-key' } : {},
+      },
+    }),
+  });
+  await app.project.openPath(path);
+  assert.equal(app.get('signing-key').value, 'C:\\Other\\key');
+  await app.project.openPath('C:\\Fixture\\second.awproj');
+  assert.equal(app.get('source-root').value, '');
+  assert.equal(app.get('output-path').value, '');
+  assert.equal(app.get('signing-key').value, '');
+  assert.equal(app.get('key-id').value, 'release');
+});
+
+test('edits made during a verified save remain dirty and get the new base', async () => {
+  const gate = hold();
+  const next = { ...fingerprint, sha256: 'b'.repeat(64) };
+  const app = studio({ studio_save_project: () => gate.promise });
+  await app.project.openPath(path);
+  app.edit('first edit');
+  const saving = app.project.save();
+  await tick();
+  app.edit('later edit');
+  app.runTimer();
+  gate.resolve({ path, kind: 'project', fingerprint: next, savedAtMs: 1000, warnings: [] });
+  assert.equal(await saving, false);
+  await tick();
+  assert.equal(app.calls.find((x) => x.command === 'studio_save_project').args.project.manifest.text, 'first edit');
+  const draft = app.calls.find((x) => x.command === 'studio_write_draft').args.draft;
+  assert.equal(draft.project.manifest.text, 'later edit');
+  assert.equal(draft.base.sha256, next.sha256);
+  assert.equal(app.project.state.dirty, true);
+  assert.match(app.project.statusText(), /^Unsaved changes/);
+  assert.ok(app.messages.some((m) => m.includes('New changes are not saved yet.')));
+});
+
+test('Save waits for a draft already writing and discards only that editor’s ID', async () => {
+  const gate = hold();
+  const app = studio({ studio_write_draft: () => gate.promise });
+  app.edit('unnamed draft');
+  app.runTimer();
+  const original = app.calls.find((x) => x.command === 'studio_write_draft').args.draft;
+  const pending = app.project.save();
+  await tick();
+  assert.equal(app.calls.some((x) => x.command === 'studio_save_project'), false);
+  gate.resolve({ ...original, updatedAtMs: 1 });
+  assert.equal(await pending, true);
+  const calls = app.calls.map((x) => x.command);
+  assert.ok(calls.indexOf('studio_discard_draft') > calls.indexOf('studio_save_project'));
+  assert.equal(app.calls.find((x) => x.command === 'studio_discard_draft').args.draftId, original.draftId);
+  assert.equal(app.project.state.dirty, false);
+});
+
+test('Ctrl+S from the editor saves and never starts the compiler', async () => {
+  const app = studio();
+  await app.project.openPath(path);
+  app.edit('save me');
+  let consumed = 0;
+  app.events.keydown({
+    key: 's', ctrlKey: true, preventDefault: () => consumed++, stopPropagation: () => consumed++,
+  });
+  await tick();
+  assert.equal(consumed, 2);
+  assert.deepEqual(app.calls.map((x) => x.command), ['studio_open_project', 'studio_save_project']);
+  assert.equal(app.project.state.dirty, false);
+});
