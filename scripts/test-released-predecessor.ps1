@@ -113,8 +113,10 @@ function Build-ProductionShapeCandidate([string]$Profile, [switch]$FailLaunch) {
         # Same pinned Microsoft package as the production release workflow.
         $archive = Join-Path $work 'Microsoft.Web.WebView2.1.0.2903.40.zip'
         $loaderFolder = Join-Path $work 'webview2-loader'
-        Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40' -OutFile $archive
-        Expand-Archive -LiteralPath $archive -DestinationPath $loaderFolder
+        if (-not (Test-Path -LiteralPath $loaderFolder)) {
+            Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40' -OutFile $archive
+            Expand-Archive -LiteralPath $archive -DestinationPath $loaderFolder
+        }
         $loader = Join-Path $loaderFolder 'build\native\x64\WebView2Loader.dll'
     }
     $signature = Get-AuthenticodeSignature -LiteralPath $loader
