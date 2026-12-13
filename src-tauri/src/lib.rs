@@ -598,6 +598,8 @@ pub fn run() {
             system_appearance,
             studio::analyze_package,
             studio::scan_source_folder,
+            studio::studio_review_portable_folders,
+            studio::choose_portable_review_directory,
             studio::studio_environment,
             studio::run_log_path,
             studio::open_run_log,
