@@ -17,6 +17,14 @@ The installer is an AppWrap `AWRAPKG1` overlay around the optimized `appwrap.exe
 runtime. The portable deliverable is a **real PortableApps.com installer** built
 with the official PortableApps.com Installer **3.9.26**, not a renamed ZIP.
 
+## Review an existing PortableApps folder
+
+In a development build, open the **PortableApps** step and choose an unpacked
+folder. Choose an earlier folder if you want to compare declared app IDs and
+versions. Select **Review folders**. AppWrap reports file presence only. It
+does not run or install either package, read user data, or create a portable
+installer. The same review is available [from the command line](../docs/CLI.md#review-a-portableapps-folder).
+
 ## Portable package
 
 The installer contains this PortableApps.com-format layout:

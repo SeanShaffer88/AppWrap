@@ -462,43 +462,34 @@
 
           <!-- ─────────── PortableApps (builder lands in a later release) ─────────── -->
           <section class="tab-page" id="portableapps-step" role="tabpanel" aria-labelledby="tab-portableapps" hidden>
-            <div class="paf-notice" role="note"><strong>PortableApps Builder is coming in a later release.</strong> This stage previews the planned layout. The fields are placeholders — nothing here builds a .paf.exe package yet.</div>
-            <div class="files-workspace">
-              <section class="panel source-panel" aria-labelledby="paf-heading">
-                <div class="panel-heading"><h2 id="paf-heading">PortableApps Builder</h2><span class="badge paf-badge">PAF only</span></div>
-                <div class="field-rows paf-form" aria-disabled="true">
-                  <label class="field-row-control" for="paf-source"><span>Source</span><select id="paf-source" disabled><option>Existing PAF folder</option></select></label>
-                  <label class="field-row-control" for="paf-folder"><span>App folder</span><span class="field-browse"><input id="paf-folder" type="text" value="SampleAppPortable" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the app folder">…</button></span></label>
-                  <label class="field-row-control" for="paf-icon"><span>App icon</span><span class="field-browse"><input id="paf-icon" type="text" value="appicon.ico" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the app icon">…</button></span></label>
-                  <label class="field-row-control" for="paf-banner"><span>Left banner</span><span class="field-browse"><input id="paf-banner" type="text" value="sample-banner.bmp" disabled autocomplete="off" spellcheck="false" /><button class="button ghost small" type="button" disabled aria-label="Browse for the left banner">…</button></span></label>
-                </div>
-                <div class="paf-divider" aria-hidden="true"></div>
-                <label class="check-row paf-check"><input type="checkbox" checked disabled /> Keep user data on upgrade</label>
+            <div class="paf-notice" role="note"><strong>Review only.</strong> AppWrap does not change the selected folders, run an app, or build a portable installer from this stage.</div>
+            <section class="panel source-panel paf-review-panel" aria-labelledby="paf-heading">
+              <div class="panel-heading"><div><h2 id="paf-heading">Review PortableApps folders</h2><p>Choose an unpacked folder. Add an earlier one to compare the app ID and version.</p></div><span class="badge">Read only</span></div>
+              <div class="field-rows">
+                <label class="field-row-control" for="paf-folder"><span>Selected folder</span><span class="field-browse"><input id="paf-folder" type="text" readonly placeholder="No folder selected" /><button id="paf-choose" class="button secondary small" type="button" aria-label="Browse for the portable folder">Browse…</button></span></label>
+                <label class="field-row-control" for="paf-previous"><span>Earlier folder (optional)</span><span class="field-browse"><input id="paf-previous" type="text" readonly placeholder="No earlier folder" /><button id="paf-choose-previous" class="button secondary small" type="button" aria-label="Browse for the earlier portable folder">Browse…</button></span></label>
+              </div>
+              <div class="field-actions">
+                <button id="paf-review" class="button primary" type="button" disabled>Review folders</button>
+                <button id="paf-clear-previous" class="button ghost" type="button" disabled>Clear earlier folder</button>
+              </div>
+              <p id="paf-status" class="help" role="status">Choose the new or current folder to start.</p>
+            </section>
+            <div id="paf-results" class="lower-grid paf-review-results" hidden>
+              <section class="panel" aria-labelledby="paf-current-heading">
+                <div class="panel-heading"><h3 id="paf-current-heading">Selected folder</h3></div>
+                <dl class="info-rows" id="paf-current-report"></dl>
               </section>
-              <section class="panel file-options-card" aria-labelledby="paf-preview-heading">
-                <div class="panel-heading"><h2 id="paf-preview-heading">Installer preview</h2><span class="badge">Illustrative</span></div>
-                <figure class="paf-preview" role="img" aria-label="Illustration of the planned portable installer: a navy left pane with a compass-star mark, an off-white right pane reading Sample App Portable — Welcome, and an amber Next button beside Cancel.">
-                  <div class="paf-mock" aria-hidden="true">
-                    <div class="paf-mock-art">
-                      <svg viewBox="0 0 120 128">
-                        <circle cx="60" cy="40" r="24" fill="none" stroke="#e8a33d" stroke-width="4"/>
-                        <polygon points="60,12 66,34 88,34 70,46 77,68 60,53 43,68 50,46 32,34 54,34" fill="#e8a33d" opacity="0.95"/>
-                        <path d="M30 128V78l30-14 30 14v50z" fill="#16233a"/>
-                        <path d="M38 124V84l22-10.5L82 84v40z" fill="#1e2f4c"/>
-                        <path d="M34 96h52l8 28H26z" fill="#f3ead8"/>
-                        <path d="M42 106h36M42 114h28" stroke="#1c2431" stroke-width="3" stroke-linecap="round"/>
-                      </svg>
-                    </div>
-                    <div class="paf-mock-body">
-                      <strong>Sample App Portable</strong>
-                      <span>Welcome</span>
-                      <div class="paf-mock-footer"><button class="paf-mock-cancel" type="button" tabindex="-1">Cancel</button><button class="paf-mock-next" type="button" tabindex="-1">Next</button></div>
-                    </div>
-                  </div>
-                </figure>
-                <p class="help paf-note">The illustration previews the planned wizard look. No portable package is produced in this stage.</p>
+              <section class="panel" id="paf-previous-panel" aria-labelledby="paf-previous-heading" hidden>
+                <div class="panel-heading"><h3 id="paf-previous-heading">Earlier folder</h3></div>
+                <dl class="info-rows" id="paf-previous-report"></dl>
               </section>
             </div>
+            <details class="plan-details">
+              <summary>Limits of the review</summary>
+              <p class="help">AppWrap checks the declared version and file presence. It does not check if the launcher works, if either executable has the correct icon, or if an upgrade keeps user data.</p>
+            </details>
+
           </section>
         </div>
 
@@ -679,6 +670,7 @@
 
   <noscript><div class="modal-backdrop"><div class="modal"><h2>JavaScript is required</h2><p>AppWrap’s local studio needs JavaScript. No account or network connection is required.</p></div></div></noscript>
 </body>
+<script src="portable-review.js"></script>
 <script src="studio.js"></script>
 <script src="app.js"></script>
 </html>

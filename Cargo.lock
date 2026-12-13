@@ -64,6 +64,7 @@ dependencies = [
  "appwrap-cli",
  "appwrap-compiler",
  "appwrap-core",
+ "appwrap-importer",
  "appwrap-runtime",
  "appwrap-service",
  "base64 0.22.1",

@@ -72,9 +72,9 @@ First check: someone new to AppWrap can build the sample installer from a folder
 
 ### PortableApps Builder
 
-AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general-purpose PortableApps Builder and the **PAF** and **Both** buttons in Studio are still previews. See the [current packaging notes](packaging/README.md).
+AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general-purpose PortableApps Builder and the **PAF** and **Both** build options are not available yet. See the [current packaging notes](packaging/README.md).
 
-1. **Import and review existing projects.** A development build can [review a folder and compare two declared versions](docs/CLI.md#review-a-portableapps-folder) without running an installer. Studio import, full file review, proposed fixes, and artwork preview remain open. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection.
+1. **Import and review existing projects.** Development builds can review one or two folders in Studio or [at the command line](docs/CLI.md#review-a-portableapps-folder), without running an installer. Import, full file review, proposed fixes, and artwork preview remain open. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection.
 2. **Preview upgrades before building.** Compare with the previous package. Show what will be added, replaced, removed, or kept. Preserve user settings and files in `Data` by default. Warn when an app ID change would create a separate install instead of upgrading the old one.
 3. **Test portability with the real packages.** Use a disposable Windows environment and sample data. Check a fresh install, an upgrade over the published predecessor, and a move to another drive letter. Check for leftover files or settings after normal exit and an interruption. Save a report that distinguishes what passed, what failed, and what was not tested.
 4. **Build PAF on its own or alongside Setup.** Accept an existing PortableApps folder without making the user set up a normal installer project. In a shared project, build **Setup**, **PAF**, or **Both** from the same file list and version. Preview what differs. Use the official PAF compiler and share checks between Studio and the command line.

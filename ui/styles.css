@@ -971,3 +971,8 @@ body[data-mode-level="basic"] .expert-only:not([open]) > summary .status-pill { 
 .ide-splitter.dragging.ide-splitter-h { cursor: row-resize; }
 .ide-splitter.dragging:not(.ide-splitter-h) { cursor: col-resize; }
 .tree-size { margin-left: auto; padding-left: 8px; color: var(--text-muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+
+.paf-review-panel { margin-block: 12px; }
+.paf-review-results { margin-block: 12px; }
+.paf-review-results[hidden], .paf-review-results [hidden] { display: none; }
+.paf-review-results dd { overflow-wrap: anywhere; }

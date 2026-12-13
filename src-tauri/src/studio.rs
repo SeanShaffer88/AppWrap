@@ -24,6 +24,40 @@ pub async fn scan_source_folder(source_root: String) -> Result<serde_json::Value
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn studio_review_portable_folders(
+    current: String,
+    previous: Option<String>,
+) -> Result<appwrap_importer::portable::PortableReview, String> {
+    if current.trim().is_empty() {
+        return Err("Choose the unpacked PortableApps folder first.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_importer::portable::review_portable_folders(
+            Path::new(&current),
+            previous.as_deref().map(Path::new),
+        )
+    })
+    .await
+    .map_err(|_| "AppWrap could not review the selected folder.".into())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn choose_portable_review_directory() -> Option<String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Choose an existing PortableApps folder to review'
+$dialog.ShowNewFolderButton = $false
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.SelectedPath }
+"#;
+    tauri::async_runtime::spawn_blocking(move || run_dialog(script))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn studio_environment() -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(appwrap_service::studio_environment)
         .await
