@@ -124,6 +124,7 @@ if ($displayVersion -ne $Version -or $packageVersion -ne "$Version.0") {
 foreach ($required in @(
     'App/installer/PortableApps.comInstaller.nsi',
     'App/installer/PortableApps.comInstaller.bmp',
+    'App/installer/PortableApps.comInstaller.ico',
     'App/default_bits/PortableApps.comInstallerHeader.bmp',
     'App/nsis/makensis.exe'
 )) {

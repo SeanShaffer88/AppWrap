@@ -18,6 +18,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+from verify_windows_icon import require_embedded_icon
+
 ROOT = Path(__file__).resolve().parents[1]
 ZIP_TIMESTAMP = (2026, 12, 7, 0, 0, 0)
 PAF_INSTALLER_VERSION = "3.9.26"
@@ -169,6 +171,7 @@ def build_portable_paf(
         "PortableApps.comInstaller.exe",
         "App/installer/PortableApps.comInstaller.nsi",
         "App/installer/PortableApps.comInstaller.bmp",
+        "App/installer/PortableApps.comInstaller.ico",
         "App/nsis/makensis.exe",
     ):
         if not (tool_root / relative).is_file():
@@ -193,6 +196,17 @@ def build_portable_paf(
     custom_banner_hash = sha256(original_banner)
     if custom_banner_hash == original_banner_hash:
         raise RuntimeError("custom installer banner did not replace the official left-pane image")
+
+    # The pinned wizard copies this file into Other/Source. The generated
+    # NSIS script uses it as the PE icon; AppInfo/appicon.ico alone only
+    # supplies the platform menu. Change the private copy, not the tool.
+    setup_icon = tool_copy / "App/installer/PortableApps.comInstaller.ico"
+    menu_icon = portable / "App/AppInfo/appicon.ico"
+    original_icon_hash = sha256(setup_icon)
+    copy_file(menu_icon, setup_icon)
+    setup_icon_hash = sha256(setup_icon)
+    if setup_icon_hash != sha256(menu_icon):
+        raise RuntimeError("PAF setup and menu icons do not match")
 
     expected_generated = portable.parent / f"{PORTABLE_APP_ID}_{version}_English.paf.exe"
     if expected_generated.exists():
@@ -224,6 +238,7 @@ def build_portable_paf(
     portable_paf = output / portable_name
     copy_file(expected_generated, portable_paf)
     pe = verify_pe(portable_paf)
+    require_embedded_icon(portable_paf, menu_icon)
     version_info = windows_version_info(portable_paf)
     if version_info.get("productName") != "AppWrap Portable":
         raise RuntimeError(f"unexpected PAF product identity: {version_info}")
@@ -257,6 +272,7 @@ def build_portable_paf(
         "App/AppInfo/appicon.ico": portable / "App/AppInfo/appicon.ico",
         "Other/Source/AppWrap-Portable-Banner.bmp": portable / "Other/Source/AppWrap-Portable-Banner.bmp",
         "Other/Source/PortableApps.comInstaller.bmp": portable / "Other/Source/PortableApps.comInstaller.bmp",
+        "Other/Source/PortableApps.comInstaller.ico": setup_icon,
         "Other/Source/PortableApps.comInstaller.nsi": portable / "Other/Source/PortableApps.comInstaller.nsi",
         "Other/Source/PortableApps.comInstaller-LICENSE.txt": portable / "Other/Source/PortableApps.comInstaller-LICENSE.txt",
         "help.html": portable / "help.html",
@@ -271,6 +287,7 @@ def build_portable_paf(
             raise RuntimeError(f"generated PAF content does not match the reviewed package: {relative}")
         verified_files[relative] = source_hash
 
+    require_embedded_icon(verification / "AppWrapPortable.exe", menu_icon)
     archived_info = read_ini(verification / "App/AppInfo/appinfo.ini")
     if archived_info["Details"]["AppID"] != PORTABLE_APP_ID:
         raise RuntimeError("generated PAF contains the wrong PortableApps.com AppID")
@@ -312,6 +329,13 @@ def build_portable_paf(
             "original_official_banner_sha256": original_banner_hash,
             "embedded_nsis_member": "$PLUGINSDIR/modern-wizard.bmp",
             "embedded_sha256": embedded_banner_hash,
+        },
+        "setup_icon": {
+            "source": "App/AppInfo/appicon.ico",
+            "original_official_icon_sha256": original_icon_hash,
+            "sha256": setup_icon_hash,
+            "archive_source": "Other/Source/PortableApps.comInstaller.ico",
+            "verified_pe_icon_sizes": [16, 32],
         },
         "verified_files": verified_files,
         "icon_sizes": icon_sizes,
@@ -538,7 +562,8 @@ def main() -> int:
         "# AppWrap Portable launcher source\n\n"
         "This directory contains the MIT-licensed AppWrap portable launcher source. "
         "Build it in the AppWrap repository at the release tag so workspace dependencies are available.\n\n"
-        "The PortableApps.com Installer 3.9.26 left-pane image was replaced with "
+        "The PortableApps.com Installer 3.9.26 left-pane image and icon were replaced. "
+        "The package icon matches App/AppInfo/appicon.ico. The left-pane image came from "
         "`AppWrap-Portable-Banner.bmp` for this package. The installer code was not modified. "
         "The installer portions are GPL-2.0-or-later; see `PortableApps.comInstaller-LICENSE.txt` "
         "and the official PortableApps.com Installer source included by the packaging tool.\n"
