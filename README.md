@@ -1,33 +1,55 @@
 # AppWrap
 
-Build Windows setup programs with a guided desktop editor or command-line tools.
+Build Windows installers with the desktop editor or command line. [Download AppWrap 1.13.0](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.13.0).
 
-**On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
+> [!WARNING]
+> If AppWrap 1.13.0 refuses to update a per-user installation of 1.12.0, keep your current installation. Do not uninstall it to get past the warning.
 
-## Start here
+## Features
 
-Download the Windows setup or portable edition of **AppWrap itself**. In 1.13.0, the desktop editor builds standard setup programs. Its PortableApps output controls are not available yet. The sample installer is a demo.
+- Use **Basic** mode for guided steps or **Expert** mode to edit your package directly.
+- Check which files and shortcuts Setup will add before you build it.
+- Build and sign a setup file on your computer without an online account.
+- Use the command line or MCP to build and check packages.
 
-[Download and release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.13.0)
+## Demo
 
-**First installer:** Open a starter project, add your app files, and choose **Build installer**. Test the result before distributing it.
+Try the **Sample Setup** from the [release page](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.13.0). It installs four text files. You can remove it in **Settings → Apps**.
 
 ## Screenshots
 
-![AppWrap showing Basic and Expert modes over the setup editor](docs/screenshots/appwrap-1.13.0-first-launch.png)
+![AppWrap showing Basic and Expert mode over the setup editor](docs/screenshots/appwrap-1.13.0-first-launch.png)
 
-Captured from AppWrap 1.13.0 on Windows. The app is showing its built-in sample project.
-
-## Help and reference
+AppWrap 1.13.0 on Windows, with the sample project open.
 
 <details>
-<summary>Usage and troubleshooting</summary>
+<summary>Installation</summary>
 
-AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
+Choose **Setup** to install AppWrap for your Windows account. Choose **PortableApps** to install it to a folder of your choice, then run `AppWrapPortable.exe`.
 
-> **Status:** v1.13.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation (32 tools) and complete CLI support—as a per-user installer, a real PortableApps.com `.paf.exe` portable installer, and an inert **Sample** demonstration installer. Agents can drive the whole product through `AppWrap.exe --mcp` or `AppWrap.exe --cli` (see [AGENTS.md](AGENTS.md)). v1.13.0 ships an original, classic Windows desktop setup-compiler studio: a caption bar and classic menu bar (File/View/Tools/Help) with a compact icon toolbar, a numbered **Setup stages** list down the left — **Project → Files → Installation Options → Appearance → Welcome & Text Pages → Shortcuts → Uninstaller → Build & Test** (plus the inert PortableApps preview) — a large work area on the right, and a bottom strip with Back / Next / Cancel (a **Build installer** button replaces Next on Build & Test), the output dock, and the status bar. Neutral grays, white group panels, 1px borders, a `#0067b8` accent; no third-party artwork or branding. The first-launch screenshot shows the Windows editor. The original layout checks used static gates and a browser test harness. A screenshot does not verify installer operations (see [verification](docs/VERIFICATION.md)). The **Layout** chooser (Studio default, Wide Canvas, Two-Pane Split, Focus Mode; live preview; per-computer persistence) remains available from the View menu. Platform-neutral and Windows automation checks cover the shared services, CLI, MCP stdio, and portable-launcher lifecycle; tagged Windows CI/release results are confirmed before publication. Packaging verifies the setup installer's Ed25519 overlay, archive, manifest, runtime binding, payload hashes, and the portable PAF's structure, icons, and embedded custom banner. Windows execution, Authenticode, and platform integration still require qualification on Windows 10/11.
+### Release packages
 
-## Guided studio
+The v1.13.0 release contains exactly three assets:
+
+- `AppWrap-v1.13.0-x64-Setup.exe` — per-user installer.
+- `AppWrap-v1.13.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
+- `AppWrap-v1.13.0-x64-Sample-Setup.exe` — inert demonstration of the generated installer UI (MIT license page with required acceptance, required + optional components, finish page). It installs four small text files under `{localappdata}\Programs\AppWrap Sample` and nothing else; uninstall it from Settings > Apps or with `AppWrap.exe --cli uninstall --app-id appwrap-sample`.
+
+The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
+and `Data` directories and includes a custom AppWrap left-pane banner. Its
+MIT-licensed launcher forwards arguments to
+`App\AppWrap.exe`, redirects mutable state below `Data`, terminates remaining child processes on
+exit, and removes temporary/WebView2 state while preserving settings and logs.
+See [release packaging](packaging/README.md) for reproducible commands.
+
+</details>
+
+<details>
+<summary>Usage</summary>
+
+Open a starter project. Add your app files, then select **Build installer**. Test the installer on a separate Windows system before you give it to users.
+
+### Guided studio
 
 The desktop studio starts with a **Basic / Expert** choice. In v1.13.0 the workspace is an original classic setup-compiler wizard: a classic menu bar (File/View/Tools/Help) and icon toolbar across the top, a numbered **Setup stages** list down the left — **Project → Files → Installation Options → Appearance → Welcome & Text Pages → Shortcuts → Uninstaller → Build & Test** (plus the inert PortableApps preview) — a large work area on the right, and a bottom strip with Back / Next / Cancel (a **Build installer** button replaces Next on Build & Test), the output dock, and the status bar. Basic mode is the recommended first-run path and gates later stages until the package definition passes validation; Expert mode replaces the wizard with an IDE-style workspace while the Basic path stays untouched.
 
@@ -41,7 +63,29 @@ Expert mode is a true IDE layout inside the same window: a package explorer with
 
 The studio also provides an installer-screen preview, receipt comparison, grouped diagnostics, and an offline dry-run install rehearsal. Templates can be imported/exported as local versioned JSON. Complex TOML comments and multiline strings are best kept in Expert Code view; see the visual-editor limitations in [ROADMAP.md](ROADMAP.md). A true disposable-VM sandbox is also tracked there. The browser preview cannot invoke compiler commands; launch `AppWrap.exe` for real builds.
 
-## Quick start (CLI)
+</details>
+
+<details>
+<summary>Configuration</summary>
+
+Use **View → Layout** to select a layout. Use the [manifest reference](docs/MANIFEST.md) to find the settings for your app. Keep your private signing key on your computer.
+
+### Safety model
+
+- Every payload chunk is authenticated and every file hash is checked during extraction.
+- The overlay signature binds the runtime-template hash, archive hash, and manifest hash.
+- Paths are validated against traversal, absolute paths, drive/UNC paths, and unsupported destination tokens.
+- Host mutations are journaled; failures restore the previous installation.
+- Per-machine installation requires elevation. Elevated, PowerShell, service, firewall, and plugin actions require explicit approval.
+- Plugins are opt-in, pinned by SHA-256, and isolated behind a versioned C ABI.
+- Telemetry is local-only, off by default, and opt-in.
+
+</details>
+
+<details>
+<summary>API / Commands</summary>
+
+### Quick start (CLI)
 
 1. Create a signing key:
 
@@ -74,7 +118,7 @@ The studio also provides an installer-screen preview, receipt comparison, groupe
 
 See [the CLI reference](docs/CLI.md) and [manifest reference](docs/MANIFEST.md) for the complete command and schema surface.
 
-## AI automation and MCP
+### AI automation and MCP
 
 `AppWrap.exe --mcp` starts the embedded [MCP stdio server](docs/MCP.md) without a
 second executable or a network service. It exposes 32 tools: focused
@@ -106,37 +150,22 @@ MCP failures contain structured, redacted error codes. Elevation-required
 commands return an actionable error instead of opening UAC. AppWrap starts no
 listener, beacon, or background updater.
 
-Local timestamped diagnostics are available under
-`%LOCALAPPDATA%\AppWrap\Logs\run.log` (below portable `Data` when redirected).
-Studio Preferences includes **Open local run.log…**; the desktop opens it
-automatically only after an interactive crash, never in CI/headless loops.
+</details>
 
-## Release packages
+## FAQ
 
-The v1.13.0 release contains exactly three assets:
+**Q: Can the desktop editor make PortableApps installers?**  
+A: Not in 1.13.0. The downloadable PortableApps package runs AppWrap itself. The editor builds standard setup files.
 
-- `AppWrap-v1.13.0-x64-Setup.exe` — per-user installer.
-- `AppWrap-v1.13.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
-- `AppWrap-v1.13.0-x64-Sample-Setup.exe` — inert demonstration of the generated installer UI (MIT license page with required acceptance, required + optional components, finish page). It installs four small text files under `{localappdata}\Programs\AppWrap Sample` and nothing else; uninstall it from Settings > Apps or with `AppWrap.exe --cli uninstall --app-id appwrap-sample`.
+**Q: Where can I find the log?**  
+A: In Studio Preferences, select **Open local run.log…**. The portable edition keeps the log in its `Data` folder.
 
-The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
-and `Data` directories and includes a custom AppWrap left-pane banner. Its
-MIT-licensed launcher forwards arguments to
-`App\AppWrap.exe`, redirects mutable state below `Data`, terminates remaining child processes on
-exit, and removes temporary/WebView2 state while preserving settings and logs.
-See [release packaging](packaging/README.md) for reproducible commands.
+<details>
+<summary>Contributing</summary>
 
-## Safety model
+Before you make changes, read [verification status](docs/VERIFICATION.md) and the [security policy](docs/SECURITY.md).
 
-- Every payload chunk is authenticated and every file hash is checked during extraction.
-- The overlay signature binds the runtime-template hash, archive hash, and manifest hash.
-- Paths are validated against traversal, absolute paths, drive/UNC paths, and unsupported destination tokens.
-- Host mutations are journaled; failures restore the previous installation.
-- Per-machine installation requires elevation. Elevated, PowerShell, service, firewall, and plugin actions require explicit approval.
-- Plugins are opt-in, pinned by SHA-256, and isolated behind a versioned C ABI.
-- Telemetry is local-only, off by default, and opt-in.
-
-## Documentation
+### Documentation
 
 - [Architecture and format](docs/ARCHITECTURE.md)
 - [Manifest reference](docs/MANIFEST.md)
@@ -150,16 +179,7 @@ See [release packaging](packaging/README.md) for reproducible commands.
 - [Source availability](SOURCE-AVAILABILITY.md)
 - [Third-party notices](THIRD-PARTY-NOTICES.md)
 
-## License
-
-MIT. See [LICENSE](LICENSE).
-
-</details>
-
-<details>
-<summary>Build, tests and automation</summary>
-
-## Workspace
+### Workspace
 
 | Crate | Responsibility |
 | --- | --- |
@@ -172,7 +192,7 @@ MIT. See [LICENSE](LICENSE).
 | `appwrap-portable-launcher` | PortableApps.com-format launcher with package-local mutable state |
 | `src-tauri` | Windows desktop studio and generated-installer UI |
 
-## Build
+### Build
 
 Install a current stable Rust toolchain with the Windows MSVC target and the Tauri platform prerequisites, then:
 
@@ -193,3 +213,7 @@ node scripts/dev-server.mjs
 The browser preview can display the studio, but compiler/installer commands require the Tauri desktop bridge.
 
 </details>
+
+## License
+
+MIT. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).
