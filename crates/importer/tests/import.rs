@@ -362,3 +362,82 @@ Source: "app.exe"; DestDir: "{{app}}"; Flags: ignoreversion
         }
     }
 }
+
+#[test]
+fn autopf_uses_the_final_scope() {
+    for (scope, overrides, expected, user, warn_override) in [
+        (
+            "PrivilegesRequired=lowest",
+            "",
+            r"{localappdata}\Programs\Fixture",
+            true,
+            false,
+        ),
+        (
+            "PrivilegesRequired=admin",
+            "",
+            r"{programfiles}\Fixture",
+            false,
+            false,
+        ),
+        (
+            "PrivilegesRequired=lowest",
+            "PrivilegesRequiredOverridesAllowed=dialog commandline",
+            r"{localappdata}\Programs\Fixture",
+            true,
+            true,
+        ),
+    ] {
+        for scope_first in [true, false] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let iss = temp.path().join("fixture.iss");
+            let dir = r"DefaultDirName={autopf}\Fixture";
+            let setup = if scope_first {
+                format!("{scope}\n{dir}\n{overrides}")
+            } else {
+                format!("{dir}\n{overrides}\n{scope}")
+            };
+            fs::write(temp.path().join("app.exe"), "fixture").expect("payload");
+            fs::write(
+                &iss,
+                format!(
+                    r#"[Setup]
+AppId=Fixture
+AppName=Fixture
+AppVersion=1.0.0
+AppPublisher=Fixture Publisher
+{setup}
+[Files]
+Source: "app.exe"; DestDir: "{{app}}"
+"#
+                ),
+            )
+            .expect("project");
+            let report = import_inno_project(&ImportOptions {
+                source: iss,
+                root: None,
+            })
+            .expect("import succeeds");
+            let manifest = report.manifest.as_deref().expect("draft is present");
+            let expected_scope = if user { "per_user" } else { "per_machine" };
+            assert!(report.manifest_valid);
+            assert!(manifest.contains(&format!(r#"default_scope = "{expected_scope}""#)));
+            assert!(
+                manifest.contains(&format!("default_dir = '{expected}'")),
+                "unexpected folder for {setup:?}: {manifest}"
+            );
+            assert!(find_finding(&report, "inno.scope-dir-mismatch").is_none());
+            assert_eq!(
+                find_finding(&report, "inno.autopf-user-folder").is_some(),
+                user
+            );
+            assert_eq!(
+                find_finding(&report, "inno.scope-overrides").is_some(),
+                warn_override
+            );
+            if user || warn_override {
+                assert_ne!(report.outcome, ImportOutcome::Ready);
+            }
+        }
+    }
+}
