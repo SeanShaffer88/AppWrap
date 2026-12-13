@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod installed_status;
 mod mcp;
 
 use appwrap_compiler::{compile, keygen, sign_authenticode, SigningToolOptions};
@@ -56,6 +57,8 @@ Commands:
           [--dry-run] (alias: --simulate)
           [--approve-action <id>] [--approve-plugin <id>] [-- <app arguments>]
   uninstall --app-id <id> [--scope user|machine] [--silent] [--dry-run]
+  installed-status --app-id <id> [--scope user|machine] [--json]
+          Read only AppWrap's records. Does not verify files or registration.
   check-update <installer.exe> [--json]
   update <installer.exe> [--silent] [--dry-run]
   self-update <installer.exe> [--silent] [--dry-run]
@@ -176,6 +179,31 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
     }
     if parsed.command.is_empty() || parsed.flags.contains("help") {
         print!("{}", help());
+        return Ok(0);
+    }
+    // Do not create a log or touch application state for this detection
+    // command. In particular, it can run without elevation.
+    if parsed.command == "installed-status" {
+        if !parsed.positionals.is_empty()
+            || !parsed.passthrough.is_empty()
+            || parsed.flags.iter().any(|name| name != "json")
+            || !parsed.repeated.is_empty()
+            || parsed
+                .options
+                .keys()
+                .any(|name| !matches!(name.as_str(), "app-id" | "scope"))
+        {
+            return Err(Error::Validation(
+                "installed-status accepts --app-id, --scope, and --json only".into(),
+            ));
+        }
+        let scope = parsed
+            .options
+            .get("scope")
+            .map(|value| parse_scope(Some(value)))
+            .transpose()?;
+        let report = installed_status::read(required(&parsed, "app-id")?, scope)?;
+        print_output(&parsed, &report, &report.summary());
         return Ok(0);
     }
     let logger = Logger::new(
