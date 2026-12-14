@@ -36,6 +36,9 @@ use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor
 use crate::transaction::IntegrationSnapshot;
 use crate::{backup_metadata, install_journal, migration};
 
+mod interactive_uninstall;
+pub use interactive_uninstall::{registered_user_uninstall_target, InteractiveUninstallTarget};
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
     pub app_id: String,

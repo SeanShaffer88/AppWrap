@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Uninstall</title>
+  <link rel="stylesheet" href="uninstall.css">
+  <script src="uninstall.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1 id="remove-heading">Uninstall</h1>
+    <p id="target-location" class="location"></p>
+    <p id="remove-status" role="status" aria-live="polite">Checking the installed application.</p>
+    <div id="removal-progress-slot" hidden>
+      <label for="removal-progress">Removal progress</label>
+      <progress id="removal-progress"></progress>
+    </div>
+    <p id="remove-error" role="alert" hidden></p>
+    <footer>
+      <button id="close-uninstaller" type="button" autofocus>Cancel</button>
+      <button id="confirm-uninstall" type="button" disabled>Uninstall</button>
+    </footer>
+  </main>
+</body>
+</html>
