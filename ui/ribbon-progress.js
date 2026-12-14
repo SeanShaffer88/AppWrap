@@ -45,7 +45,9 @@
   }
   function geometry(value, reverse) {
     const percent = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
-    return { percent, fraction: (reverse ? 100 - percent : percent) / 100, marker: .015 + .97 * (percent / 100) };
+    // At complementary percentages, Setup and Uninstall use the same frame.
+    const fraction = (reverse ? 100 - percent : percent) / 100;
+    return { percent, fraction, marker: .015 + .97 * fraction };
   }
   function markup(id, { direction = 'wrap', percent = 0, complete = false, label = 'Installation progress' } = {}) {
     if (!/^[a-z][a-z0-9-]*$/.test(id)) throw new Error('Invalid ribbon ID');
@@ -53,9 +55,9 @@
     const shown = geometry(percent, reverse);
     const caption = label === 'Removal progress' ? 'Removal progress'
       : label === 'Simulation progress' ? 'Simulation progress' : 'Installation progress';
-    const firstBox = reverse ? WRAPPED_BOX : OPEN_BOX;
-    const lastBox = reverse ? OPEN_BOX : WRAPPED_BOX;
-    return `<div id="${id}" class="ribbon-progress${reverse ? ' ribbon-reverse' : ''}${complete ? ' ribbon-complete' : ''}" style="--ribbon-fill:${shown.fraction};--ribbon-position:${shown.marker}"><progress class="ribbon-native" max="100" value="${shown.percent}" aria-label="${caption}"></progress><div class="ribbon-art" aria-hidden="true"><span class="ribbon-box">${firstBox}</span><span class="ribbon-lane"><svg class="ribbon-track" viewBox="0 16 600 62" preserveAspectRatio="none" focusable="false"><defs><linearGradient id="${id}-silk" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#83b9d8"/><stop offset=".32" stop-color="#3592c4"/><stop offset=".63" stop-color="#1d6b9c"/><stop offset="1" stop-color="#123c61"/></linearGradient><linearGradient id="${id}-metal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f2f4f5"/><stop offset="1" stop-color="#c8d3db"/></linearGradient><clipPath id="${id}-reveal"><rect class="ribbon-reveal" width="600" height="86"/></clipPath></defs><g clip-path="url(#${id}-reveal)" fill="#366784" stroke="#254d68">${BACK}</g><rect x="6" y="37" width="588" height="19" rx="6" fill="url(#${id}-metal)" stroke="#647f91"/><g clip-path="url(#${id}-reveal)" fill="url(#${id}-silk)" stroke="#153d61">${FRONT}</g></svg><span class="ribbon-marker">${BOW}</span></span><span class="ribbon-box ribbon-destination">${lastBox}</span></div></div>`;
+    const firstBox = OPEN_BOX;
+    const lastBox = WRAPPED_BOX;
+    return `<div id="${id}" class="ribbon-progress${reverse ? ' ribbon-reverse' : ''}${complete ? ' ribbon-complete' : ''}" style="--ribbon-fill:${shown.fraction};--ribbon-position:${shown.marker}"><progress class="ribbon-native" max="100" value="${shown.percent}" aria-label="${caption}"></progress><div class="ribbon-art" aria-hidden="true"><span class="ribbon-box ribbon-box-open">${firstBox}</span><span class="ribbon-lane"><svg class="ribbon-track" viewBox="0 16 600 62" preserveAspectRatio="none" focusable="false"><defs><linearGradient id="${id}-silk" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#83b9d8"/><stop offset=".32" stop-color="#3592c4"/><stop offset=".63" stop-color="#1d6b9c"/><stop offset="1" stop-color="#123c61"/></linearGradient><linearGradient id="${id}-metal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f2f4f5"/><stop offset="1" stop-color="#c8d3db"/></linearGradient><clipPath id="${id}-reveal"><rect class="ribbon-reveal" width="600" height="86"/></clipPath></defs><g clip-path="url(#${id}-reveal)" fill="#366784" stroke="#254d68">${BACK}</g><rect x="6" y="37" width="588" height="19" rx="6" fill="url(#${id}-metal)" stroke="#647f91"/><g clip-path="url(#${id}-reveal)" fill="url(#${id}-silk)" stroke="#153d61">${FRONT}</g></svg><span class="ribbon-marker">${BOW}</span></span><span class="ribbon-box ribbon-box-wrapped">${lastBox}</span></div></div>`;
   }
   function paint(element, percent) {
     if (!element) return;

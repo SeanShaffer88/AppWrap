@@ -56,7 +56,7 @@ test('the same accessible rail reverses the decoration, not the actual percent',
   const openBoxPath = 'M13 32 32 21 51 32 32 43Z';
   const wrappedBoxPath = 'M32 20C14 17 13 7';
   assert.ok(wrap.indexOf(openBoxPath) < wrap.indexOf(wrappedBoxPath));
-  assert.ok(unwrap.indexOf(wrappedBoxPath) < unwrap.indexOf(openBoxPath));
+  assert.ok(unwrap.indexOf(openBoxPath) < unwrap.indexOf(wrappedBoxPath));
 });
 
 test('reduced motion and forced colors retain the progress value', () => {
@@ -68,7 +68,7 @@ test('reduced motion and forced colors retain the progress value', () => {
   assert.ok(forced.includes('opacity: 1'));
 });
 
-test('the bow follows the boundary in both directions without a colored fill', () => {
+test('Uninstall mirrors every Setup frame in time without swapping the boxes', () => {
   const wrap = ribbon.markup('bow-wrap', { percent: 50 });
   const unwrap = ribbon.markup('bow-unwrap', { direction: 'unwrap', percent: 50 });
   const marker = markup => markup.match(/--ribbon-position:([^"]+)/)[1];
@@ -81,6 +81,14 @@ test('the bow follows the boundary in both directions without a colored fill', (
   const css = readFileSync(new URL('../ui/ribbon-progress.css', import.meta.url), 'utf8');
   assert.match(css, /\.ribbon-bow\s*\{[^}]*max-width:\s*none/);
   assert.ok(!wrap.includes('fill="#7ba7bc"'));
-  assert.ok(ribbon.geometry(75, true).marker > ribbon.geometry(25, true).marker);
+  assert.ok(ribbon.geometry(75, true).marker < ribbon.geometry(25, true).marker);
   assert.ok(ribbon.geometry(75, true).fraction < ribbon.geometry(25, true).fraction);
+  assert.match(css, /\.ribbon-reveal\s*\{[^}]*transform-origin:\s*left center/);
+  assert.doesNotMatch(css, /\.ribbon-reverse\s+\.ribbon-reveal\s*\{[^}]*transform-origin/);
+  for (let progress = 0; progress <= 100; progress += 1) {
+    const setup = ribbon.geometry(progress, false);
+    const remove = ribbon.geometry(100 - progress, true);
+    assert.equal(setup.fraction, remove.fraction);
+    assert.equal(setup.marker, remove.marker);
+  }
 });
