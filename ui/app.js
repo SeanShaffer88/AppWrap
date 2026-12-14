@@ -6,6 +6,7 @@ const state = {
   step: 'welcome', busy: false, verbose: false, lastHealth: null,
   currentLanguage: 'en-US', currentTheme: 'classic', translations: {}, studioStep: 'package',
   fileBodies: {}, virtualPreview: null, installStart: 0,
+  ribbon: null, ribbonSimulation: false,
 };
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -550,7 +551,9 @@ function renderReady() {
   return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${state.request.components.length} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button secondary" type="button" data-action="back">Back</button><button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
 }
 function renderProgress() {
-  return shell('Installing', '<div class="progress-hero"><div class="progress-label"><span id="progress-stage">Preparing transaction…</span><strong id="progress-percent">0%</strong></div><progress id="install-progress" max="100" value="0" aria-label="Installation progress"></progress><p id="progress-detail" class="help">Files are verified and extracted in parallel. Do not close the installer.</p></div><div id="rollback-message" class="validation-result error" hidden></div>');
+  const label = state.ribbonSimulation ? 'Simulation progress' : 'Installation progress';
+  const ribbon = AppWrapRibbon.markup('install-progress', { label, percent: state.ribbon?.percent ?? 0 });
+  return shell(state.ribbonSimulation ? 'Simulating installation' : 'Installing', `<div class="progress-hero"><div class="progress-label"><span id="progress-stage" role="status">Preparing transaction…</span><strong id="progress-percent" aria-hidden="true">${state.ribbon?.percent ?? 0}%</strong></div>${ribbon}<p id="progress-detail" class="help">This shows completed steps, not time remaining.</p></div><div id="rollback-message" class="validation-result error" hidden></div>`);
 }
 function stepLabel(step) {
   return ({ verify: 'Verify payload', extract: 'Extract payload', files: 'Install files', integration: 'Windows integrations', actions: 'Custom actions', receipt: 'Receipt & ARP', uninstall: 'Uninstall', rollback: 'Rollback', finish: 'Finish actions' }[step] || step);
@@ -586,13 +589,16 @@ function renderFinish() {
   const success = summary?.success !== false;
   const dryRun = Boolean(summary?.isDryRun);
   const actions = finishActions();
+  const completionRibbon = !dryRun && state.ribbon?.completion
+    ? `<div class="ribbon-finish">${AppWrapRibbon.markup('install-progress-result', { percent: 100, complete: true })}</div>`
+    : '';
   const heroText = dryRun
     ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} — dry-run finished. Nothing was installed or changed.`
     : success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : summary?.rolledBack === true
       ? 'Setup rolled back the changes. Review the activity log for details.'
       : 'Setup did not complete. Review the error before trying again.';
   const title = dryRun ? 'Simulation complete' : success ? 'Installation complete' : 'Installation failed';
-  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${!success && summary?.failureMessage ? `<p class="error" role="alert">${escapeHtml(summary.failureMessage)}</p>` : ''}${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary && Number.isFinite(summary.installedFiles) ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
+  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${completionRibbon}${!success && summary?.failureMessage ? `<p class="error" role="alert">${escapeHtml(summary.failureMessage)}</p>` : ''}${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary && Number.isFinite(summary.installedFiles) ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
 }
 
 function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
@@ -628,6 +634,8 @@ function collectReviewChoices() {
 async function installOrPreview(simulate = false) {
   if (state.busy) return;
   collectReviewChoices();
+  state.ribbon = AppWrapRibbon.begin();
+  state.ribbonSimulation = simulate;
   if (simulate) {
     state.installStart = Date.now();
     state.lastHealth = null;
@@ -639,6 +647,8 @@ async function installOrPreview(simulate = false) {
     try {
       const summary = await invoke('preview_install', { request: { ...state.request, simulate: true }, publisherKey: state.publisherKey });
       state.lastSummary = summary;
+      state.ribbon = AppWrapRibbon.finish(state.ribbon, summary?.success);
+      $('health-dashboard').hidden = true;
       setStep('finish');
     } catch (error) {
       appendLog(errorMessage(error));
@@ -659,6 +669,8 @@ async function installOrPreview(simulate = false) {
     const { installer: _installer, ...request } = state.request;
     const summary = await invoke('start_install', { request: { ...request, installer: '', simulate: false }, publisherKey: state.publisherKey });
     state.lastSummary = summary;
+    state.ribbon = AppWrapRibbon.finish(state.ribbon, summary?.success);
+    $('health-dashboard').hidden = true;
     setStep('finish');
   } catch (error) {
     const failureMessage = errorMessage(error);
@@ -783,18 +795,23 @@ function appendLog(line) {
 function updateHealth(event) {
   if (!event) return;
   const type = event.type;
-  if (type === 'step_started') { $('progress-stage').textContent = event.label || event.step; appendLog(`step started: ${event.step}`); return; }
-  if (type === 'step_completed') { appendLog(`step complete: ${event.step}`); return; }
+  if (type === 'step_started') appendLog(`step started: ${event.step}`);
+  if (type === 'step_completed') appendLog(`step complete: ${event.step}`);
   if (type === 'item_simulated') { appendLog(`[dry-run] ${event.step}: ${event.operation} ${event.target}${event.bytes != null ? ` (${bytes(event.bytes)})` : ''}`); return; }
-  if (type === 'progress' && event.total) {
-    const percent = Math.round(((event.completed || 0) / event.total) * 100);
-    $('install-progress').value = percent;
-    $('progress-percent').textContent = `${percent}%`;
-    $('progress-stage').textContent = event.stage === 'extracted' ? 'Payload verified' : 'Extracting payload…';
-    $('progress-detail').textContent = `${event.completed} of ${event.total} entries`;
+  if (type === 'log') { appendLog(`${event.level || 'info'} ${event.message || ''}`); return; }
+  if (state.step !== 'progress') return;
+  if (type === 'step_started' || type === 'step_completed' || type === 'progress') {
+    state.ribbon = AppWrapRibbon.advance(state.ribbon || AppWrapRibbon.begin(), event);
+    AppWrapRibbon.paint($('install-progress'), state.ribbon.percent);
+    $('progress-percent').textContent = `${state.ribbon.percent}%`;
+    if (type === 'step_started') $('progress-stage').textContent = event.label || event.step;
+    const detail = state.ribbon.detail;
+    $('progress-detail').textContent = !detail ? 'This shows completed steps, not time remaining.'
+      : detail.kind === 'installed' ? (state.ribbonSimulation ? `${bytes(detail.done)} planned` : `${bytes(detail.done)} written`)
+      : state.ribbonSimulation ? `${detail.done} of ${detail.total} entries planned`
+      : `${bytes(detail.done)} of ${bytes(detail.total)} extracted`;
     return;
   }
-  if (type === 'log') { appendLog(`${event.level || 'info'} ${event.message || ''}`); return; }
   const health = event.health || event;
   const level = health.level || 'healthy';
   $('health-level').textContent = level === 'healthy' ? 'Healthy' : level === 'warning' ? 'Warning' : 'Action required';
@@ -802,10 +819,6 @@ function updateHealth(event) {
   const progress = health.progress || {};
   const percent = progress.total_bytes ? Math.round(((progress.processed_bytes || 0) / progress.total_bytes) * 100) : Math.round((progress.percent || 0) * 100);
   $('health-progress').value = percent;
-  $('install-progress').value = percent;
-  $('progress-percent').textContent = `${percent}%`;
-  $('progress-stage').textContent = health.stage || progress.stage || 'Installing…';
-  $('progress-detail').textContent = health.message || `${progress.files_completed || 0} of ${progress.files_total || 0} files complete`;
   $('health-elapsed').textContent = formatDuration(health.elapsed_seconds || (Date.now() - state.installStart) / 1000);
   $('health-throughput').textContent = `${((health.bytes_per_second || 0) / 1048576).toFixed(1)} MiB/s`;
   $('health-files').textContent = `${progress.files_completed || 0} / ${progress.files_total || 0}`;

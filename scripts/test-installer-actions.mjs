@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
+const ribbonSource = readFileSync(new URL('../ui/ribbon-progress.js', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
 const installer = source.slice(0, source.lastIndexOf('\ninitWindowChrome();'));
 assert.ok(installer.length > 0 && installer.length < source.length);
@@ -16,7 +17,7 @@ class Control {
   classList = { toggle() {} };
 }
 
-function fixture({ installError, publisherKeyError } = {}) {
+function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
   const calls = [];
   const nodes = new Map();
   const transient = ['install-directory', 'launch-after', 'verbose-install', 'installer-publisher-key', 'check-publisher-key', 'publisher-key-result'];
@@ -28,6 +29,9 @@ function fixture({ installError, publisherKeyError } = {}) {
     querySelector: (selector) => stepHeaders.find((node) => selector.includes('"' + node.dataset.step + '"')),
     querySelectorAll: () => stepHeaders,
   });
+  nodes.set('progress-stage', new Control({}));
+  nodes.set('progress-percent', new Control({}));
+  nodes.set('progress-detail', new Control({}));
   nodes.set('step-list', index);
   nodes.set('installer-step', new Control({ querySelectorAll: (selector) => selector === '[data-action]' ? buttons : [] }));
   for (const id of ['compiler-view', 'installer-view', 'installer-name', 'installer-version', 'installer-title', 'trust-card', 'installer-icon', 'installer-banner', 'health-dashboard', 'installer-log', 'log-output', 'compiler-status']) {
@@ -45,6 +49,7 @@ function fixture({ installError, publisherKeyError } = {}) {
     __TAURI__: { core: { invoke: async (command,args) => {
       calls.push([command, JSON.parse(JSON.stringify(args))]);
       if (command === 'start_install' && installError) throw new Error(installError);
+      if (command === 'start_install' && pendingInstall) return pendingInstall;
       if (command === 'verify_publisher_key' && publisherKeyError) throw new Error(publisherKeyError);
       return { success: true, installedFiles: args.request?.simulate ? 0 : 1 };
     } } },
@@ -67,6 +72,7 @@ function fixture({ installError, publisherKeyError } = {}) {
         .map((action) => new Control({ dataset: { action } }));
     },
   });
+  vm.runInContext(ribbonSource, context);
   vm.runInContext(installer + '\nrenderStep = () => { draw(state.step, state.request, state.verbose); wireStep(); };', context);
   const show = (install = {}) => {
     context.input = {
@@ -78,6 +84,7 @@ function fixture({ installError, publisherKeyError } = {}) {
   const click = (action) => buttons.find((button) => button.dataset.action === action).click();
   return {
     show, click, calls, nodes,
+    dispatch: (event) => { context.progressEvent = event; vm.runInContext('updateHealth(progressEvent)', context); },
     view: () => vm.runInContext('({step:state.step,busy:state.busy,html:renderFinish()})', context),
     selectScope: (i) => scopes[i].change(),
     addApproval: (id) => approved.push({ dataset: { approveAction: id } }),
@@ -212,4 +219,24 @@ test('editing the key clears the previous check for this window', async () => {
   const [command, args] = f.calls.at(-1);
   assert.equal(command, 'preview_install');
   assert.equal(args.publisherKey, null);
+});
+test('live Setup dispatch keeps verification and integration below completion', async () => {
+  let complete;
+  const pendingInstall = new Promise((resolve) => { complete = resolve; });
+  const f = fixture({ pendingInstall });
+  await f.show();
+  await toPath(f);
+  await f.click('next');
+  const installing = f.click('install');
+  f.dispatch({ type: 'step_started', step: 'extract', label: 'Extracting payload' });
+  f.dispatch({ type: 'progress', stage: 'extracted', completed: 1600, total: 1600 });
+  assert.equal(f.nodes.get('progress-percent').textContent, '64%');
+  assert.match(f.nodes.get('progress-detail').textContent, /KiB.*extracted/);
+  f.dispatch({ type: 'progress', stage: 'integrating', completed: 1600, total: 1600 });
+  assert.equal(f.nodes.get('progress-percent').textContent, '80%');
+  f.dispatch({ type: 'step_completed', step: 'receipt' });
+  assert.equal(f.nodes.get('progress-percent').textContent, '99%');
+  complete({ success: true, installedFiles: 1, installedBytes: 1600 });
+  await installing;
+  assert.match(f.view().html, /id="install-progress-result".*value="100"/);
 });
