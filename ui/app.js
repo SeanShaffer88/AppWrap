@@ -390,14 +390,18 @@ async function showInstaller(pkg) {
   for (const step of ['license', 'components', 'path', 'ready', 'progress', 'finish']) {
     $(`step-list`).querySelector(`[data-step="${step}"]`).hidden = step === 'license' ? !manifest.package?.license?.file : false;
   }
+  const scope = scopeValue(manifest.install.default_scope);
+  const directory = defaultInstallDirectory(manifest, scope);
+  const launch = manifest.install.launch_after_install ?? true;
   state.request = {
-    installer: '', installRoot: '', directory: (manifest.install.default_dir || '').replaceAll('{app.id}', manifest.package.id),
-    scope: scopeValue(manifest.install.default_scope), components: [...(defaultComponentIds(manifest) || [])],
+    installer: '', installRoot: directory, directory,
+    scope, components: [...(defaultComponentIds(manifest) || [])],
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcut.name, shortcut.default_enabled ?? true])),
-    createDesktop: true, createStartMenu: true, launchAfterInstall: manifest.install.launch_after_install ?? true,
-    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
+    createDesktop: true, createStartMenu: true, launchAfterInstall: launch,
+    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch, noLaunch: !launch, allowUntrusted: false,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
   };
+  state.step = 'welcome';
   setStep('welcome');
   await loadBranding(pkg.branding);
 }
@@ -419,6 +423,7 @@ function setStep(step) {
   const steps = availableSteps();
   const index = steps.indexOf(step);
   if (index < 0) return;
+  if (state.step === 'path' && step !== 'path') rememberInstallLocation();
   state.step = step;
   $('step-list').querySelectorAll('li').forEach((node) => {
     const nodeIndex = steps.indexOf(node.dataset.step);
@@ -544,18 +549,34 @@ function dependencyExplanation(component) {
   const missing = (component.depends_on || []).filter((id) => !state.request.components.includes(id));
   return missing.length ? `Requires: ${missing.join(', ')}` : 'Not available on this system';
 }
-function collectRequest() {
-  state.request.directory = $('install-directory').value.trim();
-  state.request.launchAfterInstall = $('launch-after').checked;
-  state.request.noLaunch = !$('launch-after').checked;
-  state.request.installRoot = state.request.directory;
+function rememberInstallLocation() {
+  const path = $('install-directory');
+  const launch = $('launch-after');
+  if (path) {
+    const fallback = defaultInstallDirectory(state.manifest, state.request.scope);
+    const directory = path.value.trim() || fallback;
+    state.request.directory = directory;
+    state.request.installRoot = directory;
+    state.request.overrideDirectory = directory !== fallback;
+  }
+  if (launch) {
+    state.request.launchAfterInstall = launch.checked;
+    state.request.launch = launch.checked;
+    state.request.noLaunch = !launch.checked;
+  }
+}
+function collectReviewChoices() {
+  // Welcome and Ready have different controls. Only approvals visible on
+  // the current page can be collected; a previous review cannot grant them.
   state.request.approvedActions = [...document.querySelectorAll('[data-approve-action]:checked')].map((node) => node.dataset.approveAction);
   state.request.approvedPlugins = [...document.querySelectorAll('[data-approve-plugin]:checked')].map((node) => node.dataset.approvePlugin);
-  state.verbose = $('verbose-install').checked;
+  const verbose = $('verbose-install');
+  if (verbose) state.verbose = verbose.checked;
+  state.request.verbose = state.verbose;
 }
 async function installOrPreview(simulate = false) {
   if (state.busy) return;
-  collectRequest();
+  collectReviewChoices();
   if (simulate) {
     state.installStart = Date.now();
     state.lastHealth = null;
@@ -581,7 +602,6 @@ async function installOrPreview(simulate = false) {
   $('health-dashboard').hidden = false;
   $('installer-log').hidden = false;
   $('log-output').textContent = '';
-  state.verbose = $('verbose-install')?.checked || state.verbose;
   setStep('progress');
   setBusy(true, 'Installing…');
   try {
@@ -657,6 +677,7 @@ function wireStep() {
   }
   if (state.step === 'path') {
     document.querySelectorAll('input[name="scope"]').forEach((node) => node.addEventListener('change', () => {
+      rememberInstallLocation();
       state.request.scope = node.value;
       if (!state.request.overrideDirectory) { state.request.directory = defaultInstallDirectory(state.manifest, state.request.scope); state.request.installRoot = state.request.directory; }
       renderStep();

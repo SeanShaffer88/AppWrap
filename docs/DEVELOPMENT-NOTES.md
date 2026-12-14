@@ -35,6 +35,12 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 - All four GitHub checks for each of #77, #78, and #79 passed on the reviewed trees. The merged trees match those trees. This is not qualification for an installed-app upgrade, rollback, or general-purpose PortableApps build.
 - Do not merge [#80](https://github.com/SeanShaffer88/AppWrap/pull/80) until uninstall protects files that are not part of the package. The fresh signed fixture does not cover user files inside the install folder. A successful fresh test must not override this hold. Exact ownership evidence and conservative cleanup are needed for current and older installations. Keep AppWrap's native all-users and published-predecessor checks separate.
 
+## Unreleased: Setup review and install controls
+
+- In a Windows 11 test without the separate C++ runtime, the signed Setup opened and reached Ready to install. Install did not change the fixture. The same UI read controls from the Location screen after it had removed them. Simulate on Welcome failed for the same reason.
+- Save the location and launch choice before leaving Location, and collect review approvals only where the controls exist. Check that Ready displays the same location sent to Rust. Retain an explicit custom location on scope change; recompute an untouched default. Simulate uses defaults and does not carry over approvals.
+- The JavaScript test checks what reaches the desktop command. It does not verify a native lifecycle or make the exact public 1.13.0 package safe to upgrade.
+
 ## 1. Repository & workflow basics
 
 - The session/development branch is fixed for the session
