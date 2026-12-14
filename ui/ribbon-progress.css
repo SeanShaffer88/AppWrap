@@ -1,0 +1,22 @@
+/* The same ribbon can wrap for install or unwind for a future interactive removal. */
+.ribbon-progress { position: relative; margin: 2px 0 5px; width: 100%; }
+.ribbon-art { display: grid; grid-template-columns: 42px minmax(0, 1fr) 42px; gap: 4px; align-items: center; }
+.ribbon-box { line-height: 0; }
+.ribbon-box svg { display: block; width: 100%; height: 42px; }
+.ribbon-track { display: block; width: 100%; height: 49px; }
+.ribbon-destination { opacity: .66; }
+.ribbon-complete .ribbon-destination { opacity: 1; }
+.ribbon-reveal { transform-box: fill-box; transform-origin: left center; transform: scaleX(var(--ribbon-fill, 0)); transition: transform 210ms ease-out; }
+.ribbon-reverse .ribbon-reveal { transform-origin: right center; }
+.ribbon-stitch { fill: none; stroke: #c4e4f0; stroke-width: .85; stroke-dasharray: 3 3; }
+.ribbon-back-stitch { stroke: #8db3ca; }
+.ribbon-native { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+.ribbon-finish .ribbon-art { grid-template-columns: 32px minmax(0, 1fr) 32px; }
+.ribbon-finish .ribbon-box svg, .ribbon-finish .ribbon-track { height: 32px; }
+@media (prefers-reduced-motion: reduce) {
+  .ribbon-reveal { transition: none; }
+}
+@media (forced-colors: active) {
+  .ribbon-progress .ribbon-art { display: none; }
+  .ribbon-native { position: static; inline-size: 100%; block-size: 12px; opacity: 1; }
+}
