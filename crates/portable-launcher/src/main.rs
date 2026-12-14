@@ -64,6 +64,7 @@ fn run_inner() -> std::io::Result<i32> {
     }
 
     let data = root.join("Data");
+    let profile = prepare_portable_profile(&data)?;
     let sessions = data.join("portable-sessions");
     fs::create_dir_all(&sessions)?;
     let job = ProcessJob::new()?;
@@ -82,15 +83,7 @@ fn run_inner() -> std::io::Result<i32> {
     let program_data = data.join("ProgramData");
     let temporary = data.join("Temp");
     let webview = data.join("WebView2");
-    let profile = data.join("Profile");
-    for directory in [
-        &roaming,
-        &local,
-        &program_data,
-        &temporary,
-        &webview,
-        &profile,
-    ] {
+    for directory in [&roaming, &local, &program_data, &temporary, &webview] {
         fs::create_dir_all(directory)?;
     }
 
@@ -146,6 +139,49 @@ fn run_inner() -> std::io::Result<i32> {
     let code = i32::try_from(code).unwrap_or(1);
     let cleanup_failed = guard.finish().is_err();
     Ok(if cleanup_failed && code == 0 { 1 } else { code })
+}
+
+/// WinForms file dialogs ask the Windows Shell for the per-user Desktop even
+/// when the dialog remembers a different directory. Our child USERPROFILE
+/// is package-local, so supply that directory before starting the child.
+#[cfg(any(windows, test))]
+fn prepare_portable_profile(data: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    ensure_plain_directory(data)?;
+    let profile = data.join("Profile");
+    ensure_plain_directory(&profile)?;
+    ensure_plain_directory(&profile.join("Desktop"))?;
+    Ok(profile)
+}
+
+#[cfg(any(windows, test))]
+fn ensure_plain_directory(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+
+    // Create no deeper path until the preceding component is checked. Never
+    // replace a user's file or create a Desktop through a profile junction.
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    let is_link = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let is_link = {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        is_link || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    if !metadata.is_dir() || is_link {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "portable profile needs an ordinary directory: {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(any(windows, test))]
@@ -423,5 +459,85 @@ mod tests {
         assert_eq!(value(contents, "created"), Some("1234"));
         assert_eq!(value(contents, "started"), Some("5678"));
         assert_eq!(value(contents, "missing"), None);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    fn root() -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "appwrap-profile-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn fresh_profile_creates_local_desktop_and_preserves_existing_files() {
+        let root = root();
+        let data = root.join("Data");
+        let profile = prepare_portable_profile(&data).unwrap();
+        let desktop = profile.join("Desktop");
+        assert_eq!(profile, data.join("Profile"));
+        assert!(desktop.is_dir());
+
+        let project = desktop.join("example.awproj");
+        fs::write(&project, "preserve").unwrap();
+        assert_eq!(prepare_portable_profile(&data).unwrap(), profile);
+        cleanup_ephemeral(&data).unwrap();
+        assert_eq!(fs::read_to_string(&project).unwrap(), "preserve");
+
+        fs::remove_file(project).unwrap();
+        fs::remove_file(data.join("portable-launcher.log")).unwrap();
+        fs::remove_dir(desktop).unwrap();
+        fs::remove_dir(profile).unwrap();
+        fs::remove_dir(data).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn conflicting_desktop_file_is_not_replaced() {
+        let root = root();
+        let data = root.join("Data");
+        let profile = data.join("Profile");
+        fs::create_dir_all(&profile).unwrap();
+        let desktop = profile.join("Desktop");
+        fs::write(&desktop, "preserve the colliding file").unwrap();
+        assert!(prepare_portable_profile(&data).is_err());
+        assert_eq!(
+            fs::read_to_string(&desktop).unwrap(),
+            "preserve the colliding file"
+        );
+        fs::remove_file(desktop).unwrap();
+        fs::remove_dir(profile).unwrap();
+        fs::remove_dir(data).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_profile_does_not_provision_external_desktop() {
+        use std::os::unix::fs::symlink;
+
+        let root = root();
+        let data = root.join("Data");
+        let profile = data.join("Profile");
+        let outside = root.join("Other");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &profile).unwrap();
+        assert!(prepare_portable_profile(&data).is_err());
+        assert!(!outside.join("Desktop").exists());
+        fs::remove_file(profile).unwrap();
+        fs::remove_dir(outside).unwrap();
+        fs::remove_dir(data).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }
