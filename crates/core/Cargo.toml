@@ -23,3 +23,6 @@ ed25519-dalek.workspace = true
 thiserror.workspace = true
 url.workspace = true
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

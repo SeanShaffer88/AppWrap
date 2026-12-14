@@ -207,6 +207,7 @@
     } catch (error) {
       if (project.draftId !== draftId) return false;
       if (error?.kind === 'conflict') return resolveConflict(path, kind, error);
+      if (error?.kind === 'publication_conflict') return resolvePublicationConflict(error, draftId);
       toast(describeFailure(error), true);
       return false;
     } finally {
@@ -214,6 +215,19 @@
       renderStatus();
       if (project.dirty) void writeDraft();
     }
+  }
+
+  function resolvePublicationConflict(error, draftId) {
+    return new Promise((resolve) => {
+      choose('Check the project file', `${errorMessage(error)}. Your edits are still open. Compare the files before you save to the same path again.`, [
+        ['cancel', 'Keep editing', 'secondary'],
+        ['copy', 'Save as a copy', 'primary'],
+      ], async (choice) => {
+        if (project.draftId !== draftId) { resolve(false); return; }
+        if (choice === 'copy') resolve(await saveAs());
+        else { void writeDraft(); resolve(false); }
+      });
+    });
   }
 
   function resolveConflict(path, kind, error) {

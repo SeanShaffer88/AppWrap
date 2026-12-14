@@ -7,9 +7,10 @@
 //!   the Studio build settings that are not part of the manifest;
 //! * dependable saves ([`ProjectStore::save`]): the new bytes are written to a
 //!   temporary file beside the target, flushed, read back, and checked before
-//!   they atomically replace the previous file, which therefore survives any
-//!   failure up to that point. The destination is checked again after staging;
-//!   a new path is published without replacing a file that appeared there;
+//!   publication. The destination is checked again after staging;
+//!   a new path is published without replacing a file that appeared there.
+//!   Windows updates verify the file actually displaced and retain it on a
+//!   conflict rather than replacing whatever occupies the project path again;
 //! * a small rotation of known-good copies of every verified save;
 //! * recovery drafts ([`ProjectStore::write_draft`]) kept apart from the saved
 //!   project, with secret-shaped fields removed;
@@ -18,7 +19,8 @@
 //! Everything lives under one recovery root (by default
 //! `%LOCALAPPDATA%\AppWrap\Recovery`, which follows the portable launcher's
 //! redirect), so nothing is written beside the user's project except the
-//! project file itself and its short-lived temporary.
+//! project file itself, its short-lived temporary, and a same-volume
+//! Windows replacement backup when the result cannot be confirmed.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -32,6 +34,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::integrity::sha256;
+
+#[cfg(windows)]
+mod windows_publish;
 
 /// Current project document schema.
 pub const PROJECT_SCHEMA: u32 = 1;
@@ -132,8 +137,7 @@ pub struct SaveReceipt {
     pub warnings: Vec<String>,
 }
 
-/// Why a save did not happen. Serialized for Studio so it can say exactly
-/// whether the latest edits were saved and what is still intact.
+/// Why a save did not complete or could not be confirmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveFailure {
@@ -151,6 +155,9 @@ pub struct SaveFailure {
 pub enum SaveFailureKind {
     /// The file changed on disk since it was opened or last saved.
     Conflict,
+    /// Windows started replacing the file, but the outcome could not be
+    /// confirmed. Do not offer the ordinary retry over the live path.
+    PublicationConflict,
     DiskFull,
     ReadOnly,
     /// The drive or folder is missing, disconnected, or not ready.
@@ -416,13 +423,15 @@ impl ProjectStore {
         check_save_target(path, expected)?;
         let staged = stage_verified_project(parent, path, &bytes)?;
         before_publish();
-        // Cover changes made during staging. This is not a compare-and-swap
-        // with the later OS replacement for an already existing file.
-        check_save_target(path, expected)?;
-        publish_staged_project(staged, path, expected.is_some())?;
+        let fingerprint = Fingerprint::of_bytes(&bytes, 0);
+        let mut warnings = publish_staged_project(staged, path, expected, &fingerprint)?
+            .into_iter()
+            .collect::<Vec<_>>();
         let saved_at_ms = now_ms();
-        let fingerprint = Fingerprint::of_bytes(&bytes, modified_ms(path).unwrap_or(saved_at_ms));
-        let mut warnings = Vec::new();
+        let fingerprint = Fingerprint {
+            modified_ms: modified_ms(path).unwrap_or(saved_at_ms),
+            ..fingerprint
+        };
         if let Err(error) = self.keep_known_good(path, &bytes, saved_at_ms) {
             warnings.push(format!(
                 "The project was saved, but a known-good copy could not be kept: {error}"
@@ -912,23 +921,36 @@ fn stage_verified_project(
 fn publish_staged_project(
     staged: tempfile::TempPath,
     path: &Path,
-    replace: bool,
-) -> Result<(), SaveFailure> {
-    if replace {
-        staged
-            .persist(path)
-            .map_err(|error| io_failure(path, &error.error, true))
-    } else {
-        // Do not fall back to a replacing move if the filesystem cannot
-        // provide a no-replace publication. A late arrival stays untouched.
-        staged.persist_noclobber(path).map_err(|error| {
-            if error.error.kind() == ErrorKind::AlreadyExists {
-                save_conflict(path, save_target(path).ok().flatten())
-            } else {
-                io_failure(path, &error.error, true)
-            }
-        })
+    expected: Option<&Fingerprint>,
+    _intended: &Fingerprint,
+) -> Result<Option<String>, SaveFailure> {
+    if let Some(_expected) = expected {
+        #[cfg(windows)]
+        return windows_publish::replace(staged, path, _expected, _intended, || {}, || {});
+        #[cfg(not(windows))]
+        {
+            // Cover changes made during staging. This is not a CAS.
+            check_save_target(path, expected)?;
+            return staged
+                .persist(path)
+                .map(|()| None)
+                .map_err(|error| io_failure(path, &error.error, true));
+        }
     }
+    check_save_target(path, None)?;
+    publish_new_project(staged, path).map(|()| None)
+}
+
+fn publish_new_project(staged: tempfile::TempPath, path: &Path) -> Result<(), SaveFailure> {
+    // Do not fall back to a replacing move if the filesystem cannot provide
+    // no-replace publication. A late arrival stays untouched.
+    staged.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == ErrorKind::AlreadyExists {
+            save_conflict(path, save_target(path).ok().flatten())
+        } else {
+            io_failure(path, &error.error, true)
+        }
+    })
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1160,6 +1182,7 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
 
     #[test]
@@ -1293,10 +1316,201 @@ mod tests {
         // production publication primitive, not that read, protects this file.
         let external = serialize_for(ProjectFileKind::Project, &project("a = 3")).unwrap();
         fs::write(&path, &external).unwrap();
-        let error = publish_staged_project(staged, &path, false).unwrap_err();
+        let error = publish_new_project(staged, &path).unwrap_err();
         assert_eq!(error.kind, SaveFailureKind::Conflict);
         assert_eq!(store.open(&path).unwrap().project, project("a = 3"));
         assert_eq!(fs::read(&path).unwrap(), external);
+    }
+
+    #[cfg(windows)]
+    fn one_windows_backup(folder: &Path, path: &Path) -> PathBuf {
+        let entries: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".appwrap-recovery-")
+            })
+            .collect();
+        assert_eq!(entries.len(), 1);
+        entries[0].path().join(path.file_name().unwrap())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_publication_keeps_the_late_version_and_does_not_replace_a_later_arrival() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("café & release.awproj");
+        let original = store
+            .save(&path, ProjectFileKind::Project, &project("first"), None)
+            .unwrap();
+        let intended = serialize_for(ProjectFileKind::Project, &project("Studio edit")).unwrap();
+        let late = serialize_for(ProjectFileKind::Project, &project("external edit")).unwrap();
+        let later =
+            serialize_for(ProjectFileKind::Project, &project("later external file")).unwrap();
+        let staged = stage_verified_project(&folder, &path, &intended).unwrap();
+        check_save_target(&path, Some(&original.fingerprint)).unwrap();
+
+        let error = windows_publish::replace(
+            staged,
+            &path,
+            &original.fingerprint,
+            &Fingerprint::of_bytes(&intended, 0),
+            || fs::write(&path, &late).unwrap(),
+            || {
+                assert_eq!(fs::read(&path).unwrap(), intended);
+                // Use a replacing move, not an edit to Studio's inode.
+                let incoming = folder.join("incoming.awproj");
+                fs::write(&incoming, &later).unwrap();
+                fs::rename(incoming, &path).unwrap();
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind, SaveFailureKind::PublicationConflict);
+        assert!(!error.previous_intact);
+        let backup = one_windows_backup(&folder, &path);
+        assert!(error.message.contains(&*backup.to_string_lossy()));
+        assert_eq!(fs::read(backup).unwrap(), late);
+        assert_eq!(fs::read(&path).unwrap(), later);
+        assert_eq!(store.known_good(&path).len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_publication_does_not_confirm_save_if_the_target_changes_after_replacement() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("demo.awproj");
+        let original = store
+            .save(&path, ProjectFileKind::Project, &project("first"), None)
+            .unwrap();
+        let original_bytes = fs::read(&path).unwrap();
+        let intended = serialize_for(ProjectFileKind::Project, &project("Studio edit")).unwrap();
+        let later =
+            serialize_for(ProjectFileKind::Project, &project("later external file")).unwrap();
+        let staged = stage_verified_project(&folder, &path, &intended).unwrap();
+
+        let error = windows_publish::replace(
+            staged,
+            &path,
+            &original.fingerprint,
+            &Fingerprint::of_bytes(&intended, 0),
+            || {},
+            || fs::write(&path, &later).unwrap(),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind, SaveFailureKind::PublicationConflict);
+        assert!(error.message.contains("did not match"));
+        assert_eq!(
+            fs::read(one_windows_backup(&folder, &path)).unwrap(),
+            original_bytes
+        );
+        assert_eq!(fs::read(&path).unwrap(), later);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_publication_leaves_a_locked_original_untouched() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let (_temp, store, folder) = setup();
+        let path = folder.join("demo.awproj");
+        let original = store
+            .save(&path, ProjectFileKind::Project, &project("first"), None)
+            .unwrap();
+        let original_bytes = fs::read(&path).unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let error = store
+            .save(
+                &path,
+                ProjectFileKind::Project,
+                &project("Studio edit"),
+                Some(&original.fingerprint),
+            )
+            .unwrap_err();
+        assert!(error.previous_intact);
+        drop(lock);
+        assert_eq!(fs::read(&path).unwrap(), original_bytes);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_publication_keeps_displaced_file_if_process_exits_before_verification() {
+        const CHILD_FOLDER: &str = "APPWRAP_SAVE_EXIT_TEST_FOLDER";
+        const EXIT_AFTER_REPLACEMENT: i32 = 37;
+        const FIXTURE_PREFIX: &str = "appwrap-save-exit-fixture-";
+        if let Some(folder) = std::env::var_os(CHILD_FOLDER) {
+            let folder = fs::canonicalize(folder).unwrap();
+            assert_eq!(
+                folder.parent().unwrap(),
+                fs::canonicalize(std::env::temp_dir()).unwrap(),
+            );
+            assert!(folder
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(FIXTURE_PREFIX));
+            let path = folder.join("demo.awproj");
+            let expected = save_target(&path).unwrap().unwrap();
+            let original = serialize_for(ProjectFileKind::Project, &project("first")).unwrap();
+            assert!(expected.same_content(&Fingerprint::of_bytes(&original, 0)));
+            let intended =
+                serialize_for(ProjectFileKind::Project, &project("Studio edit")).unwrap();
+            let staged = stage_verified_project(&folder, &path, &intended).unwrap();
+            windows_publish::replace(
+                staged,
+                &path,
+                &expected,
+                &Fingerprint::of_bytes(&intended, 0),
+                || {},
+                || std::process::exit(EXIT_AFTER_REPLACEMENT),
+            )
+            .unwrap();
+            panic!("process did not exit after Windows replaced the file");
+        }
+        let temp = tempfile::Builder::new()
+            .prefix(FIXTURE_PREFIX)
+            .tempdir()
+            .unwrap();
+        let folder = temp.path().to_owned();
+        let store = ProjectStore::new(folder.join("Recovery"));
+        let path = folder.join("demo.awproj");
+        store
+            .save(&path, ProjectFileKind::Project, &project("first"), None)
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "studio_project::tests::windows_publication_keeps_displaced_file_if_process_exits_before_verification",
+            ])
+            .env(CHILD_FOLDER, &folder)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(EXIT_AFTER_REPLACEMENT),
+            "{result:?}"
+        );
+        assert_eq!(
+            fs::read(one_windows_backup(&folder, &path)).unwrap(),
+            original
+        );
+        assert_eq!(store.open(&path).unwrap().project, project("Studio edit"));
+        assert_eq!(
+            store.known_good(&path).len(),
+            1,
+            "there was no verified save receipt"
+        );
     }
 
     #[test]

@@ -228,3 +228,28 @@ test('a stale overwrite dialog cannot save a different project draft to the old 
   assert.equal(app.project.state.dirty, true);
   assert.equal(app.get('manifest-editor').value, 'second project draft');
 });
+
+test('an uncertain Windows replacement keeps the draft, shows the recovery path, and offers no overwrite', async () => {
+  const backup = 'C:\\Fixture\\.appwrap-recovery-fixture\\one.awproj';
+  const app = studio({
+    studio_save_project: () => {
+      throw { kind: 'publication_conflict', message: `The previous file is at ${backup}`, previousIntact: false };
+    },
+  });
+  await app.project.openPath(path);
+  app.edit('keep this edit');
+  app.runTimer();
+  await tick();
+  const pending = app.project.save();
+  await tick();
+  const markup = app.get('modal-root').innerHTML;
+  assert.ok(markup.includes(backup));
+  assert.match(markup, /Save as a copy/);
+  assert.doesNotMatch(markup, /data-choice="overwrite"/);
+  app.choices[0].decide('cancel');
+  assert.equal(await pending, false);
+  assert.equal(app.get('manifest-editor').value, 'keep this edit');
+  assert.equal(app.project.state.dirty, true);
+  assert.equal(app.calls.some((x) => x.command === 'studio_discard_draft'), false);
+  assert.equal(app.calls.filter((x) => x.command === 'studio_save_project').length, 1);
+});
