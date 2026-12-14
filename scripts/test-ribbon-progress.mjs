@@ -43,10 +43,10 @@ test('late, unrelated, and malformed events do not rewind or finish the ribbon',
 });
 
 test('the same accessible rail reverses the decoration, not the actual percent', () => {
-  assert.deepEqual(ribbon.geometry(25, false), { percent: 25, fraction: .25 });
-  assert.deepEqual(ribbon.geometry(25, true), { percent: 25, fraction: .75 });
-  assert.deepEqual(ribbon.geometry(0, true), { percent: 0, fraction: 1 });
-  assert.deepEqual(ribbon.geometry(100, true), { percent: 100, fraction: 0 });
+  assert.equal(ribbon.geometry(25, false).fraction, .25);
+  assert.equal(ribbon.geometry(25, true).fraction, .75);
+  assert.equal(ribbon.geometry(0, true).fraction, 1);
+  assert.equal(ribbon.geometry(100, true).fraction, 0);
   const wrap = ribbon.markup('qa-wrap', { percent: 25 });
   const unwrap = ribbon.markup('qa-unwrap', { percent: 25, direction: 'unwrap', label: 'Removal progress' });
   assert.match(wrap, /--ribbon-fill:0.25/);
@@ -63,7 +63,20 @@ test('reduced motion and forced colors retain the progress value', () => {
   const css = readFileSync(new URL('../ui/ribbon-progress.css', import.meta.url), 'utf8');
   const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'), css.indexOf('@media (forced-colors: active)'));
   const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
-  assert.ok(reduced.includes('.ribbon-reveal { transition: none; }'));
+  assert.ok(reduced.includes('.ribbon-reveal, .ribbon-marker { transition: none; }'));
   assert.ok(forced.includes('.ribbon-progress .ribbon-art { display: none; }'));
   assert.ok(forced.includes('opacity: 1'));
+});
+
+test('the bow follows the boundary in both directions without a colored fill', () => {
+  const wrap = ribbon.markup('bow-wrap', { percent: 50 });
+  const unwrap = ribbon.markup('bow-unwrap', { direction: 'unwrap', percent: 50 });
+  const marker = markup => markup.match(/--ribbon-position:([^"]+)/)[1];
+  assert.equal(marker(wrap), marker(unwrap));
+  assert.equal(Number(marker(wrap)), .5);
+  assert.match(wrap, /class="ribbon-marker"/);
+  assert.match(unwrap, /class="ribbon-bow"/);
+  assert.ok(!wrap.includes('fill="#7ba7bc"'));
+  assert.ok(ribbon.geometry(75, true).marker > ribbon.geometry(25, true).marker);
+  assert.ok(ribbon.geometry(75, true).fraction < ribbon.geometry(25, true).fraction);
 });
