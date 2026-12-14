@@ -1,0 +1,78 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="AppWrap" Manufacturer="Sean Shaffer" Version="$(var.AppVersion)"
+           ProductCode="$(var.ProductCode)" UpgradeCode="{865B9E61-26D8-4688-B889-1BD8E46D88A1}"
+           Scope="perUser" InstallerVersion="500">
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of AppWrap is installed. This package did not change it." />
+    <Icon Id="AppWrapIcon" SourceFile="msi-icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppWrapIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/SeanShaffer88/AppWrap" />
+
+    <Launch Condition="Installed OR (Msix64 AND WindowsBuild &gt;= 22000 AND MsiNTProductType = 1)"
+            Message="AppWrap requires Windows 11 x64." />
+    <Launch Condition="Installed OR NOT ALLUSERS"
+            Message="Install AppWrap for the current user, not for all users." />
+    <Launch Condition="Installed OR NOT (LEGACYUSER64 OR LEGACYUSER32 OR LEGACYMACHINE64 OR LEGACYMACHINE32 OR LEGACYDEFAULT)"
+            Message="An older AppWrap EXE installation is present. Back up your projects and follow the MSI migration instructions before installing. This package will not change the older copy." />
+    <Property Id="LEGACYUSER64" Secure="yes">
+      <RegistrySearch Id="LegacyUser64" Root="HKCU" Bitness="always64"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\appwrap"
+                      Name="DisplayName" Type="raw" />
+    </Property>
+    <Property Id="LEGACYUSER32" Secure="yes">
+      <RegistrySearch Id="LegacyUser32" Root="HKCU" Bitness="always32"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\appwrap"
+                      Name="DisplayName" Type="raw" />
+    </Property>
+    <Property Id="LEGACYMACHINE64" Secure="yes">
+      <RegistrySearch Id="LegacyMachine64" Root="HKLM" Bitness="always64"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\appwrap"
+                      Name="DisplayName" Type="raw" />
+    </Property>
+    <Property Id="LEGACYMACHINE32" Secure="yes">
+      <RegistrySearch Id="LegacyMachine32" Root="HKLM" Bitness="always32"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\appwrap"
+                      Name="DisplayName" Type="raw" />
+    </Property>
+    <Property Id="LEGACYDEFAULT" Secure="yes">
+      <DirectorySearch Id="LegacyDefaultFile" Path="[LocalAppDataFolder]Programs\appwrap" Depth="0">
+        <FileSearch Name="AppWrap.exe" />
+      </DirectorySearch>
+    </Property>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="AppWrapMsiFolder" Name="AppWrap Studio">
+        <Directory Id="AppWrapDocs" Name="Docs" />
+        <Directory Id="AppWrapExamples" Name="Examples" />
+        <Directory Id="AppWrapAssets" Name="assets" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Studio" Title="AppWrap Studio" Level="1" AllowAbsent="no" AllowAdvertise="no">
+      <ComponentGroupRef Id="AppWrapManagedPayload" />
+      <ComponentRef Id="AppWrapStartLink" />
+    </Feature>
+    <Feature Id="DesktopShortcut" Title="Desktop shortcut" Level="1" AllowAdvertise="no">
+      <ComponentRef Id="AppWrapDesktopLink" />
+    </Feature>
+  </Package>
+  <Fragment>
+    <Component Id="AppWrapStartLink" Directory="ProgramMenuFolder" Guid="{F5EB2829-5398-4BF9-92ED-264CE560B258}" Bitness="always64">
+      <Shortcut Id="AppWrapStart" Name="AppWrap Studio" Target="[AppWrapMsiFolder]AppWrap.exe"
+                WorkingDirectory="AppWrapMsiFolder" Icon="AppWrapIcon" Advertise="no" />
+      <RegistryValue Root="HKCU" Key="Software\AppWrap\StudioMsi" Name="StartMenuShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Fragment>
+  <Fragment>
+    <Component Id="AppWrapDesktopLink" Directory="DesktopFolder" Guid="{15E3B6D0-F8D0-4962-832A-A7D42CFF85DF}" Bitness="always64">
+      <Shortcut Id="AppWrapDesktop" Name="AppWrap Studio" Target="[AppWrapMsiFolder]AppWrap.exe"
+                WorkingDirectory="AppWrapMsiFolder" Icon="AppWrapIcon" Advertise="no" />
+      <RegistryValue Root="HKCU" Key="Software\AppWrap\StudioMsi" Name="DesktopShortcut"
+                     Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+  </Fragment>
+</Wix>
