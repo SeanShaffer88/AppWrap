@@ -4,7 +4,7 @@
 .ribbon-box { line-height: 0; }
 .ribbon-box svg { display: block; width: 100%; height: 42px; }
 .ribbon-lane { display: block; min-width: 0; position: relative; }
-.ribbon-marker { position: absolute; inset: 0; pointer-events: none; transform: translateX(calc(var(--ribbon-position, .015) * 100%)); transition: transform 210ms ease-out; }
+.ribbon-marker { position: absolute; top: 0; bottom: 0; width: 0; left: calc(var(--ribbon-position, .015) * 100%); pointer-events: none; transition: left 210ms ease-out; }
 .ribbon-bow { display: block; position: absolute; left: 0; top: 7px; width: 28px; height: 29px; transform: translateX(-50%); }
 .ribbon-finish .ribbon-bow { top: 2px; width: 23px; height: 24px; }
 .ribbon-track { display: block; width: 100%; height: 49px; }
