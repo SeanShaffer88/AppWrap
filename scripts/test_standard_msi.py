@@ -21,8 +21,12 @@ class MsiAuthoring(unittest.TestCase):
         self.assertEqual(package.attrib["Scope"], "perUser")
         self.assertEqual(package.attrib["UpgradeCode"], "{" + str(msi.PRODUCT_UPGRADE_CODE).upper() + "}")
         self.assertEqual(package.find("w:MajorUpgrade", NS).attrib["Schedule"], "afterInstallInitialize")
-        searches = {(x.attrib["Root"], x.attrib["Bitness"]) for x in package.findall(".//w:RegistrySearch", NS)}
+        searches = {(x.attrib["Root"], x.attrib["Bitness"]) for x in package.findall(".//w:RegistrySearch", NS) if x.attrib["Id"].startswith("Legacy")}
         self.assertEqual(searches, {(hive, view) for hive in ("HKCU", "HKLM") for view in ("always32", "always64")})
+        build = package.find("w:Property[@Id='AW_OS_BUILD']/w:RegistrySearch", NS)
+        self.assertEqual(build.attrib["Name"], "CurrentBuildNumber")
+        self.assertEqual(build.attrib["Root"], "HKLM")
+        self.assertTrue(any("AW_OS_BUILD" in launch.attrib["Condition"] for launch in package.findall("w:Launch", NS)))
         self.assertEqual(tree.findall(".//w:CustomAction", NS), [])
         self.assertEqual(tree.findall(".//w:RemoveFile", NS), [])
         self.assertEqual({x.attrib["Target"] for x in tree.findall(".//w:Shortcut", NS)}, {"[AppWrapMsiFolder]AppWrap.exe"})
