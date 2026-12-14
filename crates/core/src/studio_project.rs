@@ -8,8 +8,8 @@
 //! * dependable saves ([`ProjectStore::save`]): the new bytes are written to a
 //!   temporary file beside the target, flushed, read back, and checked before
 //!   they atomically replace the previous file, which therefore survives any
-//!   failure up to that point; a save never silently overwrites a file that
-//!   changed on disk since it was opened;
+//!   failure up to that point. The destination is checked again after staging;
+//!   a new path is published without replacing a file that appeared there;
 //! * a small rotation of known-good copies of every verified save;
 //! * recovery drafts ([`ProjectStore::write_draft`]) kept apart from the saved
 //!   project, with secret-shaped fields removed;
@@ -361,17 +361,26 @@ impl ProjectStore {
 
     /// Saves `project` to `path`.
     ///
-    /// `expected` is the fingerprint the caller last opened or saved. When
-    /// the file on disk no longer matches it (or a file appeared where none
-    /// was expected) the save is refused with [`SaveFailureKind::Conflict`]
-    /// unless `overwrite_changed` is set after the author confirmed.
+    /// `expected` is the fingerprint the caller opened, saved, or explicitly
+    /// chose to replace. `None` always means create only. If the destination
+    /// changed, return its current fingerprint so any retry needs a new choice.
     pub fn save(
         &self,
         path: &Path,
         kind: ProjectFileKind,
         project: &StudioProject,
         expected: Option<&Fingerprint>,
-        overwrite_changed: bool,
+    ) -> Result<SaveReceipt, SaveFailure> {
+        self.save_before_publish(path, kind, project, expected, || {})
+    }
+
+    fn save_before_publish(
+        &self,
+        path: &Path,
+        kind: ProjectFileKind,
+        project: &StudioProject,
+        expected: Option<&Fingerprint>,
+        before_publish: impl FnOnce(),
     ) -> Result<SaveReceipt, SaveFailure> {
         validate_project(project)
             .map_err(|message| failure(SaveFailureKind::Invalid, path, true, &message))?;
@@ -384,30 +393,6 @@ impl ProjectStore {
                 true,
                 "the project is larger than 8 MiB",
             ));
-        }
-        if !overwrite_changed {
-            let current = match read_capped(path) {
-                Ok((bytes, modified)) => Some(Fingerprint::of_bytes(&bytes, modified)),
-                Err(error) if error.kind == SaveFailureKind::Unavailable && !path.exists() => None,
-                Err(error) => return Err(error),
-            };
-            let conflict = match (expected, &current) {
-                (Some(expected), Some(current)) => !expected.same_content(current),
-                (None, Some(_)) | (Some(_), None) => true,
-                (None, None) => false,
-            };
-            if conflict {
-                return Err(SaveFailure {
-                    kind: SaveFailureKind::Conflict,
-                    message: format!(
-                        "{} changed or was moved since it was opened; your edits were not saved",
-                        path.display()
-                    ),
-                    path: path.to_string_lossy().into_owned(),
-                    previous_intact: current.is_some(),
-                    current,
-                });
-            }
         }
         let parent = path
             .parent()
@@ -428,7 +413,13 @@ impl ProjectStore {
                 "the project folder is missing or its drive is disconnected",
             ));
         }
-        write_verified_replace(path, &bytes)?;
+        check_save_target(path, expected)?;
+        let staged = stage_verified_project(parent, path, &bytes)?;
+        before_publish();
+        // Cover changes made during staging. This is not a compare-and-swap
+        // with the later OS replacement for an already existing file.
+        check_save_target(path, expected)?;
+        publish_staged_project(staged, path, expected.is_some())?;
         let saved_at_ms = now_ms();
         let fingerprint = Fingerprint::of_bytes(&bytes, modified_ms(path).unwrap_or(saved_at_ms));
         let mut warnings = Vec::new();
@@ -853,26 +844,91 @@ fn modified_ms(path: &Path) -> Option<u64> {
         .map(|duration| duration.as_millis() as u64)
 }
 
-/// Writes `bytes` beside `path`, flushes, reads back and compares, then
-/// atomically replaces `path`. Any failure leaves `path` untouched.
-fn write_verified_replace(path: &Path, bytes: &[u8]) -> Result<(), SaveFailure> {
-    let temporary = temporary_sibling(path);
-    let cleanup = |error: SaveFailure| {
-        let _ = fs::remove_file(&temporary);
-        error
-    };
-    write_synced(&temporary, bytes).map_err(|error| cleanup(io_failure(path, &error, true)))?;
-    let readback = fs::read(&temporary).map_err(|error| cleanup(io_failure(path, &error, true)))?;
+fn save_target(path: &Path) -> Result<Option<Fingerprint>, SaveFailure> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let (bytes, modified) = read_capped(path)?;
+            Ok(Some(Fingerprint::of_bytes(&bytes, modified)))
+        }
+        Ok(_) => Err(failure(
+            SaveFailureKind::Invalid,
+            path,
+            true,
+            "choose a regular project file, not a folder or link",
+        )),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_failure(path, &error, true)),
+    }
+}
+
+fn save_conflict(path: &Path, current: Option<Fingerprint>) -> SaveFailure {
+    SaveFailure {
+        kind: SaveFailureKind::Conflict,
+        message: format!(
+            "{} changed, appeared, or moved before it could be saved",
+            path.display()
+        ),
+        path: path.to_string_lossy().into_owned(),
+        previous_intact: current.is_some(),
+        current,
+    }
+}
+
+fn check_save_target(path: &Path, expected: Option<&Fingerprint>) -> Result<(), SaveFailure> {
+    let current = save_target(path)?;
+    match (expected, current.as_ref()) {
+        (Some(expected), Some(current)) if expected.same_content(current) => Ok(()),
+        (None, None) => Ok(()),
+        _ => Err(save_conflict(path, current)),
+    }
+}
+
+fn stage_verified_project(
+    parent: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<tempfile::TempPath, SaveFailure> {
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".appwrap-save-")
+        .tempfile_in(parent)
+        .map_err(|error| io_failure(path, &error, true))?;
+    temporary
+        .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| io_failure(path, &error, true))?;
+    let staged = temporary.into_temp_path();
+    let readback = fs::read(&staged).map_err(|error| io_failure(path, &error, true))?;
     if readback != bytes {
-        return Err(cleanup(failure(
+        return Err(failure(
             SaveFailureKind::VerifyFailed,
             path,
             true,
             "the saved bytes did not read back correctly; the previous file was kept",
-        )));
+        ));
     }
-    fs::rename(&temporary, path).map_err(|error| cleanup(io_failure(path, &error, true)))?;
-    Ok(())
+    Ok(staged)
+}
+
+fn publish_staged_project(
+    staged: tempfile::TempPath,
+    path: &Path,
+    replace: bool,
+) -> Result<(), SaveFailure> {
+    if replace {
+        staged
+            .persist(path)
+            .map_err(|error| io_failure(path, &error.error, true))
+    } else {
+        // Do not fall back to a replacing move if the filesystem cannot
+        // provide a no-replace publication. A late arrival stays untouched.
+        staged.persist_noclobber(path).map_err(|error| {
+            if error.error.kind() == ErrorKind::AlreadyExists {
+                save_conflict(path, save_target(path).ok().flatten())
+            } else {
+                io_failure(path, &error.error, true)
+            }
+        })
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1075,13 +1131,7 @@ mod tests {
         let (_temp, store, folder) = setup();
         let path = folder.join("demo.awproj");
         let first = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap();
         let opened = store.open(&path).unwrap();
         assert_eq!(opened.kind, ProjectFileKind::Project);
@@ -1095,7 +1145,6 @@ mod tests {
                     ProjectFileKind::Project,
                     &project(&format!("a = {}", index + 2)),
                     Some(&expected),
-                    false,
                 )
                 .unwrap();
             expected = receipt.fingerprint;
@@ -1118,13 +1167,7 @@ mod tests {
         let (_temp, store, folder) = setup();
         let path = folder.join("demo.awproj");
         let receipt = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap();
         fs::write(&path, b"{\"appwrapProject\":1,\"manifest\":{\"format\":\"toml\",\"text\":\"changed elsewhere\"}}").unwrap();
         let before = fs::read(&path).unwrap();
@@ -1134,21 +1177,20 @@ mod tests {
                 ProjectFileKind::Project,
                 &project("a = 2"),
                 Some(&receipt.fingerprint),
-                false,
             )
             .unwrap_err();
         assert_eq!(error.kind, SaveFailureKind::Conflict);
         assert!(error.previous_intact);
         assert!(error.current.is_some());
         assert_eq!(fs::read(&path).unwrap(), before);
-        // After the author confirms, the overwrite goes through.
+        // Approval applies to the newly reported fingerprint, not any file
+        // that might occupy this path later.
         store
             .save(
                 &path,
                 ProjectFileKind::Project,
                 &project("a = 2"),
-                Some(&receipt.fingerprint),
-                true,
+                error.current.as_ref(),
             )
             .unwrap();
         assert_eq!(store.open(&path).unwrap().project, project("a = 2"));
@@ -1160,16 +1202,101 @@ mod tests {
         let path = folder.join("taken.awproj");
         fs::write(&path, b"existing").unwrap();
         let error = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap_err();
         assert_eq!(error.kind, SaveFailureKind::Conflict);
         assert_eq!(fs::read(&path).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn save_preserves_an_external_edit_after_staging() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("same.awproj");
+        let receipt = store
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
+            .unwrap();
+        let external = serialize_for(ProjectFileKind::Project, &project("a = 3")).unwrap();
+        let error = store
+            .save_before_publish(
+                &path,
+                ProjectFileKind::Project,
+                &project("a = 2"),
+                Some(&receipt.fingerprint),
+                || fs::write(&path, &external).unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, SaveFailureKind::Conflict);
+        assert_eq!(store.open(&path).unwrap().project, project("a = 3"));
+        assert_eq!(store.known_good(&path).len(), 1);
+        assert!(!fs::read_dir(&folder).unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".appwrap-save-")
+        }));
+    }
+
+    #[test]
+    fn previously_confirmed_overwrite_does_not_cover_a_newer_edit() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("same.awproj");
+        let disk = serialize_for(ProjectFileKind::Project, &project("a = 1")).unwrap();
+        fs::write(&path, disk).unwrap();
+        let first_conflict = store
+            .save(&path, ProjectFileKind::Project, &project("a = 2"), None)
+            .unwrap_err();
+        assert_eq!(first_conflict.kind, SaveFailureKind::Conflict);
+        let approved = first_conflict.current.unwrap();
+        let changed = serialize_for(ProjectFileKind::Project, &project("a = 3")).unwrap();
+        let error = store
+            .save_before_publish(
+                &path,
+                ProjectFileKind::Project,
+                &project("a = 2"),
+                Some(&approved),
+                || fs::write(&path, &changed).unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, SaveFailureKind::Conflict);
+        assert_ne!(error.current.unwrap().sha256, approved.sha256);
+        assert_eq!(fs::read(&path).unwrap(), changed);
+    }
+
+    #[test]
+    fn save_as_reports_a_file_created_while_staging() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("new.awproj");
+        let existing = serialize_for(ProjectFileKind::Project, &project("a = 1")).unwrap();
+        let error = store
+            .save_before_publish(
+                &path,
+                ProjectFileKind::Project,
+                &project("a = 2"),
+                None,
+                || {
+                    fs::write(&path, &existing).unwrap();
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, SaveFailureKind::Conflict);
+        assert_eq!(fs::read(&path).unwrap(), existing);
+        assert!(store.known_good(&path).is_empty());
+    }
+
+    #[test]
+    fn save_as_publication_cannot_clobber_a_file_created_after_the_final_check() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("new.awproj");
+        let staged = stage_verified_project(&folder, &path, b"staged draft").unwrap();
+        check_save_target(&path, None).unwrap();
+        // Another writer takes the name after the last destination read. The
+        // production publication primitive, not that read, protects this file.
+        let external = serialize_for(ProjectFileKind::Project, &project("a = 3")).unwrap();
+        fs::write(&path, &external).unwrap();
+        let error = publish_staged_project(staged, &path, false).unwrap_err();
+        assert_eq!(error.kind, SaveFailureKind::Conflict);
+        assert_eq!(store.open(&path).unwrap().project, project("a = 3"));
+        assert_eq!(fs::read(&path).unwrap(), external);
     }
 
     #[test]
@@ -1177,13 +1304,7 @@ mod tests {
         let (_temp, store, folder) = setup();
         let path = folder.join("gone").join("demo.awproj");
         let error = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap_err();
         assert_eq!(error.kind, SaveFailureKind::Unavailable);
         assert!(error.previous_intact);
@@ -1205,7 +1326,6 @@ mod tests {
                 ProjectFileKind::Manifest,
                 &edited,
                 Some(&opened.fingerprint),
-                false,
             )
             .unwrap();
         assert_eq!(
@@ -1232,13 +1352,7 @@ mod tests {
         let (_temp, store, folder) = setup();
         let path = folder.join("demo.awproj");
         let saved = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap();
         let mut edited = project("a = 2");
         edited.studio = serde_json::json!({
@@ -1275,13 +1389,7 @@ mod tests {
         let (_temp, store, folder) = setup();
         let path = folder.join("demo.awproj");
         let saved = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap();
         store
             .write_draft(Draft {
@@ -1301,7 +1409,6 @@ mod tests {
                 ProjectFileKind::Project,
                 &project("newer saved work"),
                 Some(&saved.fingerprint),
-                false,
             )
             .unwrap();
         let (candidates, _) = store.recoverable_drafts();
@@ -1315,13 +1422,7 @@ mod tests {
         let (_temp, store, folder) = setup();
         let path = folder.join("demo.awproj");
         let initial = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap();
         for (id, text) in [("editor-a", "a = 2"), ("editor-b", "a = 3")] {
             store
@@ -1344,7 +1445,6 @@ mod tests {
                 ProjectFileKind::Project,
                 &project("a = 2"),
                 Some(&initial.fingerprint),
-                false,
             )
             .unwrap();
         store.discard_draft("editor-a").unwrap();
@@ -1361,13 +1461,7 @@ mod tests {
         let path = folder.join("demo.awproj");
         let moved = folder.join("moved.awproj");
         let initial = store
-            .save(
-                &path,
-                ProjectFileKind::Project,
-                &project("first"),
-                None,
-                false,
-            )
+            .save(&path, ProjectFileKind::Project, &project("first"), None)
             .unwrap();
         fs::rename(&path, &moved).unwrap();
         let error = store
@@ -1376,7 +1470,6 @@ mod tests {
                 ProjectFileKind::Project,
                 &project("edit"),
                 Some(&initial.fingerprint),
-                false,
             )
             .unwrap_err();
         assert_eq!(error.kind, SaveFailureKind::Conflict);
@@ -1406,13 +1499,7 @@ mod tests {
             .unwrap();
         let same = folder.join("same.awproj");
         store
-            .save(
-                &same,
-                ProjectFileKind::Project,
-                &project("a = 1"),
-                None,
-                false,
-            )
+            .save(&same, ProjectFileKind::Project, &project("a = 1"), None)
             .unwrap();
         store
             .write_draft(draft(
