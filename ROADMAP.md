@@ -153,6 +153,12 @@ Protect the author’s work separately from installer rollback. A power outage m
 - **Offer recovery on the next launch.** Show the recovered draft and the last saved version. Let the user review changes, reopen the draft, or save it as a copy. Never overwrite a newer project file without asking. Do not copy private signing keys or secret inputs into drafts.
 - **Keep unfinished builds separate.** Build in a temporary location and replace an output only after its checks pass. Keep the last verified package and its build record. When a build was interrupted, show the failed step and offer a safe retry. Never automatically rerun scripts, sign artifacts, or publish.
 
+**Status (draft):** The current change separates Save from Build. Save checks the bytes before it reports success. Edits made during Save stay unsaved and get a separate recovery copy. Each Studio window keeps its own copy. Save does not replace a project that moved or changed on disk unless the author confirms it.
+
+The compiler checks the installer before it publishes it. If it cannot save the new build record, it leaves the previous installer in place. If it cannot replace the installer, it tries to put back the previous record. If that does not work, it keeps the backup and stops another build from using the same output. Studio reports a build with an unknown result without changing its files.
+
+Still open: compare a draft with the saved version, qualify safe recovery of an installer and its matching build record as one unit, and run the native Windows checks below.
+
 **Release check:** Confirm that Ctrl+S saves from both the code editor and a normal field without starting a build. Then stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
 
 ### Fail-safe installs and upgrades
