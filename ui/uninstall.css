@@ -19,3 +19,6 @@ button { min-inline-size: 5.5rem; padding: .45rem .75rem; font: inherit; }
 @media (prefers-reduced-motion: reduce) {
   #removal-progress:indeterminate { visibility: hidden; }
 }
+
+.skip-link:not(:focus) { position: absolute; left: -10000px; }
+.skip-link:focus { display: inline-block; margin: .65rem 1.3rem 0; }
