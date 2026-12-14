@@ -20,11 +20,14 @@
 //! redirect), so nothing is written beside the user's project except the
 //! project file itself and its short-lived temporary.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -224,7 +227,7 @@ pub struct RecoveryStatus {
     pub interrupted_builds: Vec<InterruptedBuild>,
 }
 
-/// Journal of a build in progress. Present on disk only while it runs.
+/// Last recorded state of one build. An abandoned build leaves its record for review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildJournal {
@@ -233,6 +236,46 @@ pub struct BuildJournal {
     pub pid: u32,
     pub started_at_ms: u64,
     pub phase: String,
+    /// Legacy output-keyed journals have no attempt ID and are report-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+}
+
+/// In-process ownership of a single build record. Dropping it gives up active
+/// ownership but leaves the record for review. Only a verified finish removes it.
+#[derive(Debug)]
+pub struct BuildAttempt {
+    id: String,
+    path: PathBuf,
+    journal: BuildJournal,
+}
+
+static ACTIVE_BUILD_ATTEMPTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn active_build_attempts() -> MutexGuard<'static, BTreeSet<String>> {
+    ACTIVE_BUILD_ATTEMPTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Drop for BuildAttempt {
+    fn drop(&mut self) {
+        active_build_attempts().remove(&self.id);
+    }
+}
+
+fn valid_attempt_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn journal_io(path: &Path, source: std::io::Error) -> crate::Error {
+    crate::Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -576,54 +619,86 @@ impl ProjectStore {
         self.root.join("builds")
     }
 
-    fn journal_path(&self, output: &Path) -> PathBuf {
+    fn legacy_journal_path(&self, output: &Path) -> PathBuf {
         self.builds_dir()
             .join(format!("{}.json", project_key(output)))
     }
 
-    /// Records that a build of `output` started in this process.
-    pub fn begin_build(&self, output: &Path) -> crate::Result<BuildJournal> {
-        let journal = BuildJournal {
-            schema: PROJECT_SCHEMA,
-            output: output.to_string_lossy().into_owned(),
-            pid: std::process::id(),
-            started_at_ms: now_ms(),
-            phase: "starting".into(),
-        };
-        self.write_journal(&journal)?;
-        Ok(journal)
+    fn attempt_journal_path(&self, id: &str) -> PathBuf {
+        self.builds_dir().join(format!("attempt-{id}.json"))
     }
 
-    pub fn update_build_phase(&self, journal: &mut BuildJournal, phase: &str) -> crate::Result<()> {
-        journal.phase = phase.chars().take(64).collect();
-        self.write_journal(journal)
-    }
-
-    /// Clears the journal once the build finished, successfully or with a
-    /// reported error. Only a crash or power loss leaves a journal behind.
-    pub fn end_build(&self, journal: &BuildJournal) {
-        let _ = fs::remove_file(self.journal_path(Path::new(&journal.output)));
-    }
-
-    fn write_journal(&self, journal: &BuildJournal) -> crate::Result<()> {
+    /// Create and flush a record before the caller starts compiling. A second
+    /// build of the same destination gets a separate record, not a shared slot.
+    pub fn begin_build(&self, output: &Path) -> crate::Result<BuildAttempt> {
         let directory = self.builds_dir();
-        fs::create_dir_all(&directory).map_err(|source| crate::Error::Io {
-            path: directory,
-            source,
-        })?;
-        let target = self.journal_path(Path::new(&journal.output));
-        atomic_write(&target, &serde_json::to_vec_pretty(journal)?).map_err(|source| {
-            crate::Error::Io {
-                path: target,
-                source,
-            }
-        })
+        fs::create_dir_all(&directory).map_err(|source| journal_io(&directory, source))?;
+        let mut token = [0; 16];
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut token)
+            .map_err(|error| {
+                crate::Error::message(format!("Cannot make a build attempt ID: {error}"))
+            })?;
+        let id = hex::encode(token);
+        if !active_build_attempts().insert(id.clone()) {
+            return Err(crate::Error::message("Build attempt ID is already active"));
+        }
+        let attempt = BuildAttempt {
+            path: self.attempt_journal_path(&id),
+            journal: BuildJournal {
+                schema: PROJECT_SCHEMA,
+                output: output.to_string_lossy().into_owned(),
+                pid: std::process::id(),
+                started_at_ms: now_ms(),
+                phase: "starting".into(),
+                attempt_id: Some(id.clone()),
+            },
+            id,
+        };
+        // write_synced uses create_new; an existing journal can never be replaced
+        // here. On write failure compilation does not start.
+        let bytes = serde_json::to_vec_pretty(&attempt.journal)?;
+        write_synced(&attempt.path, &bytes).map_err(|source| journal_io(&attempt.path, source))?;
+        Ok(attempt)
     }
 
-    /// Reports journals from another process. A process ID and an output
-    /// path do not prove that the owner exited or that its files are ours
-    /// to alter. Keep the journal and all files until recovery can verify
-    /// ownership and the last completed installer/receipt pair.
+    fn verify_attempt(&self, attempt: &BuildAttempt) -> crate::Result<()> {
+        if attempt.path != self.attempt_journal_path(&attempt.id) {
+            return Err(crate::Error::message(
+                "Build attempt belongs to a different recovery store",
+            ));
+        }
+        let (bytes, _) =
+            read_capped(&attempt.path).map_err(|error| crate::Error::message(error.to_string()))?;
+        let recorded: BuildJournal = serde_json::from_slice(&bytes)?;
+        if recorded != attempt.journal {
+            return Err(crate::Error::message(
+                "Build record changed; it was left for review",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn update_build_phase(&self, attempt: &mut BuildAttempt, phase: &str) -> crate::Result<()> {
+        self.verify_attempt(attempt)?;
+        let mut next = attempt.journal.clone();
+        next.phase = phase.chars().take(64).collect();
+        atomic_write(&attempt.path, &serde_json::to_vec_pretty(&next)?)
+            .map_err(|source| journal_io(&attempt.path, source))?;
+        attempt.journal = next;
+        Ok(())
+    }
+
+    /// Clear only this owner's verified record. A missing or changed record
+    /// cannot authorize deleting any other attempt's work.
+    pub fn end_build(&self, attempt: BuildAttempt) -> crate::Result<()> {
+        self.verify_attempt(&attempt)?;
+        fs::remove_file(&attempt.path).map_err(|source| journal_io(&attempt.path, source))
+    }
+
+    /// Reports records not owned by an active attempt in this process. A process
+    /// ID does not prove that a record is live, even when Windows reuses our ID.
+    /// Discovery remains read-only; it does not claim any files were recovered.
     pub fn recover_interrupted_builds(&self) -> Vec<InterruptedBuild> {
         let mut recovered = Vec::new();
         let Ok(entries) = fs::read_dir(self.builds_dir()) else {
@@ -631,7 +706,9 @@ impl ProjectStore {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            if path.extension().and_then(|value| value.to_str()) != Some("json")
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
                 continue;
             }
             let Some(journal) = read_capped(&path)
@@ -640,15 +717,29 @@ impl ProjectStore {
             else {
                 continue;
             };
-            if journal.schema != PROJECT_SCHEMA
-                || journal.pid == std::process::id()
-                || path != self.journal_path(Path::new(&journal.output))
-            {
+            if journal.schema != PROJECT_SCHEMA {
                 continue;
             }
-            recovered.push(report_build(journal));
+            let has_expected_path = match journal.attempt_id.as_deref() {
+                Some(id) => {
+                    valid_attempt_id(id)
+                        && path == self.attempt_journal_path(id)
+                        && !active_build_attempts().contains(id)
+                }
+                None => path == self.legacy_journal_path(Path::new(&journal.output)),
+            };
+            if has_expected_path {
+                recovered.push(report_build(journal));
+            }
         }
-        recovered.sort_by_key(|item| std::cmp::Reverse(item.journal.started_at_ms));
+        recovered.sort_by(|left, right| {
+            right
+                .journal
+                .started_at_ms
+                .cmp(&left.journal.started_at_ms)
+                .then_with(|| left.journal.attempt_id.cmp(&right.journal.attempt_id))
+                .then_with(|| left.journal.output.cmp(&right.journal.output))
+        });
         recovered
     }
 
@@ -1352,9 +1443,10 @@ mod tests {
             output: output.to_string_lossy().into_owned(),
             pid: u32::MAX - 7,
             started_at_ms: 1,
+            attempt_id: None,
             phase: "signing".into(),
         };
-        store.write_journal(&journal).unwrap();
+        write_legacy_journal(&store, &journal);
         let work = folder.join(format!(".appwrap-{}-123.payload", journal.pid));
         let other = folder.join(".appwrap-1-123.payload");
         fs::write(&work, b"partial").unwrap();
@@ -1373,7 +1465,7 @@ mod tests {
         assert_eq!(fs::read(backup).unwrap(), b"previous installer");
         assert_eq!(fs::read(work).unwrap(), b"partial");
         assert_eq!(fs::read(other).unwrap(), b"someone else's");
-        assert!(store.journal_path(&output).is_file());
+        assert!(store.legacy_journal_path(&output).is_file());
     }
 
     #[test]
@@ -1386,9 +1478,10 @@ mod tests {
             output: output.to_string_lossy().into_owned(),
             pid: u32::MAX - 9,
             started_at_ms: 1,
+            attempt_id: None,
             phase: "writing-receipt".into(),
         };
-        store.write_journal(&journal).unwrap();
+        write_legacy_journal(&store, &journal);
         let backup = folder.join(format!(".Setup.exe.appwrap-backup-{}", journal.pid));
         fs::write(&backup, b"previous installer").unwrap();
         let build = store.recover_interrupted_builds().remove(0);
@@ -1398,14 +1491,149 @@ mod tests {
         assert!(backup.exists());
     }
 
+    fn write_legacy_journal(store: &ProjectStore, journal: &BuildJournal) {
+        fs::create_dir_all(store.builds_dir()).unwrap();
+        atomic_write(
+            &store.legacy_journal_path(Path::new(&journal.output)),
+            &serde_json::to_vec_pretty(journal).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn concurrent_same_output_builds_keep_separate_on_disk_journals() {
+        let (_temp, store, folder) = setup();
+        let output = folder.join("Setup.exe");
+        let mut first = store.begin_build(&output).unwrap();
+        let _second = store.begin_build(&output).unwrap();
+        store.update_build_phase(&mut first, "signing").unwrap();
+
+        let phases: Vec<_> = fs::read_dir(store.builds_dir())
+            .unwrap()
+            .map(|entry| {
+                serde_json::from_slice::<BuildJournal>(&fs::read(entry.unwrap().path()).unwrap())
+                    .unwrap()
+                    .phase
+            })
+            .collect();
+        assert_eq!(phases.len(), 2);
+        assert!(phases.iter().any(|phase| phase == "signing"));
+        assert!(phases.iter().any(|phase| phase == "starting"));
+    }
+
     #[test]
     fn current_process_build_is_not_treated_as_interrupted() {
         let (_temp, store, folder) = setup();
         let mut journal = store.begin_build(&folder.join("Setup.exe")).unwrap();
         store.update_build_phase(&mut journal, "signing").unwrap();
         assert!(store.recover_interrupted_builds().is_empty());
-        store.end_build(&journal);
-        assert!(!store.journal_path(&folder.join("Setup.exe")).exists());
+        let path = journal.path.clone();
+        store.end_build(journal).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn finishing_one_build_cannot_hide_an_abandoned_same_output_attempt() {
+        let (_temp, store, folder) = setup();
+        let output = folder.join("Setup.exe");
+        fs::write(&output, b"existing installer").unwrap();
+        let first = store.begin_build(&output).unwrap();
+        let mut second = store.begin_build(&output).unwrap();
+        let second_path = second.path.clone();
+        let second_id = second.id.clone();
+        store
+            .update_build_phase(&mut second, "writing-receipt")
+            .unwrap();
+
+        store.end_build(first).unwrap();
+        assert!(second_path.is_file());
+        assert!(store.recover_interrupted_builds().is_empty());
+
+        // A task can stop even while its process (and PID) is still current.
+        drop(second);
+        let recovery = store.recover_interrupted_builds();
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(
+            recovery[0].journal.attempt_id.as_deref(),
+            Some(second_id.as_str())
+        );
+        assert_eq!(recovery[0].journal.phase, "writing-receipt");
+        assert!(!recovery[0].restored_previous_output);
+        assert!(recovery[0].removed.is_empty());
+        assert_eq!(fs::read(output).unwrap(), b"existing installer");
+        assert!(second_path.is_file());
+    }
+
+    #[test]
+    fn legacy_journal_with_same_pid_is_still_reported_without_changes() {
+        let (_temp, store, folder) = setup();
+        let output = folder.join("Setup.exe");
+        let journal = BuildJournal {
+            schema: PROJECT_SCHEMA,
+            output: output.to_string_lossy().into_owned(),
+            pid: std::process::id(),
+            started_at_ms: 1,
+            phase: "signing".into(),
+            attempt_id: None,
+        };
+        write_legacy_journal(&store, &journal);
+        let path = store.legacy_journal_path(&output);
+        let before = fs::read(&path).unwrap();
+        let active = store.begin_build(&output).unwrap();
+        let recovery = store.recover_interrupted_builds();
+        assert_eq!(recovery.len(), 1);
+        assert_eq!(recovery[0].journal, journal);
+        store.end_build(active).unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn changed_journal_cannot_be_overwritten_or_removed_by_old_owner() {
+        let (_temp, store, folder) = setup();
+        let mut attempt = store.begin_build(&folder.join("Setup.exe")).unwrap();
+        let path = attempt.path.clone();
+        let mut modified = attempt.journal.clone();
+        modified.phase = "different bytes".into();
+        let changed = serde_json::to_vec_pretty(&modified).unwrap();
+        fs::write(&path, &changed).unwrap();
+
+        assert!(store.update_build_phase(&mut attempt, "signing").is_err());
+        assert!(store.end_build(attempt).is_err());
+        assert_eq!(fs::read(path).unwrap(), changed);
+    }
+
+    #[test]
+    fn initial_record_failure_preserves_existing_output() {
+        let (_temp, store, folder) = setup();
+        let output = folder.join("Setup.exe");
+        fs::create_dir_all(&store.root).unwrap();
+        fs::write(store.builds_dir(), b"can't create a record here").unwrap();
+        fs::write(&output, b"existing installer").unwrap();
+
+        assert!(store.begin_build(&output).is_err());
+        assert_eq!(fs::read(output).unwrap(), b"existing installer");
+        assert_eq!(
+            fs::read(store.builds_dir()).unwrap(),
+            b"can't create a record here"
+        );
+    }
+
+    #[test]
+    fn a_journal_copied_to_the_wrong_attempt_name_is_not_reported() {
+        let (_temp, store, folder) = setup();
+        let attempt = store.begin_build(&folder.join("Setup.exe")).unwrap();
+        let actual_path = attempt.path.clone();
+        let first_digit = if attempt.id.starts_with('0') {
+            '1'
+        } else {
+            '0'
+        };
+        let wrong_id = format!("{first_digit}{}", &attempt.id[1..]);
+        let wrong_path = store.attempt_journal_path(&wrong_id);
+        fs::copy(&actual_path, &wrong_path).unwrap();
+        store.end_build(attempt).unwrap();
+        assert!(store.recover_interrupted_builds().is_empty());
+        assert!(wrong_path.is_file());
     }
 
     #[test]
