@@ -76,6 +76,10 @@ test('the bow follows the boundary in both directions without a colored fill', (
   assert.equal(Number(marker(wrap)), .5);
   assert.match(wrap, /class="ribbon-marker"/);
   assert.match(unwrap, /class="ribbon-bow"/);
+  // The wizard bounds all SVGs to their parent by default; the bow's
+  // positioning anchor has no width so it cannot overflow the rail.
+  const css = readFileSync(new URL('../ui/ribbon-progress.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ribbon-bow\s*\{[^}]*max-width:\s*none/);
   assert.ok(!wrap.includes('fill="#7ba7bc"'));
   assert.ok(ribbon.geometry(75, true).marker > ribbon.geometry(25, true).marker);
   assert.ok(ribbon.geometry(75, true).fraction < ribbon.geometry(25, true).fraction);
