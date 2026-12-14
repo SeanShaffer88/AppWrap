@@ -23,11 +23,13 @@ use appwrap_runtime::installer::{
 use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSummary};
 use base64::Engine;
 
+mod interactive_uninstall;
 mod studio;
 
 #[derive(Default)]
 struct UiState {
     last_summary: Mutex<Option<InstallSummary>>,
+    install_transaction: Mutex<()>,
     /// Verified overlay reader cached for the process lifetime so repeated
     /// asset reads (branding, license) do not re-authenticate the archive.
     assets: Mutex<Option<ArchiveReader>>,
@@ -229,7 +231,18 @@ async fn compile_package(
         let format = parse_format(&request.format)?;
         let manifest_path =
             PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
-        appwrap_compiler::compile_text_with_progress(
+        // If Studio stops while building, report the last recorded step.
+        // Another Studio window can still be building; do not modify its files.
+        let recovery_error = |error: appwrap_core::Error| {
+            format!("Could not save the build record. No output files were changed: {error}")
+        };
+        let store = appwrap_core::studio_project::ProjectStore::default_location()
+            .map_err(recovery_error)?;
+        let attempt = store
+            .begin_build(Path::new(&request.output))
+            .map_err(recovery_error)?;
+        let journal = std::sync::Mutex::new(Some(attempt));
+        let result = appwrap_compiler::compile_text_with_progress(
             appwrap_compiler::CompileOptions {
                 manifest_path,
                 source_root: request.source_root.into(),
@@ -244,10 +257,18 @@ async fn compile_package(
             &request.manifest_text,
             format,
             |stage| {
+                if let Ok(mut guard) = journal.lock() {
+                    if let Some(attempt) = guard.as_mut() {
+                        let _ = store.update_build_phase(attempt, stage);
+                    }
+                }
                 let _ = app.emit("build://progress", stage);
             },
-        )
-        .map_err(|error| error.to_string())
+        );
+        if let Ok(Some(attempt)) = journal.into_inner() {
+            let _ = store.end_build(attempt);
+        }
+        result.map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -361,12 +382,23 @@ async fn read_asset(name: String, app: AppHandle) -> std::result::Result<AssetRe
 }
 
 #[tauri::command(rename_all = "camelCase")]
+async fn verify_publisher_key(publisher_key: String) -> std::result::Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        verify_external_publisher(&executable, &publisher_key).map(|_| ())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
 async fn preview_install(
     app: AppHandle,
     request: InstallRequest,
+    publisher_key: Option<String>,
 ) -> std::result::Result<InstallSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let request = bind_installer(request)?;
+        let request = bind_installer(request, publisher_key.as_deref())?;
         let mut request = request;
         request.simulate = true;
         install(request, &TauriSink::new(app)).map_err(|error| error.to_string())
@@ -379,11 +411,17 @@ async fn preview_install(
 async fn start_install(
     app: AppHandle,
     request: InstallRequest,
+    publisher_key: Option<String>,
     state: State<'_, UiState>,
 ) -> std::result::Result<InstallSummary, String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let request = bind_installer(request)?;
-        install(request, &TauriSink::new(app)).map_err(|error| error.to_string())
+        let window_state = app.state::<UiState>();
+        let _transaction = window_state
+            .install_transaction
+            .try_lock()
+            .map_err(|_| "An installation is already in progress.".to_string())?;
+        let request = bind_installer(request, publisher_key.as_deref())?;
+        install(request, &TauriSink::new(app.clone())).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -392,6 +430,18 @@ async fn start_install(
         .lock()
         .map_err(|_| "UI state lock poisoned")? = Some(result.clone());
     Ok(result)
+}
+
+#[tauri::command]
+fn close_installer_window(
+    window: tauri::WebviewWindow,
+    state: State<'_, UiState>,
+) -> std::result::Result<(), String> {
+    let _idle = state
+        .install_transaction
+        .try_lock()
+        .map_err(|_| "Wait for the installation to finish before closing Setup.".to_string())?;
+    window.close().map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -470,21 +520,21 @@ async fn finish_action(
     app: AppHandle,
     index: usize,
     arguments: Vec<String>,
-    allow_untrusted: Option<bool>,
+    publisher_key: Option<String>,
     dry_run: Option<bool>,
 ) -> std::result::Result<(), String> {
     let dry_run = dry_run.unwrap_or(false);
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let loaded = load_installer(&executable, &[]).map_err(|error| error.to_string())?;
-    let allow_untrusted = allow_untrusted.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let keys = external_publisher_keys(&executable, publisher_key.as_deref())?;
+        let loaded = load_installer(&executable, &keys).map_err(|error| error.to_string())?;
         run_finish_action(
             &loaded,
             Path::new(""),
             index,
             &arguments,
             &TauriSink::new(app),
-            allow_untrusted,
+            false,
             dry_run,
         )
         .map_err(|error| error.to_string())
@@ -538,8 +588,46 @@ fn plugin_definitions() -> std::result::Result<Vec<appwrap_core::manifest::Plugi
     Ok(loaded.manifest.plugins)
 }
 
-fn bind_installer(mut request: InstallRequest) -> std::result::Result<InstallRequest, String> {
+fn verify_external_publisher(
+    executable: &Path,
+    publisher_key: &str,
+) -> std::result::Result<[u8; 32], String> {
+    let publisher_key = publisher_key.trim();
+    if publisher_key.len() != 64 || !publisher_key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Enter the publisher’s 64-character public key.".into());
+    }
+    let key = appwrap_core::crypto::parse_public_key(publisher_key)
+        .map_err(|_| "The publisher public key is not valid.".to_string())?
+        .to_bytes();
+    let overlay = read_overlay(executable).map_err(|error| error.to_string())?;
+    if !overlay
+        .verify_signature(&[key])
+        .map_err(|error| error.to_string())?
+    {
+        return Err("The supplied publisher key does not match this Setup signature.".into());
+    }
+    Ok(key)
+}
+
+fn external_publisher_keys(
+    executable: &Path,
+    publisher_key: Option<&str>,
+) -> std::result::Result<Vec<[u8; 32]>, String> {
+    match publisher_key {
+        Some(key) => verify_external_publisher(executable, key).map(|verified| vec![verified]),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn bind_installer(
+    mut request: InstallRequest,
+    publisher_key: Option<&str>,
+) -> std::result::Result<InstallRequest, String> {
     request.installer = std::env::current_exe().map_err(|error| error.to_string())?;
+    // The desktop route uses the user-supplied key explicitly, not keys or
+    // trust overrides from view state. The CLI policy is unchanged.
+    request.trusted_keys = external_publisher_keys(&request.installer, publisher_key)?;
+    request.allow_untrusted = false;
     Ok(request)
 }
 
@@ -571,6 +659,10 @@ fn mime_for(path: &std::path::Path) -> String {
     .into()
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 pub fn run() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments.iter().any(|argument| argument == "--mcp") {
@@ -579,17 +671,37 @@ pub fn run() {
     if arguments.iter().any(|argument| argument == "--cli") {
         std::process::exit(appwrap_cli::run(&arguments));
     }
+    if interactive_uninstall::requested(&arguments) {
+        std::process::exit(interactive_uninstall::run(&arguments));
+    }
     install_crash_logging();
-    if let Ok(executable) = std::env::current_exe() {
-        if has_overlay(&executable).unwrap_or(false) {
-            if let Some(arguments) = silent_arguments(&arguments, &executable) {
-                std::process::exit(appwrap_cli::run(&arguments));
-            }
-            if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
-                appwrap_runtime::webview::show_native_error(&error.to_string());
-                std::process::exit(1);
-            }
+    let generated_installer = std::env::current_exe()
+        .ok()
+        .filter(|executable| has_overlay(executable).unwrap_or(false));
+    if let Some(executable) = generated_installer {
+        if let Some(arguments) = silent_arguments(&arguments, &executable) {
+            std::process::exit(appwrap_cli::run(&arguments));
         }
+        if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
+            appwrap_runtime::webview::show_native_error(&error.to_string());
+            std::process::exit(1);
+        }
+    } else if let Some(detail) = studio_webview_startup_error(tauri::webview_version()) {
+        let _ = RunLog::default().write("studio_startup", &detail);
+        if !["APPWRAP_HEADLESS", "CI", "CONTINUOUS_INTEGRATION"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+            && appwrap_runtime::platform::is_interactive_desktop()
+        {
+            appwrap_runtime::webview::show_native_error(
+                "AppWrap Studio cannot open because it could not use Microsoft Edge WebView2 Runtime.\n\n\
+                 Install or repair WebView2 Runtime, then open AppWrap again. If you are offline, \
+                 use Microsoft's Evergreen Standalone Installer.",
+            );
+        } else {
+            eprintln!("AppWrap Studio WebView2 check failed: {detail}");
+        }
+        std::process::exit(1);
     }
     tauri::Builder::default()
         .manage(UiState::default())
@@ -607,12 +719,21 @@ pub fn run() {
             studio::open_output_folder,
             studio::save_build_receipt,
             studio::verify_build_receipt,
+            studio::studio_open_project,
+            studio::studio_save_project,
+            studio::studio_write_draft,
+            studio::studio_discard_draft,
+            studio::studio_recovery_status,
+            studio::studio_known_good,
+            studio::choose_save_file,
             validate_manifest,
             compile_package,
             load_package,
             read_asset,
+            verify_publisher_key,
             preview_install,
             start_install,
+            close_installer_window,
             last_summary,
             installer_update,
             apply_installer_update,
@@ -623,8 +744,57 @@ pub fn run() {
             set_telemetry,
             plugin_definitions,
         ])
-        .run(tauri::generate_context!())
+        .run(desktop_context())
         .expect("failed to run AppWrap");
+}
+
+// Use the loader's result rather than an EdgeUpdate key or a leftover folder.
+// A system can have both and still fail to create a Studio WebView.
+fn studio_webview_startup_error<E: std::fmt::Display>(
+    probe: std::result::Result<String, E>,
+) -> Option<String> {
+    match probe {
+        Ok(version)
+            if version
+                .split_whitespace()
+                .next()
+                .is_some_and(|value| value != "0.0.0.0") =>
+        {
+            None
+        }
+        Ok(_) => Some("WebView2 loader returned no usable runtime version".into()),
+        Err(error) => Some(format!(
+            "WebView2 loader could not locate the runtime: {error}"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod studio_webview_startup_tests {
+    use super::studio_webview_startup_error;
+
+    #[test]
+    fn accepts_the_runtime_returned_by_the_loader() {
+        for version in ["159.0.4402.55", "159.0.4402.55 beta"] {
+            assert_eq!(
+                studio_webview_startup_error(Ok::<_, &str>(version.into())),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_missing_or_zero_runtime_versions() {
+        for version in ["", "  ", "0.0.0.0", "0.0.0.0 beta"] {
+            assert!(studio_webview_startup_error(Ok::<_, &str>(version.into())).is_some());
+        }
+    }
+
+    #[test]
+    fn retains_loader_error_for_the_local_run_log() {
+        let error = studio_webview_startup_error(Err("loader test error")).unwrap();
+        assert!(error.contains("loader test error"));
+    }
 }
 
 fn silent_arguments(arguments: &[String], executable: &std::path::Path) -> Option<Vec<String>> {
@@ -663,4 +833,58 @@ fn silent_arguments(arguments: &[String], executable: &std::path::Path) -> Optio
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod publisher_key_tests {
+    use super::*;
+    use appwrap_core::archive::{append_overlay, ArchiveWriter};
+    use appwrap_core::manifest::CompressionAlgorithm;
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn setup_checks_only_the_independently_supplied_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path();
+        let blob = temp.join("bundle.awpkg");
+        let manifest = PackageManifest::parse(
+            include_str!("../../ui/examples/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        let mut writer = ArchiveWriter::new(
+            temp.join("payload.tmp"),
+            CompressionAlgorithm::None,
+            64 * 1024,
+            0,
+            None,
+        )
+        .unwrap();
+        fs::write(temp.join("App.exe"), b"test payload").unwrap();
+        fs::write(temp.join("extras.txt"), b"extra data").unwrap();
+        writer.add_file(temp.join("App.exe"), "App.exe").unwrap();
+        writer
+            .add_file(temp.join("extras.txt"), "extras.txt")
+            .unwrap();
+        writer.finish(&manifest, &blob).unwrap();
+        let template = temp.join("inert-stub.bin");
+        fs::write(&template, b"MZ test data, not executable").unwrap();
+        let installer = temp.join("signer-fixture.bin");
+        let key = SigningKey::from_bytes(&[7; 32]);
+        append_overlay(template, blob, &installer, &key, "ui-test").unwrap();
+
+        let expected = key.verifying_key().to_bytes();
+        assert_eq!(
+            external_publisher_keys(&installer, Some(&hex::encode(expected))).unwrap(),
+            vec![expected]
+        );
+        let other = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+        assert!(verify_external_publisher(&installer, &hex::encode(other))
+            .unwrap_err()
+            .contains("does not match"));
+        assert!(verify_external_publisher(&installer, "invalid").is_err());
+        assert!(external_publisher_keys(&installer, None)
+            .unwrap()
+            .is_empty());
+    }
 }

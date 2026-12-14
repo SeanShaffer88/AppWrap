@@ -7,13 +7,14 @@
 mod signing;
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use appwrap_core::archive::{
-    append_overlay, asset_archive_path, payload_archive_path, ArchiveWriter,
+    append_overlay, asset_archive_path, payload_archive_path, read_overlay, ArchiveCipher,
+    ArchiveReader, ArchiveWriter,
 };
 use appwrap_core::crypto::{hardware_key, parse_signing_key};
 use appwrap_core::error::IoContext;
@@ -151,6 +152,17 @@ pub fn compile_text_with_progress(
     let archive_path = output_parent.join(format!(".appwrap-{work_id}.awpkg"));
     let payload_path = output_parent.join(format!(".appwrap-{work_id}.payload"));
     let temporary_output = output_parent.join(format!(".appwrap-{work_id}.exe"));
+    let temporary_record = output_parent.join(format!(".appwrap-{work_id}.build.tmp"));
+    // Remove this build's staging files when it returns. An abrupt exit
+    // leaves them for inspection; a path prefix or PID is not permission
+    // for a later process to remove them.
+    let _work_files = WorkFiles(vec![
+        archive_path.clone(),
+        payload_path.clone(),
+        temporary_output.clone(),
+        temporary_record.clone(),
+    ]);
+    let verify_cipher: Option<ArchiveCipher> = cipher.clone();
     let mut writer = ArchiveWriter::new(
         &payload_path,
         manifest.compression.algorithm,
@@ -229,12 +241,20 @@ pub fn compile_text_with_progress(
         &signing_key,
         &options.key_id,
     )?;
+    progress("verifying-output");
+    // Prove the finished installer is sound before it can replace a previous
+    // one: the signature verifies under the key used here, the embedded
+    // archive is the one just written, and every chunk hash checks out.
+    verify_built_installer(
+        &temporary_output,
+        &signing_key.verifying_key().to_bytes(),
+        &built.archive_hash,
+        verify_cipher.as_ref(),
+    )?;
     let output_hash = sha256_file(&temporary_output)?;
     let output_bytes = fs::metadata(&temporary_output)
         .context(&temporary_output)?
         .len();
-    publish_atomic(&temporary_output, &options.output, options.overwrite)?;
-    progress("writing-receipt");
     let build_record_path = options.output.with_extension("build.json");
     let record = BuildRecord {
         schema_version: 1,
@@ -258,7 +278,24 @@ pub fn compile_text_with_progress(
         inputs: input_records.clone(),
     };
     let record_json = serde_json::to_vec_pretty(&record)?;
-    fs::write(&build_record_path, record_json).context(&build_record_path)?;
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_record)
+            .context(&temporary_record)?;
+        file.write_all(&record_json).context(&temporary_record)?;
+        file.sync_all().context(&temporary_record)?;
+    }
+    progress("writing-receipt");
+    publish_verified_pair(
+        &temporary_output,
+        &options.output,
+        &temporary_record,
+        &build_record_path,
+        options.overwrite,
+        &work_id,
+    )?;
     let _ = fs::remove_file(&archive_path);
     progress("complete");
     Ok(CompileResult {
@@ -368,6 +405,37 @@ fn safe_source(root: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+/// Temporary build files, deleted when the build returns.
+struct WorkFiles(Vec<PathBuf>);
+
+impl Drop for WorkFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn verify_built_installer(
+    installer: &Path,
+    public_key: &[u8; 32],
+    archive_hash: &[u8; 32],
+    cipher: Option<&ArchiveCipher>,
+) -> Result<()> {
+    let overlay = read_overlay(installer)?;
+    if !overlay.verify_signature(&[*public_key])? {
+        return Err(Error::Integrity(
+            "the built installer is not signed by the selected key".into(),
+        ));
+    }
+    if &overlay.archive_hash != archive_hash {
+        return Err(Error::Integrity(
+            "the built installer does not embed the archive that was just written".into(),
+        ));
+    }
+    ArchiveReader::open_overlay(installer, &overlay)?.verify(cipher, None)
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     match (fs::canonicalize(left), fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
@@ -375,36 +443,184 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn publish_atomic(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
-    if !overwrite || !destination.exists() {
-        fs::rename(source, destination).context(destination)?;
-        return Ok(());
+// Serializes publication between current AppWrap processes using this destination.
+// Leave this file in place on a hard interruption or an incomplete restore.
+struct PublicationLock {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
     }
-    let backup = destination.with_file_name(format!(
-        ".{}.appwrap-backup-{}",
-        destination
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("output"),
-        std::process::id()
-    ));
-    fs::rename(destination, &backup).context(destination)?;
-    if let Err(error) = fs::rename(source, destination) {
-        let restore = fs::rename(&backup, destination);
-        if let Err(restore_error) = restore {
-            return Err(Error::message(format!(
-                "publish failed ({error}); restoring the previous output also failed ({restore_error}); backup retained at {}",
-                backup.display()
+}
+
+fn regular_destination(path: &Path) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context(path),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Do not replace links, junctions or other reparse entries.
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(Error::Validation(format!(
+                "choose a normal output file instead of '{}'",
+                path.display()
             )));
         }
-        return Err(error.into());
     }
-    if let Err(error) = fs::remove_file(&backup) {
-        return Err(Error::message(format!(
-            "installer published, but the previous output backup remains at {}: {error}",
-            backup.display()
+    if !metadata.file_type().is_file() {
+        return Err(Error::Validation(format!(
+            "choose a normal output file instead of '{}'",
+            path.display()
         )));
     }
+    Ok(true)
+}
+
+fn publish_verified_pair(
+    staged_installer: &Path,
+    installer: &Path,
+    staged_record: &Path,
+    record: &Path,
+    overwrite: bool,
+    work_id: &str,
+) -> Result<()> {
+    let lock_path = installer.with_extension("appwrap-publish.lock");
+    let lock_handle = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path);
+    match lock_handle {
+        Ok(handle) => drop(handle),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Error::Validation(format!(
+                "this output has another or unfinished build; choose a new output or review '{}'",
+                lock_path.display()
+            )));
+        }
+        Err(error) => return Err(error).context(&lock_path),
+    }
+    let mut lock = PublicationLock {
+        path: lock_path,
+        keep: false,
+    };
+    let has_installer = regular_destination(installer)?;
+    let has_record = regular_destination(record)?;
+    if !overwrite && (has_installer || has_record) {
+        return Err(Error::Validation(
+            "an installer or build record already exists; review both before permitting replacement".into(),
+        ));
+    }
+
+    let candidate_record_hash = sha256_file(staged_record)?;
+    let backup = record.with_file_name(format!(".appwrap-{work_id}.previous-build.json"));
+    if has_record {
+        // Keep the old receipt beside the new files. The old installer is
+        // left in place until the final same-folder replace.
+        let mut old = File::open(record).context(record)?;
+        let mut saved = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .context(&backup)?;
+        let copied = std::io::copy(&mut old, &mut saved).and_then(|_| saved.sync_all());
+        drop(saved);
+        if let Err(error) = copied {
+            let _ = fs::remove_file(&backup);
+            return Err(error).context(&backup);
+        }
+    }
+
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-backup");
+
+    let receipt_result = move_output(staged_record, record, has_record);
+    if let Err(error) = receipt_result {
+        if has_record {
+            let _ = fs::remove_file(&backup);
+        }
+        return Err(error).context(record);
+    }
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-record");
+
+    if let Err(error) = move_output(staged_installer, installer, has_installer) {
+        // If a different program changed the new receipt, never overwrite or
+        // delete its unknown bytes. Retain the earlier copy and block retry.
+        let restored = sha256_file(record).ok() == Some(candidate_record_hash)
+            && if has_record {
+                fs::rename(&backup, record).is_ok()
+            } else {
+                fs::remove_file(record).is_ok()
+            };
+        if !restored {
+            lock.keep = true;
+            let prior = if has_record {
+                format!(" Earlier build record retained at '{}'.", backup.display())
+            } else {
+                String::new()
+            };
+            return Err(Error::message(format!(
+                "Installer could not be published ({error}). The build record could not be restored.{prior} Review '{}' before retrying.",
+                lock.path.display()
+            )));
+        }
+        return Err(error).context(installer);
+    }
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-installer");
+
+    if has_record {
+        // An otherwise verified build is still usable if backup cleanup fails.
+        let _ = fs::remove_file(&backup);
+    }
+    Ok(())
+}
+
+fn move_output(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return fs::rename(from, to);
+    }
+    move_without_replacement(from, to)
+}
+
+#[cfg(windows)]
+fn move_without_replacement(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let source = fs::canonicalize(from)?;
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let destination = fs::canonicalize(parent)?.join(to.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "output has no file name")
+    })?);
+    let from: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: both buffers hold nul-terminated UTF-16 file names and are
+    // alive for the duration of the synchronous call. No replace flag.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_without_replacement(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Same-filesystem files only. An unsupported filesystem must fail
+    // rather than turn a no-overwrite request into a replacing move.
+    fs::hard_link(from, to)?;
+    // The build's work-file guard can retry cleanup without changing output.
+    let _ = fs::remove_file(from);
     Ok(())
 }
 
@@ -426,6 +642,7 @@ fn _file_open_check(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use appwrap_core::archive::ArchiveReader;
+    use std::collections::BTreeMap;
 
     #[test]
     fn compiles_a_signed_offline_installer() {
@@ -461,6 +678,400 @@ mod tests {
             reader.read_file("payload/app/App.exe", None).unwrap(),
             b"demo payload"
         );
+    }
+
+    fn fixture(temp: &Path) -> CompileOptions {
+        let source = temp.join("source");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("App.exe"), b"demo payload").unwrap();
+        fs::write(source.join("extras.txt"), b"extras dem").unwrap();
+        fs::write(temp.join("runtime.exe"), b"MZ-runtime-template").unwrap();
+        let manifest_path = temp.join("package.toml");
+        fs::write(&manifest_path, include_str!("../../../tests/minimal.toml")).unwrap();
+        let key_path = temp.join("signing.key");
+        keygen(&key_path, false).unwrap();
+        fixture_options(temp)
+    }
+
+    fn fixture_options(temp: &Path) -> CompileOptions {
+        CompileOptions {
+            manifest_path: temp.join("package.toml"),
+            source_root: temp.join("source"),
+            output: temp.join("out").join("Demo-Setup.exe"),
+            runtime_template: temp.join("runtime.exe"),
+            signing_key: temp.join("signing.key"),
+            key_id: "test".into(),
+            hardware_id: None,
+            hardware_secret: None,
+            overwrite: true,
+        }
+    }
+
+    fn work_files(folder: &Path) -> Vec<String> {
+        fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect()
+    }
+
+    #[test]
+    fn rebuild_publishes_installer_and_record_and_leaves_no_work_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let output = options.output.clone();
+        compile(options.clone()).unwrap();
+        let phases = std::cell::RefCell::new(Vec::new());
+        let manifest = fs::read_to_string(&options.manifest_path).unwrap();
+        let result =
+            compile_text_with_progress(options.clone(), &manifest, ManifestFormat::Toml, |phase| {
+                phases.borrow_mut().push(phase)
+            })
+            .unwrap();
+        let phases = phases.into_inner();
+        let verify = phases.iter().position(|phase| *phase == "verifying-output");
+        let publish = phases.iter().position(|phase| *phase == "writing-receipt");
+        assert!(verify.is_some() && verify < publish, "{phases:?}");
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&result.build_record).unwrap()).unwrap();
+        assert_eq!(record["output_sha256"], result.sha256);
+        assert_eq!(hex::encode(sha256_file(&output).unwrap()), result.sha256);
+        assert!(work_files(output.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_previous_installer_and_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let output = options.output.clone();
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&output).unwrap();
+        let record = fs::read(&first.build_record).unwrap();
+        // The second build fails partway: a payload file vanished.
+        fs::remove_file(options.source_root.join("extras.txt")).unwrap();
+        assert!(compile(options.clone()).is_err());
+        assert_eq!(fs::read(&output).unwrap(), installer);
+        assert_eq!(fs::read(&first.build_record).unwrap(), record);
+        assert!(work_files(output.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn unsuitable_record_destination_keeps_the_verified_installer() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&first.output).unwrap();
+        let original_record = fs::read(&first.build_record).unwrap();
+        let moved_record = first.build_record.with_extension("held");
+        fs::rename(&first.build_record, &moved_record).unwrap();
+        fs::create_dir(&first.build_record).unwrap();
+        fs::write(
+            first.build_record.join("keep"),
+            b"unrelated directory contents",
+        )
+        .unwrap();
+        fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+
+        assert!(compile(options).is_err());
+        assert_eq!(fs::read(&first.output).unwrap(), installer);
+        assert_eq!(fs::read(moved_record).unwrap(), original_record);
+        assert_eq!(
+            fs::read(first.build_record.join("keep")).unwrap(),
+            b"unrelated directory contents"
+        );
+        assert!(work_files(first.output.parent().unwrap()).is_empty());
+        assert!(!first.output.with_extension("appwrap-publish.lock").exists());
+    }
+
+    #[test]
+    fn no_replace_move_preserves_the_existing_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("candidate");
+        let destination = temp.path().join("original");
+        fs::write(&source, b"candidate").unwrap();
+        fs::write(&destination, b"original").unwrap();
+        assert!(move_without_replacement(&source, &destination).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"candidate");
+        assert_eq!(fs::read(&destination).unwrap(), b"original");
+    }
+
+    #[test]
+    fn previous_or_active_publish_blocks_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&first.output).unwrap();
+        let record = fs::read(&first.build_record).unwrap();
+        let lock = first.output.with_extension("appwrap-publish.lock");
+        fs::write(&lock, b"previous marker").unwrap();
+        let error = compile(options).unwrap_err();
+
+        assert!(error.to_string().contains("another or unfinished build"));
+        assert_eq!(fs::read(&first.output).unwrap(), installer);
+        assert_eq!(fs::read(&first.build_record).unwrap(), record);
+        assert_eq!(fs::read(lock).unwrap(), b"previous marker");
+    }
+
+    // Only the test binary can request a stop. Normal builds have no
+    // stop hook, and unrelated tests cannot set this thread-local value.
+    thread_local! {
+        static PUBLICATION_STOP: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn stop_at_publication_boundary(boundary: &str) {
+        PUBLICATION_STOP.with(|stop| {
+            if stop.get() == Some(boundary) {
+                // No Rust unwinding or Drop handlers run.
+                std::process::exit(73);
+            }
+        });
+    }
+
+    #[test]
+    fn publication_interruption_worker() {
+        let Ok(stop) = std::env::var("APPWRAP_TEST_PUBLICATION_STOP") else {
+            return;
+        };
+        let stop = match stop.as_str() {
+            "after-backup" => "after-backup",
+            "after-record" => "after-record",
+            "after-installer" => "after-installer",
+            other => panic!("unknown test stop {other}"),
+        };
+        let folder = std::env::current_dir().unwrap();
+        assert!(folder
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("appwrap-publication-test-"));
+        assert_eq!(
+            fs::read(folder.join("fixture-marker")).unwrap(),
+            b"appwrap synthetic signed test fixture"
+        );
+        PUBLICATION_STOP.with(|point| point.set(Some(stop)));
+        let result = compile(fixture_options(&folder));
+        panic!("compiler did not reach stop '{stop}': {result:?}");
+    }
+
+    fn output_snapshot(folder: &Path) -> BTreeMap<String, [u8; 32]> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                (name, sha256_file(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    fn record_output_hash(record: &[u8]) -> String {
+        let record: serde_json::Value = serde_json::from_slice(record).unwrap();
+        record["output_sha256"].as_str().unwrap().to_owned()
+    }
+
+    fn assert_signed_payload(image: &Path, options: &CompileOptions, expected: &[u8]) {
+        let overlay = read_overlay(image).unwrap();
+        let key = parse_signing_key(&options.signing_key).unwrap();
+        assert!(overlay
+            .verify_signature(&[key.verifying_key().to_bytes()])
+            .unwrap());
+        let mut archive = ArchiveReader::open_overlay(image, &overlay).unwrap();
+        archive.verify(None, None).unwrap();
+        assert_eq!(
+            archive.read_file("payload/app/App.exe", None).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn interrupted_publication_retains_evidence_and_refuses_to_guess_on_retry() {
+        for (case, live_is_old, record_is_old) in [
+            ("after-backup", true, true),
+            ("after-record", true, false),
+            ("after-installer", false, false),
+        ] {
+            let temp = tempfile::Builder::new()
+                .prefix("appwrap-publication-test-")
+                .tempdir()
+                .unwrap();
+            let options = fixture(temp.path());
+            let first = compile(options.clone()).unwrap();
+            let output_folder = first.output.parent().unwrap();
+            let prior_record = fs::read(&first.build_record).unwrap();
+            fs::write(
+                temp.path().join("fixture-marker"),
+                b"appwrap synthetic signed test fixture",
+            )
+            .unwrap();
+            fs::write(
+                output_folder.join("owner-note.txt"),
+                b"not part of the build",
+            )
+            .unwrap();
+            fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::publication_interruption_worker",
+                    "--nocapture",
+                ])
+                .current_dir(temp.path())
+                .env("APPWRAP_TEST_PUBLICATION_STOP", case)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("interruption worker timed out: {case}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            };
+            assert_eq!(status.code(), Some(73), "{case}: {status}");
+            let files = output_snapshot(output_folder);
+            let backups = files
+                .keys()
+                .filter(|name| name.ends_with(".previous-build.json"))
+                .collect::<Vec<_>>();
+            assert_eq!(backups.len(), 1, "{case}");
+            assert_eq!(
+                fs::read(output_folder.join(backups[0])).unwrap(),
+                prior_record,
+                "{case}"
+            );
+            let work = backups[0].strip_suffix(".previous-build.json").unwrap();
+            let live_hash = hex::encode(sha256_file(&first.output).unwrap());
+            let live_record = fs::read(&first.build_record).unwrap();
+            assert_eq!(live_hash == first.sha256, live_is_old, "{case}");
+            assert_eq!(live_record == prior_record, record_is_old, "{case}");
+            assert_eq!(
+                record_output_hash(&live_record) == live_hash,
+                live_is_old == record_is_old,
+                "{case}"
+            );
+            assert_signed_payload(
+                &first.output,
+                &options,
+                if live_is_old {
+                    b"demo payload"
+                } else {
+                    b"next payload"
+                },
+            );
+
+            let next_image = if live_is_old {
+                output_folder.join(format!("{work}.exe"))
+            } else {
+                first.output.clone()
+            };
+            let next_record = if record_is_old {
+                fs::read(output_folder.join(format!("{work}.build.tmp"))).unwrap()
+            } else {
+                live_record
+            };
+            assert_signed_payload(&next_image, &options, b"next payload");
+            let next_hash = hex::encode(sha256_file(&next_image).unwrap());
+            assert_eq!(record_output_hash(&next_record), next_hash, "{case}");
+            assert_ne!(next_hash, first.sha256, "{case}");
+            assert!(
+                first
+                    .output
+                    .with_extension("appwrap-publish.lock")
+                    .is_file(),
+                "{case}"
+            );
+
+            // A fresh compiler call may stage a new signed build, but it
+            // must refuse to publish over this unknown prior result. It
+            // must neither change a live pair nor discard the evidence.
+            let retry = compile(options).unwrap_err();
+            assert!(
+                retry.to_string().contains("another or unfinished build"),
+                "{case}: {retry}"
+            );
+            assert_eq!(output_snapshot(output_folder), files, "{case}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_previous_installer_restores_its_exact_receipt() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&first.output).unwrap();
+        let record = fs::read(&first.build_record).unwrap();
+        // Allow other readers, but disallow replacing this fixture while the
+        // old installer is being read. This is a real Windows sharing error.
+        let guard = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&first.output)
+            .unwrap();
+        fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+        let error = compile(options.clone()).unwrap_err();
+        assert!(error.to_string().contains("Demo-Setup.exe"), "{error}");
+        assert_eq!(fs::read(&first.output).unwrap(), installer);
+        assert_eq!(fs::read(&first.build_record).unwrap(), record);
+        assert!(work_files(first.output.parent().unwrap()).is_empty());
+        assert!(!first.output.with_extension("appwrap-publish.lock").exists());
+        drop(guard);
+        let retry = compile(options).unwrap();
+        assert_ne!(retry.sha256, first.sha256);
+        assert_eq!(
+            hex::encode(sha256_file(&retry.output).unwrap()),
+            retry.sha256
+        );
+        let final_record: serde_json::Value =
+            serde_json::from_slice(&fs::read(retry.build_record).unwrap()).unwrap();
+        assert_eq!(final_record["output_sha256"], retry.sha256);
+    }
+
+    #[test]
+    fn verification_rejects_an_installer_signed_by_another_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let result = compile(options.clone()).unwrap();
+        let other = parse_signing_key(&{
+            let path = temp.path().join("other.key");
+            keygen(&path, false).unwrap();
+            path
+        })
+        .unwrap();
+        let overlay = read_overlay(&result.output).unwrap();
+        let error = verify_built_installer(
+            &result.output,
+            &other.verifying_key().to_bytes(),
+            &overlay.archive_hash,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("not signed by the selected key"));
+        let correct = hex::decode(&result.public_key).unwrap();
+        let mut wrong_archive = overlay.archive_hash;
+        wrong_archive[0] ^= 1;
+        assert!(verify_built_installer(
+            &result.output,
+            &correct.clone().try_into().unwrap(),
+            &wrong_archive,
+            None
+        )
+        .is_err());
+        verify_built_installer(
+            &result.output,
+            &correct.try_into().unwrap(),
+            &overlay.archive_hash,
+            None,
+        )
+        .unwrap();
     }
 
     #[test]

@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       expected_setup_sha256:
-        description: 'Expected SHA-256 of AppWrap-<version>-x64-Setup.exe (lowercase hex)'
+        description: 'Expected SHA-256 of the standard Setup (MSI from v1.14.0, EXE on older releases)'
         required: true
         type: string
       expected_portable_sha256:

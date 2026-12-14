@@ -2,10 +2,10 @@
 //
 // Classic Desktop is the single built-in theme; custom JSON/CSS themes restyle
 // the workspace for individual users and are their responsibility. This gate
-// parses the shipped tokens in ui/styles.css and asserts a minimum contrast
+// parses the light and dark tokens in ui/house-theme.css and asserts a minimum contrast
 // ratio of 4.5:1 (normal text) for the pairs the UI relies on:
 //   body text on every surface level, muted help text on surfaces,
-//   button label on the blue primary/hover fills, accent and success colors.
+//   button label on both endpoints of the primary gradient, accent and success colors.
 //
 // Run with: node scripts/test-ui-contrast.mjs
 import { readFileSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const css = readFileSync(join(root, 'ui', 'styles.css'), 'utf8');
+const css = readFileSync(join(root, 'ui', 'house-theme.css'), 'utf8');
 
 function parseBlock(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -29,14 +29,9 @@ function parseBlock(selector) {
   return tokens;
 }
 
-const firstPlainRoot = css.search(/:root\s*\{/);
-if (firstPlainRoot < 0) {
-  console.error('No :root token block found in ui/styles.css');
-  process.exit(1);
-}
-
-// Single built-in theme: Classic Desktop, defined in the plain :root block.
-const themes = { classic: parseBlock(':root') };
+const light = parseBlock(':root');
+const darkOverrides = parseBlock(':root[data-color-mode="dark"]');
+const themes = { light, dark: light && darkOverrides ? { ...light, ...darkOverrides } : null };
 
 function luminance(hex) {
   const value = hex.replace('#', '');
@@ -68,8 +63,10 @@ const pairs = [
   ['--text-muted', '--panel'],
   ['--text-muted', '--panel-2'],
   ['--text-muted', '--sunken'],
-  ['--amber-text', '--amber'],
-  ['--amber-text', '--amber-hover'],
+  ['--amber-text', '--primary-top'],
+  ['--amber-text', '--primary-bottom'],
+  ['--text', '--control-top'],
+  ['--text', '--control-bottom'],
   ['--amber', '--panel'],
   ['--amber', '--sunken'],
   ['--teal', '--panel'],
@@ -107,7 +104,7 @@ for (const [name, tokens] of Object.entries(themes)) {
 }
 
 if (!css.includes('forced-colors: active')) {
-  console.error('FAIL styles.css does not honor forced-colors (Windows high contrast)');
+  console.error('FAIL house-theme.css does not honor forced-colors (Windows high contrast)');
   failures += 1;
 }
 

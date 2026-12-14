@@ -9,7 +9,32 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
-## Draft: read-only install-record check
+## Draft: Classic Desktop House Style
+
+- Studio, Setup, and Uninstall use the same surface and control tokens in `ui/house-theme.css`. Raised buttons have visible edges. Fields have a recessed edge. The built-in style follows the Windows light or dark setting. Setup also accepts an explicit light or dark mode from the package manifest.
+- Studio can still read local JSON themes and local CSS. JSON preferences stay in Studio. CSS lasts for the current session. Neither can change a generated Setup or Uninstall window. A Windows accent can add a decorative line. It does not set action text, trust text, or focus colors.
+- Run `node scripts/test-house-theme-browser.mjs` with Chromium and Playwright Core. If they are not on their usual paths, set `APPWRAP_CHROMIUM` to the browser executable and `APPWRAP_PLAYWRIGHT` to the Playwright Core package. Set `APPWRAP_THEME_EVIDENCE` to a new folder to save screenshots. The test opens only the shipped UI files and uses test responses, not a real package.
+- Browser checks cover light, dark, forced colors, focus, the native progress fallback, and custom themes. Before release, also check the actual Windows 11 WebView2 windows at normal and increased display scale. Test a Windows contrast theme, keyboard navigation, and assistive technology. Browser screenshots do not prove those native checks.
+
+## Draft: Interactive Uninstall Window
+
+- Both Windows Settings entries still use the silent uninstall command. The opt-in `--uninstall-ui` mode accepts only the exact registered, signed uninstaller for the default per-user installation. It does not install WebView2 or request elevation.
+- The window has a separate command handler. It displays the target, but cannot choose an app, path, or scope. The existing uninstall controller checks ownership again after the user confirms. Cancel before confirmation does not start a removal. Close is blocked while removal runs.
+- Progress is indeterminate until the runtime verifies the file list. The reverse ribbon uses the count of files removed from that list. It stops before the end while Windows cleanup runs. Only a successful uninstall result can show completion. The progress channel sends no file paths and does not change the silent command's output.
+- Qualify the window on Windows 11 with a signed disposable installation. Check cancel, success, refusal, and the window close button during removal. Check that uninstall from Settings and the quiet command still open no AppWrap window. Test the missing WebView2 fallback and the refusal of copied, stale, or mismatched uninstallers. Synthetic tests do not replace these checks.
+
+## Draft: Studio save and build recovery
+
+- The original #73 branch cleared the dirty flag when a save completed, even if the author typed after the save started. Another blank project could also inherit the previous project's output and signing paths. The headless UI tests use controlled command completion to verify the earlier save and later draft separately.
+- Recovery IDs belong to editing sessions, not paths. Do not clear all drafts for a project on Save. In particular, two Studio windows can make independent edits from the same saved version. A moved project is a conflict, not a silent recreation.
+- On Windows, Save keeps the file displaced during replacement until AppWrap checks both files. If a check fails, keep the draft and the file in its unique `.appwrap-recovery-*` folder beside the project. Show the path in Studio. After an interruption, check this folder manually; the recovery screen does not list these copies. Do not restore a file over the project path because another file can be there. This is not compare-and-swap.
+- Before release, use the desktop app to repeat the save on Windows 11. Check restart after an interrupted save, a full disk, and a drive that disconnects. Check that redirected or removable project folders either keep the original and the draft or fail without changing a file outside the selected project path. A synthetic process exit does not prove these conditions.
+- Treat a journal from another process as an unknown outcome, not proof of a crash. Do not delete files based on a process ID and a filename prefix. The launch report is read-only.
+- The compiler previously replaced its EXE before it tried to publish the matching record. A blocked record path could report a failed build after changing the EXE. Now it prepares and backs up the record first, serializes the commit per output, and restores the earlier record if the EXE cannot be replaced. Do not clear the publication lock on an incomplete restore. Verification of interrupted builds on a real Windows guest, including full disk, disconnected drive, and sudden power loss, is still required.
+
+- The compiler test `interrupted_publication_retains_evidence_and_refuses_to_guess_on_retry` stops a child after the old record backup, after the new record replacement, and after the new installer replacement. It uses only generated, signed fixtures and stops without Rust cleanup. The live pair is old and valid at the first stop, mismatched at the second, and new and valid at the third. Untouched backups and staged files explain each state; a retry must preserve them and refuse to publish while the lock remains. Never use a live record as proof without comparing its installer hash. This is compiler process-exit evidence, not Studio UI recovery, full-disk, drive removal, or power-loss evidence.
+
+## Unreleased: read-only install-record check
 
 - `installed-status` reports completed version and scope only when the expected receipt and journal agree. Report dual scope separately. A missing, invalid, interrupted, mismatched or linked record must not become a confirmed install. Never open the app path or absolute filenames found inside a record.
 - This branch does not verify signatures, files, Windows registration, permissions, update eligibility, or completeness of the installer cache. Do not make it accept uninstalls or hand it to the MCP command handler.
@@ -34,6 +59,12 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 - [#79](https://github.com/SeanShaffer88/AppWrap/pull/79) counts each entry and stops rather than returning a partial result at the file, entry, or depth limit. Windows reparse entries are not visited. The launch file is a suggestion only. A disposable NTFS test confirmed the junction count, unchanged input bytes, and no automatic choice with two launch candidates.
 - All four GitHub checks for each of #77, #78, and #79 passed on the reviewed trees. The merged trees match those trees. This is not qualification for an installed-app upgrade, rollback, or general-purpose PortableApps build.
 - Do not merge [#80](https://github.com/SeanShaffer88/AppWrap/pull/80) until uninstall protects files that are not part of the package. The fresh signed fixture does not cover user files inside the install folder. A successful fresh test must not override this hold. Exact ownership evidence and conservative cleanup are needed for current and older installations. Keep AppWrap's native all-users and published-predecessor checks separate.
+
+## Unreleased: Setup review and install controls
+
+- In a Windows 11 test without the separate C++ runtime, the signed Setup opened and reached Ready to install. Install did not change the fixture. The same UI read controls from the Location screen after it had removed them. Simulate on Welcome failed for the same reason.
+- Save the location and launch choice before leaving Location, and collect review approvals only where the controls exist. Check that Ready displays the same location sent to Rust. Retain an explicit custom location on scope change; recompute an untouched default. Simulate uses defaults and does not carry over approvals.
+- The JavaScript test checks what reaches the desktop command. It does not verify a native lifecycle or make the exact public 1.13.0 package safe to upgrade.
 
 ## 1. Repository & workflow basics
 

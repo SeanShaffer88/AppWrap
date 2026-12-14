@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light" />
+  <meta name="color-scheme" content="light dark" />
   <title>AppWrap Install Creator</title>
   <link rel="icon" href="icons/32x32.png" />
+  <script src="house-theme.js"></script>
+  <link rel="stylesheet" href="house-theme.css" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="ribbon-progress.css" />
 </head>
 <body data-mode="compiler" data-layout="studio">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -37,7 +40,8 @@
         <div class="menu-popup" id="menu-file" role="menu" hidden>
           <button class="menu-item" id="menu-file-new" role="menuitem" type="button"><span class="menu-key">Ctrl+N</span>New package</button>
           <button class="menu-item" id="menu-file-open" role="menuitem" type="button"><span class="menu-key">Ctrl+O</span>Open…</button>
-          <button class="menu-item" id="menu-file-save" role="menuitem" type="button">Save</button>
+          <button class="menu-item" id="menu-file-save" role="menuitem" type="button"><span class="menu-key">Ctrl+S</span>Save</button>
+          <button class="menu-item" id="menu-file-save-as" role="menuitem" type="button"><span class="menu-key">Ctrl+Shift+S</span>Save As…</button>
           <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="menu-exit" role="menuitem" type="button">Exit</button>
         </div>
@@ -81,7 +85,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-folder-back" d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v2H2z"/><path class="tb-folder" d="M2 9h20l-2.2 8.5a2 2 0 0 1-2 1.5H6a2 2 0 0 1-2-1.6z"/></svg>
         <span>Open</span>
       </button>
-      <button class="toolbar-button" id="toolbar-save" type="button" title="Save the package definition (Ctrl+S)">
+      <button class="toolbar-button" id="toolbar-save" type="button" title="Save the project (Ctrl+S). Saving never starts a build.">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-floppy" d="M4 3h12l5 5v13H4z"/><path class="tb-floppy-slot" d="M8 3v6h8V3"/><path class="tb-floppy-label" d="M8 13h8v8H8z"/></svg>
         <span>Save</span>
       </button>
@@ -597,7 +601,7 @@
         <div class="installer-content">
           <div id="installer-banner" class="installer-banner" role="img" aria-label="Application banner"></div>
           <div id="installer-step" class="installer-step"></div>
-          <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="Overall installation progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
+          <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="File transfer progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
           <div id="installer-log" class="installer-log" hidden aria-labelledby="log-heading"><div class="log-heading"><h2 id="log-heading">Activity</h2><label class="check-row compact"><input id="verbose-log" type="checkbox" aria-label="Enable verbose activity logging" /> Verbose</label></div><pre id="log-output" tabindex="0" aria-label="Installer activity log"></pre></div>
         </div>
       </section>
@@ -642,7 +646,7 @@
               <option value="en-US">English</option><option value="de-DE">Deutsch</option><option value="es-ES">Español</option><option value="fr-FR">Français</option><option value="ja-JP">日本語</option><option value="pt-BR">Português</option><option value="zh-CN">简体中文</option>
             </select>
           </label>
-          <p class="theme-note"><strong>Classic Desktop</strong> is the built-in look. Custom JSON tokens or CSS can restyle the workspace for this computer.</p>
+          <p class="theme-note"><strong>Classic Desktop</strong> follows the Windows light or dark setting. Custom JSON tokens or CSS can restyle the workspace on this computer.</p>
           <div class="preference-buttons">
             <label class="button secondary small" for="theme-json">Theme JSON</label><input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
             <label class="button secondary small" for="theme-css">Custom CSS</label><input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />
@@ -669,6 +673,7 @@
           <dl class="about-facts">
             <div><dt>License</dt><dd>See LICENSE and THIRD-PARTY-NOTICES.md</dd></div>
             <div><dt>Source</dt><dd>SeanShaffer88/AppWrap on GitHub</dd></div>
+            <div><dt>Saving</dt><dd>Ctrl+S save · Ctrl+Shift+S save as · F7 build</dd></div>
             <div><dt>Expert shortcuts</dt><dd>Ctrl+1/2/3 documents · Ctrl+J console · Ctrl+B explorer · Ctrl+Alt+B inspector · Ctrl+Shift+B build</dd></div>
           </dl>
         </div>
@@ -680,5 +685,7 @@
   <noscript><div class="modal-backdrop"><div class="modal"><h2>JavaScript is required</h2><p>AppWrap’s local studio needs JavaScript. No account or network connection is required.</p></div></div></noscript>
 </body>
 <script src="studio.js"></script>
+<script src="ribbon-progress.js"></script>
 <script src="app.js"></script>
+<script src="project.js"></script>
 </html>
