@@ -73,8 +73,9 @@ python scripts/build_standard_msi.py --source $commit --wix $wix --wix-sha256 $w
 ~~~
 
 The output has the MSI, complete file hashes, inputs, and a WiX build log.
-Windows Installer uses fixed per-user file components, starts major removal
-inside its transaction, and rejects a lower MSI version. The package has no
+Windows Installer uses fixed per-user file components. It installs the new
+files before it removes the prior MSI in the same transaction. It also rejects
+a lower MSI version. The package has no
 script, custom action, external uninstaller, or post-install program launch.
 An MSI uses three numeric version fields. Release only one reviewed package
 for a given version. Before publication, verify the exact new MSI on Windows

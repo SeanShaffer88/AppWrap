@@ -3,7 +3,9 @@
            ProductCode="$(var.ProductCode)" UpgradeCode="{865B9E61-26D8-4688-B889-1BD8E46D88A1}"
            Scope="perUser" InstallerVersion="500">
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-    <MajorUpgrade Schedule="afterInstallInitialize"
+    <!-- Keep the prior product through execution of the new file actions.
+         Component identities and their key paths must remain stable across versions. -->
+    <MajorUpgrade Schedule="afterInstallExecute"
                   DowngradeErrorMessage="A newer version of AppWrap is installed. This package did not change it." />
     <Icon Id="AppWrapIcon" SourceFile="msi-icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppWrapIcon" />

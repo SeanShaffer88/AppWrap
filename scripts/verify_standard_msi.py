@@ -75,12 +75,14 @@ def native_facts(package: Path) -> dict:
                          "MoveFile", "DuplicateFile", "Environment", "IniFile", "RemoveRegistry"}
             or not all(0 < actions.get(name, 0) < actions.get("LaunchConditions", 0)
                        for name in ("AppSearch", "FindRelatedProducts"))
-            or not 0 < actions.get("InstallInitialize", 0) < actions.get("RemoveExistingProducts", 0)
+            or not 0 < actions.get("InstallInitialize", 0) < actions.get("InstallExecute", 0)
+                       < actions.get("RemoveExistingProducts", 0)
                        < actions.get("InstallFinalize", 0)
             or len(removals) != len(author.DIR_IDS)
             or set(removals) != {("", directory, 2) for directory in author.DIR_IDS.values()}):
         raise ValueError("MSI native architecture, actions, or cleanup tables are not allowed.")
-    return {"template": value.value, "removeExistingProductsSequence": actions["RemoveExistingProducts"]}
+    return {"template": value.value, "installExecuteSequence": actions["InstallExecute"],
+            "removeExistingProductsSequence": actions["RemoveExistingProducts"]}
 
 
 def verify(wix: Path, package: Path, expected: dict) -> dict:
