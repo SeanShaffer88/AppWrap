@@ -57,7 +57,7 @@ function fixture({ installError } = {}) {
         scopes = ['per_user','per_machine'].map((value) => new Control({ value }));
       }
       if (step === 'ready') nodes.set('verbose-install', new Control({ checked: verbose }));
-      buttons = ({ welcome: ['next','simulate'], components: ['next'], path: ['next'], ready: ['back','install'], finish: ['finish'] }[step] ?? [])
+      buttons = ({ welcome: ['next','simulate','cancel'], components: ['next'], path: ['next'], ready: ['back','install'], finish: ['finish'] }[step] ?? [])
         .map((action) => new Control({ dataset: { action } }));
     },
   });
@@ -152,5 +152,12 @@ test('a failed install can be closed and does not claim rollback', async () => {
   assert.match(view.html, /publisher &lt;key&gt; is not pinned/);
   assert.doesNotMatch(view.html, /rolled back|Rollback|Launch the application now/);
   await f.click('finish');
-  assert.equal(f.calls.at(-1)[0], 'plugin:op|close_window');
+  assert.equal(f.calls.at(-1)[0], 'close_installer_window');
+});
+
+test('Cancel on the welcome page uses the same native close command', async () => {
+  const f = fixture();
+  await f.show();
+  await f.click('cancel');
+  assert.equal(f.calls.at(-1)[0], 'close_installer_window');
 });

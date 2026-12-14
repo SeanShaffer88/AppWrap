@@ -702,8 +702,7 @@ function wireStep() {
         const action = actions.find(({ action: candidate }) => candidate.type === 'run') || actions[0];
         if (action) await invoke('finish_action', { index: action.index, arguments: [], allowUntrusted: state.request.allowUntrusted, dryRun: Boolean(state.lastSummary?.isDryRun) }).catch((error) => toast(errorMessage(error), true));
       }
-      if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
-      else window.close();
+      await closeInstallerWindow();
     }
   }));
   $('installer-step').querySelectorAll('[data-finish-action]').forEach((node) => node.addEventListener('click', async () => {
@@ -714,8 +713,13 @@ function wireStep() {
 
 async function cancelInstall() {
   if (state.step === 'progress') { toast('The current transactional stage cannot be interrupted safely. Wait for completion or rollback.', true); return; }
-  if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
-  else window.close();
+  await closeInstallerWindow();
+}
+
+async function closeInstallerWindow() {
+  if (!globalThis.__TAURI__?.core) { window.close(); return; }
+  try { await invoke('close_installer_window'); }
+  catch (error) { toast(errorMessage(error), true); }
 }
 
 function appendLog(line) {
