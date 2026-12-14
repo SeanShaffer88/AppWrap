@@ -80,3 +80,9 @@ An MSI uses three numeric version fields. Release only one reviewed package
 for a given version. Before publication, verify the exact new MSI on Windows
 11 x64, including existing EXE refusal, removal with data kept, and upgrade
 and rollback. Do not reuse EXE installer proof for these checks.
+
+The staging workflow builds the MSI in a clean packaging worktree. It verifies
+the embedded files again and checks that the Studio and WebView2 loader match
+the PortableApps payload. It checks the Sample signature separately. Only the
+MSI, PortableApps installer, and Sample Setup are deliverables. The Sample
+publisher key does not apply to the MSI.

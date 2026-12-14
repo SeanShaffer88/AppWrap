@@ -12,6 +12,8 @@ import stat
 import subprocess
 import sys
 
+from verify_standard_msi import verify as verify_msi
+
 
 ASSET_LIMIT = 512 * 1024 * 1024
 RECORD_LIMIT = 1024 * 1024
@@ -123,41 +125,61 @@ def verification_markdown(receipt: dict) -> str:
     run_url = receipt["run"]["url"]
     source_url = "https://github.com/SeanShaffer88/AppWrap/commit/" + receipt["sourceCommit"]
     key = receipt["ed25519PublicKey"]
+    is_msi = "verifiedMsi" in receipt
+    key_title = "Sample Setup" if is_msi else "Setup and Sample Setup"
+    key_target = "Sample Setup" if is_msi else "Setup or Sample Setup"
     sums = "".join(f"- `{f['name']}`: `{f['sha256']}`\n" for f in files)
     return (
         f"## Verify AppWrap v{receipt['version']}\n\n"
         f"Source: [reviewed commit]({source_url}). Build: [staging run]({run_url}), attempt 1.\n\n"
         "Compare the SHA-256 of each download with its value below.\n\n"
         f"{sums}\n"
-        "**Ed25519 public key for Setup and Sample Setup**\n\n"
+        f"**Ed25519 public key for {key_title}**\n\n"
         f"```text\n{key}\n```\n\n"
         "Get this key from a trusted source outside the installer, such as verified "
-        "notes for this exact build. In Setup or Sample Setup, select "
+        f"notes for this exact build. In {key_target}, select "
         "**Check the publisher signature** and enter the key. Do not use a key "
         "copied from the file you want to check.\n\n"
         "The key is for this staging run. It does not prove a continuing publisher "
         "identity or a Windows Authenticode signature. For the PortableApps installer, "
         "compare its SHA-256. Staging does not publish a release or verify native installation.\n"
+        + ("The standard MSI uses Windows Installer. Verify its SHA-256; the Sample key does not apply to it.\n"
+           if is_msi else "")
     )
 
 
 def stage(
     *, version: str, source: str, run: str, attempt: int, package_dir: Path,
-    output: Path, verifier: Path,
+    output: Path, verifier: Path, msi_dir: Path | None = None, wix: Path | None = None,
 ) -> dict:
     identity(version, source, run, attempt)
     directory(package_dir)
     directory(output.parent)
     check_file(verifier, ASSET_LIMIT, require_single_link=False)
     start = f"AppWrap-v{version}-x64-"
-    names = (start + "Setup.exe", start + "Portable.paf.exe", start + "Sample-Setup.exe")
+    if tuple(map(int, version.split("."))) >= (1, 14, 0) and not msi_dir:
+        raise ValueError("AppWrap 1.14.0 and later require the standard MSI. No EXE fallback.")
+    if bool(msi_dir) != bool(wix):
+        raise ValueError("MSI staging requires both the MSI build directory and the pinned WiX tool.")
+    if msi_dir:
+        directory(msi_dir)
+        check_file(wix, ASSET_LIMIT, require_single_link=False)
+    names = (start + ("Setup.msi" if msi_dir else "Setup.exe"),
+             start + "Portable.paf.exe", start + "Sample-Setup.exe")
+    origins = [(msi_dir or package_dir) / names[0], *(package_dir / name for name in names[1:])]
 
     value = read_record(package_dir / "release-public-key.txt")
     if not re.fullmatch(rb"[0-9a-f]{64}\r?\n", value):
         raise ValueError("compiler did not return one Ed25519 public key")
     key = value.strip().decode("ascii")
     paf_record = record(read_record(package_dir / "portable-inspection.json"))
-    originals = [asset(package_dir / name) for name in names]
+    originals = [asset(path) for path in origins]
+    if msi_dir:
+        msi_record = record(read_record(msi_dir / "build-receipt.json"))
+        if (msi_record.get("packaging_source") != source or msi_record.get("version") != version
+                or msi_record.get("msi") != names[0] or msi_record.get("msi_sha256") != originals[0]["sha256"]
+                or msi_record.get("architecture") != "x64" or msi_record.get("scope") != "per-user"):
+            raise ValueError("MSI receipt did not bind the exact supported package to the reviewed source.")
     if paf_record.get("app_id") != "AppWrapPortable" or paf_record.get("paf") != originals[1]:
         raise ValueError("PortableApps inspection did not record the exact package")
     banner = paf_record.get("custom_left_pane_banner")
@@ -181,10 +203,10 @@ def stage(
     # A distinct, empty output ensures unrelated logs, package ZIPs, and private
     # key files cannot enter the allowlisted stage. Upload only after success.
     output.mkdir(mode=0o700)
-    for source_file in originals:
+    for origin, source_file in zip(origins, originals, strict=True):
         name = source_file["name"]
         dst = output / name
-        with (package_dir / name).open("rb") as src, dst.open("xb") as sink:
+        with origin.open("rb") as src, dst.open("xb") as sink:
             # Bound the copy to known bytes plus one, even if a source changed.
             remaining = source_file["bytes"] + 1
             while remaining:
@@ -196,21 +218,31 @@ def stage(
         if asset(dst) != source_file:
             raise ValueError(f"copied asset differs: {name}")
 
-    setup = verify_overlay(verifier, output / names[0], key)
+    if msi_dir:
+        managed = verify_msi(wix.resolve(), (output / names[0]).resolve(), msi_record)
+        standard_runtime = managed["runtimeSha256"]
+        portable_loader = hex_digest(files.get("App/WebView2Loader.dll"), "invalid portable WebView2 loader hash")
+        if managed["webview2LoaderSha256"] != portable_loader:
+            raise ValueError("Standard MSI and PortableApps do not share one WebView2 loader.")
+        overlays = {}
+    else:
+        setup = verify_overlay(verifier, output / names[0], key)
+        standard_runtime = setup["runtime_hash"]
+        overlays = {"setup": setup}
     sample = verify_overlay(verifier, output / names[2], key)
-    if setup["runtime_hash"] != portable_runtime or sample["runtime_hash"] != portable_runtime:
+    if standard_runtime != portable_runtime or sample["runtime_hash"] != portable_runtime:
         raise ValueError("Setup, Sample, and PortableApps do not share one runtime")
     if [asset(output / name) for name in names] != originals:
         raise ValueError("an asset changed after the archive verifier ran")
     receipt = {
-        "schemaVersion": 1,
+        "schemaVersion": 2 if msi_dir else 1,
         "purpose": "release-staging-only",
         "version": version,
         "sourceCommit": source,
         "run": {"id": run, "attempt": attempt, "url": f"https://github.com/SeanShaffer88/AppWrap/actions/runs/{run}"},
         "assets": originals,
         "ed25519PublicKey": key,
-        "verifiedOverlays": {"setup": setup, "sample": sample},
+        "verifiedOverlays": overlays | {"sample": sample},
         "portableInspection": {
             "appId": "AppWrapPortable",
             "launcherSha256": launcher_digest,
@@ -221,6 +253,8 @@ def stage(
         "authenticodeVerified": False,
         "nativeWindowsTested": False,
     }
+    if msi_dir:
+        receipt["verifiedMsi"] = managed
     (output / "release-public-key.txt").write_text(key + "\n", encoding="ascii", newline="\n")
     (output / "release-verification.md").write_text(
         verification_markdown(receipt), encoding="utf-8", newline="\n"
@@ -240,6 +274,8 @@ def main() -> int:
     parser.add_argument("--package-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--verifier", type=Path, required=True)
+    parser.add_argument("--msi-dir", type=Path, help="separately built standard AppWrap MSI, never an EXE")
+    parser.add_argument("--wix", type=Path, help="the pinned WiX tool that built the MSI")
     try:
         stage(**vars(parser.parse_args()))
     except (OSError, ValueError, subprocess.SubprocessError) as error:

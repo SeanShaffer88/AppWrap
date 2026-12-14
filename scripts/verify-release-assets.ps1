@@ -38,7 +38,11 @@ $ErrorActionPreference = 'Stop'
 # GitHub Release asset file names retain the tag's leading 'v'
 # (e.g. AppWrap-v1.4.0-x64-Setup.exe), so the tag is used verbatim.
 
-$setupName = "AppWrap-$ReleaseTag-x64-Setup.exe"
+if ($ReleaseTag -cnotmatch '^v(?<numeric>[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5})$') {
+    throw 'Use a stable AppWrap tag such as v1.14.0.'
+}
+$extension = if ([version]$Matches.numeric -ge [version]'1.14.0') { 'msi' } else { 'exe' }
+$setupName = "AppWrap-$ReleaseTag-x64-Setup.$extension"
 $portableName = "AppWrap-$ReleaseTag-x64-Portable.paf.exe"
 $sampleName = "AppWrap-$ReleaseTag-x64-Sample-Setup.exe"
 $expected = @{ $setupName = $ExpectedSetupSha256.ToLowerInvariant(); $portableName = $ExpectedPortableSha256.ToLowerInvariant() }

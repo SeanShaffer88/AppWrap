@@ -20,6 +20,8 @@ jobs:
     if: github.repository == 'SeanShaffer88/AppWrap' && github.ref_type == 'branch'
     runs-on: windows-2025
     timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -75,6 +77,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/test-portable-packaging.py
           python scripts/test-stage-release-receipt.py
+          python scripts/test_standard_msi.py
           $features = cargo tree --locked -e features -i tauri | Out-String
           if ($features -notmatch 'custom-protocol') { throw 'The release must embed the UI.' }
           cargo build --locked --release --target x86_64-pc-windows-msvc -p appwrap -p appwrap-portable-launcher
@@ -97,6 +100,40 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)CN=Microsoft Corporation(?:,|$)') {
             throw 'The x64 WebView2 loader does not have a valid Microsoft signature.'
           }
+
+      - name: Build the standard AppWrap MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $feed = Join-Path $env:RUNNER_TEMP 'appwrap-wix-feed'
+          $tool = Join-Path $env:RUNNER_TEMP 'appwrap-wix-tool'
+          New-Item -ItemType Directory -Path $feed | Out-Null
+          $nupkg = Join-Path $feed 'wix.5.0.2.nupkg'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg' -OutFile $nupkg
+          $approved = 'f30ef0c74e2a986126539c5780be93ac24e8136eaf723b1937b26272703ae173'
+          if ((Get-FileHash -LiteralPath $nupkg -Algorithm SHA256).Hash -ine $approved) {
+            throw 'WiX package digest does not match the reviewed input.'
+          }
+          $config = Join-Path $env:RUNNER_TEMP 'appwrap-wix.NuGet.Config'
+          $escapedFeed = [Security.SecurityElement]::Escape($feed)
+          Set-Content -LiteralPath $config -Encoding UTF8 -Value (
+            '<configuration><packageSources><clear/><add key="checked-local" value="' + $escapedFeed +
+            '"/></packageSources></configuration>'
+          )
+          dotnet tool install wix --version 5.0.2 --tool-path $tool --configfile $config
+          $wix = Join-Path $tool 'wix.exe'
+          $studio = (Get-Item -LiteralPath 'target/x86_64-pc-windows-msvc/release/appwrap.exe').FullName
+          $loader = Join-Path $env:RUNNER_TEMP 'appwrap-webview2-loader/build/native/x64/WebView2Loader.dll'
+          $source = Join-Path $env:RUNNER_TEMP 'appwrap-msi-source'
+          # Studio's build can regenerate tracked Tauri schema files. The MSI
+          # builder reads packaging files from a separate clean worktree.
+          git worktree add --detach $source $env:GITHUB_SHA
+          python "$source/scripts/build_standard_msi.py" --source $env:GITHUB_SHA `
+            --wix $wix --wix-sha256 (Get-FileHash -LiteralPath $wix).Hash `
+            --runtime $studio --runtime-sha256 (Get-FileHash -LiteralPath $studio).Hash `
+            --webview2-loader $loader --webview2-loader-sha256 (Get-FileHash -LiteralPath $loader).Hash `
+            --out-dir "$env:RUNNER_TEMP/appwrap-msi-output"
 
       - name: Build exact assets and record the independent public key
         shell: pwsh
@@ -121,12 +158,14 @@ jobs:
               --paf-tool "$env:RUNNER_TEMP/appwrap-paf-tool" `
               --output-dir "$env:RUNNER_TEMP/appwrap-packaging-output" --signing-key $privateKey *> $null
             if ($LASTEXITCODE -ne 0) { throw "Packaging failed (exit $LASTEXITCODE); no artifact was staged." }
-            # The helper runs the archive verifier on the files as data. This
-            # job does not launch Setup, the PAF wizard, or Sample Setup.
+            # Keep the legacy distribution EXE only as a packaging intermediate.
+            # The staged standard asset is the MSI. Verify its embedded files,
+            # the exact PAF inspection, and the separate Sample signature.
             python scripts/stage_release_receipt.py --version $env:RELEASE_VERSION `
               --source $env:GITHUB_SHA --run $env:GITHUB_RUN_ID --attempt $env:GITHUB_RUN_ATTEMPT `
               --package-dir "$env:RUNNER_TEMP/appwrap-packaging-output" `
               --output "$env:RUNNER_TEMP/appwrap-staged-assets" `
+              --msi-dir "$env:RUNNER_TEMP/appwrap-msi-output" --wix "$env:RUNNER_TEMP/appwrap-wix-tool/wix.exe" `
               --verifier "$bin/debug/examples/verify_release_installer.exe"
             if ($LASTEXITCODE -ne 0) { throw 'The staging receipt was not verified.' }
           } finally {
@@ -140,7 +179,7 @@ jobs:
         with:
           name: appwrap-staged-v${{ steps.reviewed.outputs.version }}
           path: |
-            ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Setup.exe
+            ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Setup.msi
             ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Portable.paf.exe
             ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Sample-Setup.exe
             ${{ runner.temp }}/appwrap-staged-assets/release-public-key.txt

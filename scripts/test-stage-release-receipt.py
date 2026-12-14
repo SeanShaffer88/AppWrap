@@ -158,6 +158,40 @@ class StageReceipt(unittest.TestCase):
             sr.stage(**self.args)
         verifier.assert_not_called()
 
+    def test_msi_stage_reads_exact_cabinet_and_checks_only_sample_overlay(self):
+        msi_dir = self.root / "native"
+        msi_dir.mkdir()
+        msi = msi_dir / self.files[0].name.replace(".exe", ".msi")
+        msi.write_bytes(b"mocked MSI")
+        wix = self.root / "wix.exe"
+        wix.write_bytes(b"mocked tool")
+        (msi_dir / "build-receipt.json").write_text(json.dumps({
+            "version": self.version, "packaging_source": self.commit, "scope": "per-user",
+            "architecture": "x64", "msi": msi.name, "msi_sha256": sr.asset(msi)["sha256"],
+        }))
+        self.metadata["verified_files"]["App/WebView2Loader.dll"] = "ad" * 32
+        self.write_record()
+        inspection = {"runtimeSha256": self.runtime, "webview2LoaderSha256": "ad" * 32,
+                      "payloadReadbackVerified": True}
+        with patch.object(sr, "verify_msi", return_value=inspection) as native, \
+             patch.object(sr.subprocess, "run", return_value=self.response()) as overlay:
+            result = sr.stage(**self.args, msi_dir=msi_dir, wix=wix)
+        self.assertFalse((self.stage / self.files[0].name).exists())
+        self.assertEqual(result["assets"][0], sr.asset(msi))
+        self.assertEqual(result["verifiedMsi"], inspection)
+        self.assertEqual(set(result["verifiedOverlays"]), {"sample"})
+        self.assertEqual(overlay.call_count, 1)
+        self.assertEqual(native.call_args[0][1], self.stage / msi.name)
+
+    def test_msi_does_not_fall_back_to_exe_after_tool_or_receipt_error(self):
+        (self.root / "native").mkdir()
+        with self.assertRaisesRegex(ValueError, "requires both"):
+            sr.stage(**self.args, msi_dir=self.root / "native")
+        self.assertFalse(self.stage.exists())
+        with self.assertRaisesRegex(ValueError, "No EXE fallback"):
+            sr.stage(**(self.args | {"version": "1.14.0"}))
+        self.assertFalse(self.stage.exists())
+
     @patch.object(sr.subprocess, "run")
     def test_existing_output_is_never_overwritten(self, verifier):
         self.stage.mkdir()
