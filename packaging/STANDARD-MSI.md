@@ -8,7 +8,7 @@ or installers that Studio creates.
 
 1. Close AppWrap Studio. Save open projects before you close the app.
 2. Open the verified AppWrap MSI. It installs in
-   %LOCALAPPDATA%\Programs\AppWrap Studio. It does not change Windows security
+   %LOCALAPPDATA%\AppWrap Studio. It does not change Windows security
    settings or install WebView2.
 3. After setup closes, open **AppWrap Studio** from Start or the desktop.
    If Studio reports that WebView2 is not available, install the official

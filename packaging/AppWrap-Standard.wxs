@@ -47,7 +47,7 @@
       </DirectorySearch>
     </Property>
 
-    <StandardDirectory Id="ProgramFiles64Folder">
+    <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="AppWrapMsiFolder" Name="AppWrap Studio">
         <Directory Id="AppWrapDocs" Name="Docs" />
         <Directory Id="AppWrapExamples" Name="Examples" />

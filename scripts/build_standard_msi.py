@@ -18,7 +18,7 @@ NS = "http://wixtoolset.org/schemas/v4/wxs"
 ET.register_namespace("", NS)
 PRODUCT_UPGRADE_CODE = uuid.UUID("865b9e61-26d8-4688-b889-1bd8e46d88a1")
 COMPONENT_NAMESPACE = uuid.UUID("55aa29b1-ace3-497d-9c47-150c80f524ee")
-INSTALL_PATH = "[ProgramFiles64Folder]AppWrap Studio"
+INSTALL_PATH = "[LocalAppDataFolder]AppWrap Studio"
 DIR_IDS = {
     ".": "AppWrapMsiFolder",
     "Docs": "AppWrapDocs",

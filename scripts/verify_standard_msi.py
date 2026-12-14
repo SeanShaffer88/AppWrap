@@ -112,6 +112,9 @@ def verify(wix: Path, package: Path, expected: dict) -> dict:
             p.get("Scope") != "perUser",
         )):
             raise ValueError("Unexpected MSI product identity or scope.")
+        directory = p.find("w:StandardDirectory[@Id='LocalAppDataFolder']/w:Directory[@Id='AppWrapMsiFolder']", namespaces)
+        if directory is None or directory.get("Name") != "AppWrap Studio":
+            raise ValueError("MSI does not use the fixed private LocalAppData folder.")
         if any(tree.findall(".//w:" + name, namespaces) for name in prohibited):
             raise ValueError("MSI has a prohibited installer operation or extra binary.")
         registry = tree.findall(".//w:RegistryValue", namespaces)

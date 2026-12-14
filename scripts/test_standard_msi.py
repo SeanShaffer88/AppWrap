@@ -19,6 +19,7 @@ class MsiAuthoring(unittest.TestCase):
         tree = ET.parse(msi.WXS)
         package = tree.find("w:Package", NS)
         self.assertEqual(package.attrib["Scope"], "perUser")
+        self.assertIsNotNone(package.find("w:StandardDirectory[@Id='LocalAppDataFolder']/w:Directory[@Id='AppWrapMsiFolder']", NS))
         self.assertEqual(package.attrib["UpgradeCode"], "{" + str(msi.PRODUCT_UPGRADE_CODE).upper() + "}")
         self.assertEqual(package.find("w:MajorUpgrade", NS).attrib["Schedule"], "afterInstallInitialize")
         searches = {(x.attrib["Root"], x.attrib["Bitness"]) for x in package.findall(".//w:RegistrySearch", NS) if x.attrib["Id"].startswith("Legacy")}
