@@ -41,12 +41,14 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
   const context = vm.createContext({
     document: {
       body: { dataset: {} },
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
       getElementById: (id) => nodes.get(id) ?? null,
       querySelectorAll: (selector) => selector === 'input[name="scope"]' ? scopes
         : selector === '[data-approve-action]:checked' ? approved : [],
     },
     window: {},
     __TAURI__: { core: { invoke: async (command,args) => {
+      if (command === 'system_appearance') return {};
       calls.push([command, JSON.parse(JSON.stringify(args))]);
       if (command === 'start_install' && installError) throw new Error(installError);
       if (command === 'start_install' && pendingInstall) return pendingInstall;

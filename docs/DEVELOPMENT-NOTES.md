@@ -9,6 +9,13 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
+## Draft: Classic Desktop House Style
+
+- Studio, Setup, and Uninstall use the same surface and control tokens in `ui/house-theme.css`. Raised buttons have visible edges. Fields have a recessed edge. The built-in style follows the Windows light or dark setting. Setup also accepts an explicit light or dark mode from the package manifest.
+- Studio can still read local JSON themes and local CSS. JSON preferences stay in Studio. CSS lasts for the current session. Neither can change a generated Setup or Uninstall window. A Windows accent can add a decorative line. It does not set action text, trust text, or focus colors.
+- Run `node scripts/test-house-theme-browser.mjs` with Chromium and Playwright Core. If they are not on their usual paths, set `APPWRAP_CHROMIUM` to the browser executable and `APPWRAP_PLAYWRIGHT` to the Playwright Core package. Set `APPWRAP_THEME_EVIDENCE` to a new folder to save screenshots. The test opens only the shipped UI files and uses test responses, not a real package.
+- Browser checks cover light, dark, forced colors, focus, the native progress fallback, and custom themes. Before release, also check the actual Windows 11 WebView2 windows at normal and increased display scale. Test a Windows contrast theme, keyboard navigation, and assistive technology. Browser screenshots do not prove those native checks.
+
 ## Draft: Interactive Uninstall Window
 
 - Both Windows Settings entries still use the silent uninstall command. The opt-in `--uninstall-ui` mode accepts only the exact registered, signed uninstaller for the default per-user installation. It does not install WebView2 or request elevation.

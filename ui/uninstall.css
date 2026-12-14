@@ -1,20 +1,34 @@
 body {
   margin: 0;
-  background: Canvas;
-  color: CanvasText;
+  background: var(--bg);
+  color: var(--text);
   font: 1rem/1.45 system-ui, sans-serif;
 }
 main {
   display: grid;
   gap: .8rem;
   padding: 1.3rem;
+  background: var(--panel);
+  border-block: 1px solid var(--border);
+  box-shadow: var(--elevation);
 }
 h1 { font-size: 1.35rem; margin: 0; }
 p { margin: 0; }
 .location, #remove-error { overflow-wrap: anywhere; }
-#remove-error { border-inline-start: .2rem solid currentColor; padding-inline-start: .6rem; }
-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; }
-button { min-inline-size: 5.5rem; padding: .45rem .75rem; font: inherit; }
+.location { color: var(--text-muted); }
+#remove-error { border-inline-start: .2rem solid currentColor; padding-inline-start: .6rem; color: var(--danger); }
+footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; padding-block-start: .6rem; border-block-start: 1px solid var(--border); }
+button {
+  min-inline-size: 5.5rem; padding: .45rem .75rem; font: inherit;
+  border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--control-gradient); color: var(--text); box-shadow: var(--elevation);
+}
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+button:hover:not(:disabled) { background: var(--amber-soft); }
+button:active:not(:disabled) { box-shadow: var(--recess); }
+#confirm-uninstall:not(:disabled) { background: var(--primary-gradient); color: var(--amber-text); border-color: var(--primary-edge); }
+#confirm-uninstall:hover:not(:disabled) { background: var(--primary-bottom); }
+button:disabled { background: var(--panel-2); color: var(--text-muted); box-shadow: none; }
 #removal-progress:not([hidden]) { display: block; inline-size: 100%; }
 @media (prefers-reduced-motion: reduce) {
   #removal-progress:indeterminate { visibility: hidden; }
@@ -22,3 +36,12 @@ button { min-inline-size: 5.5rem; padding: .45rem .75rem; font: inherit; }
 
 .skip-link:not(:focus) { position: absolute; left: -10000px; }
 .skip-link:focus { display: inline-block; margin: .65rem 1.3rem 0; }
+
+@media (forced-colors: active) {
+  body, main { background: Canvas; color: CanvasText; box-shadow: none; }
+  button, button:hover:not(:disabled), button:active:not(:disabled), #confirm-uninstall:not(:disabled), #confirm-uninstall:hover:not(:disabled) {
+    appearance: auto; background: ButtonFace; color: ButtonText; border-color: ButtonText; box-shadow: none;
+  }
+  button:disabled { color: GrayText; border-color: GrayText; }
+  button:focus-visible { outline-color: Highlight; }
+}

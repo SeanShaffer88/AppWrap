@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light" />
+  <meta name="color-scheme" content="light dark" />
   <title>AppWrap Install Creator</title>
   <link rel="icon" href="icons/32x32.png" />
+  <script src="house-theme.js"></script>
+  <link rel="stylesheet" href="house-theme.css" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="ribbon-progress.css" />
 </head>
@@ -643,7 +645,7 @@
               <option value="en-US">English</option><option value="de-DE">Deutsch</option><option value="es-ES">Español</option><option value="fr-FR">Français</option><option value="ja-JP">日本語</option><option value="pt-BR">Português</option><option value="zh-CN">简体中文</option>
             </select>
           </label>
-          <p class="theme-note"><strong>Classic Desktop</strong> is the built-in look. Custom JSON tokens or CSS can restyle the workspace for this computer.</p>
+          <p class="theme-note"><strong>Classic Desktop</strong> follows the Windows light or dark setting. Custom JSON tokens or CSS can restyle the workspace on this computer.</p>
           <div class="preference-buttons">
             <label class="button secondary small" for="theme-json">Theme JSON</label><input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
             <label class="button secondary small" for="theme-css">Custom CSS</label><input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />

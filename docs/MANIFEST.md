@@ -173,11 +173,13 @@ banner = "assets/banner.png"
 logo = "assets/logo.png"
 
 [theme]
-name = "nord"
-mode = "dark"
+mode = "system"
+use_system_accent = true
 ```
 
-Built-in UI themes are Nord, Dracula, Catppuccin, and Light. Custom themes may be imported as validated JSON; custom CSS is applied only in the current UI session.
+Classic Desktop is the built-in look. Setup follows Windows with `mode = "system"`. Set `mode = "light"` or `mode = "dark"` to use that mode instead. The Windows accent is optional. It does not set the text, button, or focus colors. Windows contrast themes keep their system colors and controls.
+
+Studio accepts local JSON themes and session-only Custom CSS. These files change Studio, not a generated Setup or Uninstaller. Legacy `name`, `custom_json`, and `custom_css` fields still parse. They do not load themes or assets in Setup.
 
 ## Migration
 
