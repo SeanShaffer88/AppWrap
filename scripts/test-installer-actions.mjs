@@ -14,7 +14,15 @@ class Control {
   addEventListener(event, callback) { this[event] = callback; }
   setAttribute() {}
   removeAttribute() {}
-  classList = { toggle() {} };
+  classList = {
+    values: new Set(),
+    remove(...classes) { for (const name of classes) this.values.delete(name); },
+    toggle(name, force = !this.values.has(name)) {
+      if (force) this.values.add(name);
+      else this.values.delete(name);
+      return force;
+    },
+  };
 }
 
 function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
