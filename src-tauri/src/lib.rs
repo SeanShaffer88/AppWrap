@@ -675,16 +675,33 @@ pub fn run() {
         std::process::exit(interactive_uninstall::run(&arguments));
     }
     install_crash_logging();
-    if let Ok(executable) = std::env::current_exe() {
-        if has_overlay(&executable).unwrap_or(false) {
-            if let Some(arguments) = silent_arguments(&arguments, &executable) {
-                std::process::exit(appwrap_cli::run(&arguments));
-            }
-            if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
-                appwrap_runtime::webview::show_native_error(&error.to_string());
-                std::process::exit(1);
-            }
+    let generated_installer = std::env::current_exe()
+        .ok()
+        .filter(|executable| has_overlay(executable).unwrap_or(false));
+    if let Some(executable) = generated_installer {
+        if let Some(arguments) = silent_arguments(&arguments, &executable) {
+            std::process::exit(appwrap_cli::run(&arguments));
         }
+        if let Err(error) = appwrap_runtime::webview::ensure_webview2(&executable) {
+            appwrap_runtime::webview::show_native_error(&error.to_string());
+            std::process::exit(1);
+        }
+    } else if let Some(detail) = studio_webview_startup_error(tauri::webview_version()) {
+        let _ = RunLog::default().write("studio_startup", &detail);
+        if !["APPWRAP_HEADLESS", "CI", "CONTINUOUS_INTEGRATION"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+            && appwrap_runtime::platform::is_interactive_desktop()
+        {
+            appwrap_runtime::webview::show_native_error(
+                "AppWrap Studio cannot open because it could not use Microsoft Edge WebView2 Runtime.\n\n\
+                 Install or repair WebView2 Runtime, then open AppWrap again. If you are offline, \
+                 use Microsoft's Evergreen Standalone Installer.",
+            );
+        } else {
+            eprintln!("AppWrap Studio WebView2 check failed: {detail}");
+        }
+        std::process::exit(1);
     }
     tauri::Builder::default()
         .manage(UiState::default())
@@ -729,6 +746,55 @@ pub fn run() {
         ])
         .run(desktop_context())
         .expect("failed to run AppWrap");
+}
+
+// Use the loader's result rather than an EdgeUpdate key or a leftover folder.
+// A system can have both and still fail to create a Studio WebView.
+fn studio_webview_startup_error<E: std::fmt::Display>(
+    probe: std::result::Result<String, E>,
+) -> Option<String> {
+    match probe {
+        Ok(version)
+            if version
+                .split_whitespace()
+                .next()
+                .is_some_and(|value| value != "0.0.0.0") =>
+        {
+            None
+        }
+        Ok(_) => Some("WebView2 loader returned no usable runtime version".into()),
+        Err(error) => Some(format!(
+            "WebView2 loader could not locate the runtime: {error}"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod studio_webview_startup_tests {
+    use super::studio_webview_startup_error;
+
+    #[test]
+    fn accepts_the_runtime_returned_by_the_loader() {
+        for version in ["159.0.4402.55", "159.0.4402.55 beta"] {
+            assert_eq!(
+                studio_webview_startup_error(Ok::<_, &str>(version.into())),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_missing_or_zero_runtime_versions() {
+        for version in ["", "  ", "0.0.0.0", "0.0.0.0 beta"] {
+            assert!(studio_webview_startup_error(Ok::<_, &str>(version.into())).is_some());
+        }
+    }
+
+    #[test]
+    fn retains_loader_error_for_the_local_run_log() {
+        let error = studio_webview_startup_error(Err("loader test error")).unwrap();
+        assert!(error.contains("loader test error"));
+    }
 }
 
 fn silent_arguments(arguments: &[String], executable: &std::path::Path) -> Option<Vec<String>> {
