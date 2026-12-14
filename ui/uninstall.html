@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Uninstall</title>
+  <link rel="stylesheet" href="ribbon-progress.css">
   <link rel="stylesheet" href="uninstall.css">
+  <script src="ribbon-progress.js" defer></script>
   <script src="uninstall.js" defer></script>
 </head>
 <body>
@@ -14,8 +16,9 @@
     <p id="target-location" class="location"></p>
     <p id="remove-status" role="status" aria-live="polite">Checking the installed application.</p>
     <div id="removal-progress-slot" hidden>
-      <label for="removal-progress">Removal progress</label>
-      <progress id="removal-progress"></progress>
+      <p>Removal progress</p>
+      <progress id="removal-progress" max="100" aria-label="Removal progress"></progress>
+      <div id="removal-ribbon-mount" hidden></div>
     </div>
     <p id="remove-error" role="alert" hidden></p>
     <footer>

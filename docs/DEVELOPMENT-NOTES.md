@@ -13,7 +13,7 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 
 - Both Windows Settings entries still use the silent uninstall command. The opt-in `--uninstall-ui` mode accepts only the exact registered, signed uninstaller for the default per-user installation. It does not install WebView2 or request elevation.
 - The window has a separate command handler. It displays the target, but cannot choose an app, path, or scope. The existing uninstall controller checks ownership again after the user confirms. Cancel before confirmation does not start a removal. Close is blocked while removal runs.
-- The UI has an indeterminate progress slot. Do not add a timer or show a percentage before the runtime reports actual work. The reverse ribbon must use real removal events, and only a successful uninstall result can show completion.
+- Progress is indeterminate until the runtime verifies the file list. The reverse ribbon uses the count of files removed from that list. It stops before the end while Windows cleanup runs. Only a successful uninstall result can show completion. The progress channel sends no file paths and does not change the silent command's output.
 - Qualify the window on Windows 11 with a signed disposable installation. Check cancel, success, refusal, and the window close button during removal. Check that uninstall from Settings and the quiet command still open no AppWrap window. Test the missing WebView2 fallback and the refusal of copied, stale, or mismatched uninstallers. Synthetic tests do not replace these checks.
 
 ## Draft: read-only install-record check

@@ -54,7 +54,7 @@ jobs:
       - name: UI accessibility structure
         run: node scripts/test-ui-a11y.mjs
       - name: Installer button transitions
-        run: node --test scripts/test-installer-actions.mjs scripts/test-ribbon-progress.mjs
+        run: node --test scripts/test-installer-actions.mjs scripts/test-ribbon-progress.mjs scripts/test-interactive-uninstall.mjs
       - name: UI syntax
         run: |
           node --check ui/app.js

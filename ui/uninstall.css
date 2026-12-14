@@ -15,7 +15,7 @@ p { margin: 0; }
 #remove-error { border-inline-start: .2rem solid currentColor; padding-inline-start: .6rem; }
 footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; }
 button { min-inline-size: 5.5rem; padding: .45rem .75rem; font: inherit; }
-#removal-progress { display: block; inline-size: 100%; }
+#removal-progress:not([hidden]) { display: block; inline-size: 100%; }
 @media (prefers-reduced-motion: reduce) {
-  #removal-progress-slot { display: none; }
+  #removal-progress:indeterminate { visibility: hidden; }
 }

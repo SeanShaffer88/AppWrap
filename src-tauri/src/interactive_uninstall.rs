@@ -6,14 +6,15 @@ use std::sync::{
 };
 
 use appwrap_core::logging::{redact_diagnostic, RunLog};
-use appwrap_core::manifest::InstallScope;
 use appwrap_runtime::installer::{
-    registered_user_uninstall_target, uninstall, InteractiveUninstallTarget, UninstallSummary,
+    registered_user_uninstall_target, uninstall_with_progress, InteractiveUninstallTarget,
+    UninstallProgress, UninstallSummary,
 };
 use appwrap_runtime::model::{EventSink, InstallEvent};
 use appwrap_runtime::{platform, webview};
 use tauri::{
-    Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    ipc::Channel, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 
 const WINDOW: &str = "appwrap-uninstall";
@@ -105,6 +106,7 @@ fn uninstall_window_target(
 async fn confirm_uninstall(
     window: WebviewWindow,
     state: State<'_, Arc<Removal>>,
+    on_progress: Channel<UninstallProgress>,
 ) -> Result<UninstallSummary, String> {
     if window.label() != WINDOW || !state.gate.approve_once() {
         return Err("This removal request is not available.".into());
@@ -113,7 +115,11 @@ async fn confirm_uninstall(
     let work = tauri::async_runtime::spawn_blocking(move || {
         let sink = UninstallLog(RunLog::default());
         let _ = sink.0.write("info", "Interactive uninstall confirmed");
-        match uninstall(&app_id, InstallScope::PerUser, false, false, &sink) {
+        match uninstall_with_progress(&app_id, &sink, &|progress| {
+            // A disconnected display is not permission to stop removal or
+            // alter the result. Progress never drives the controller.
+            let _ = on_progress.send(progress);
+        }) {
             Ok(summary) => Ok(summary),
             Err(error) => {
                 let message = redact_diagnostic(&error.to_string());
