@@ -9,7 +9,7 @@ The v1.13.0 release pipeline publishes exactly three GitHub assets:
 The Sample installer is an inert demonstration of the generated installer UI
 (welcome, MIT license with required acceptance, required core and optional
 extras components, install-location, progress, and finish pages). It installs
-four small text files under `{localappdata}\Programs\AppWrap Sample` and
+four small text files under `{localappdata}\Programs\appwrap-sample` and
 nothing else. Its manifest and payload live in `packaging/sample/`; the packaging
 script builds, signs, and verifies it exactly like the Setup.
 

@@ -119,6 +119,9 @@ class PortablePackagingTests(unittest.TestCase):
         manifest_path = ROOT / "packaging/sample/AppWrap-Sample-Installer.toml"
         manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["package"]["id"], "appwrap-sample")
+        # Keep the demo within the runtime's supported current-user removal root.
+        self.assertEqual(manifest["install"]["default_scope"], "per_user")
+        self.assertEqual(manifest["install"]["default_dir"], r"{localappdata}\Programs\{app.id}")
         self.assertTrue(manifest["package"]["license"]["require_acceptance"])
         self.assertEqual(manifest["package"]["license"]["file"], "LICENSE.txt")
         components = {component["id"]: component for component in manifest["components"]}
