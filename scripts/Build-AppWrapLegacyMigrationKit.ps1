@@ -42,4 +42,3 @@ try {
     } finally { $zip.Dispose() }
 } finally { $stream.Dispose() }
 [pscustomobject]@{Path=$full;SHA256=(Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()}
-

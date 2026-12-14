@@ -47,4 +47,3 @@ The old executable and Installed Apps entry return to their prior names. If powe
 The tool checks the explicit folder, the current user's installed-app entry, and the old receipt. These details must agree. It also verifies the executable against the payload digest and the old Setup image against the published digest. It rejects different versions, modified executables, machine-wide entries, linked folders and files, conflicting copies, and a busy old process. Windows renames the verified executable by its open file handle and cannot overwrite the destination.
 
 PortableApps copies, machine-wide installs, unsupported versions, and manual or damaged registrations are not supported. This is not an in-place upgrade. Product packaging, release hashes, and platform checks remain separate.
-
