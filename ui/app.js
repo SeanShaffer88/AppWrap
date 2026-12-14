@@ -539,9 +539,11 @@ function renderFinish() {
   const actions = finishActions();
   const heroText = dryRun
     ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} — dry-run finished. Nothing was installed or changed.`
-    : success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : 'The transaction was rolled back. Review the activity log for details.';
+    : success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : summary?.rolledBack === true
+      ? 'Setup rolled back the changes. Review the activity log for details.'
+      : 'Setup did not complete. Review the error before trying again.';
   const title = dryRun ? 'Simulation complete' : success ? 'Installation complete' : 'Installation failed';
-  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
+  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${!success && summary?.failureMessage ? `<p class="error" role="alert">${escapeHtml(summary.failureMessage)}</p>` : ''}${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary && Number.isFinite(summary.installedFiles) ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
 }
 
 function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
@@ -610,10 +612,13 @@ async function installOrPreview(simulate = false) {
     state.lastSummary = summary;
     setStep('finish');
   } catch (error) {
-    appendLog(errorMessage(error));
-    state.lastSummary = { success: false, installedFiles: 0, installedBytes: 0, elapsedSeconds: (Date.now() - state.installStart) / 1000, rolledBack: true };
-    $('rollback-message').hidden = false;
-    $('rollback-message').textContent = `${errorMessage(error)} Check the activity log, close the installer, and retry after resolving the cause.`;
+    const failureMessage = errorMessage(error);
+    appendLog(failureMessage);
+    // A rejected command is not evidence that a transaction rolled back.
+    // End the busy screen and leave the user a way to close Setup.
+    state.lastSummary = { success: false, failureMessage };
+    $('health-dashboard').hidden = true;
+    setStep('finish');
   } finally { setBusy(false); }
 }
 
