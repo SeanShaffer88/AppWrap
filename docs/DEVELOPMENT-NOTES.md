@@ -9,6 +9,46 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
+## Optional ribbon window for the Studio MSI
+
+Keep the [standard MSI](../packaging/STANDARD-MSI.md) available separately.
+On Windows 11 x64, open `AppWrap-v<version>-x64-Ribbon-Setup.exe` as the
+current user with WebView2 installed. Close Studio, review the desktop shortcut
+choice and select **Install**. Setup checks its embedded MSI before handing it
+to Windows Installer. It never starts Studio automatically. To remove that
+exact installation, open the same EXE again and select **Uninstall**. The bow
+travels in reverse. Removal keeps projects, preferences and recovery data.
+Windows Settings still uses Windows Installer directly, without the ribbon.
+Use the standard MSI for unattended deployment. The wrapper accepts no arguments.
+
+Cancel before confirmation closes the window. During a change, cancellation
+asks Windows Installer to stop. Wait for its final result. Exit code 1602
+means cancelled, 0 means success, 3010 requires a restart and 1641 indicates
+that Windows Installer initiated one. Setup stages its own MSI in a unique
+folder under `%LOCALAPPDATA%\Temp` and reports cleanup problems.
+
+### Build offline
+
+Use Python 3.11+, the locked Rust MSVC toolchain and cached dependencies.
+Supply the full reviewed MSI source commit, the verified MSI and WiX executable
+digests, and a new output folder outside the checkout. The MSI directory must
+contain the matching `build-receipt.json`. For an abbreviated staging receipt
+also supply the matching `stage-receipt.json` in that directory.
+
+~~~powershell
+python scripts/build_ribbon_setup.py --msi-dir $msiDir --msi-sha256 $msiSha `
+  --source $msiCommit --wix $wix --wix-sha256 $wixSha --out-dir $newOutput
+~~~
+
+The script verifies MSI tables, product identity and payload hashes, then
+builds the wrapper with Cargo offline. Add `--profile dev` for local checks
+or `--target-dir $cache` to select the Cargo output directory.
+`ribbon-receipt.json` records the source revision, worktree state, tool and
+package identities, profile and wrapper hash. Review that hash separately.
+The builder does not sign, install, publish or qualify the executable.
+Run `node --test scripts/test-ribbon-setup.mjs` for UI contracts and use a
+disposable Windows account to verify real install, cancellation and removal.
+
 ## Draft: Classic Desktop House Style
 
 - Studio, Setup, and Uninstall use the same surface and control tokens in `ui/house-theme.css`. Raised buttons have visible edges. Fields have a recessed edge. The built-in style follows the Windows light or dark setting. Setup also accepts an explicit light or dark mode from the package manifest.

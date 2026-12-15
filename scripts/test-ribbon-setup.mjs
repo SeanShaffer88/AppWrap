@@ -12,8 +12,9 @@ const ribbon = read('ribbon-progress.js');
 async function fixture(installed = false) {
   const nodes = new Map();
   const calls = [];
-  const work = Promise.withResolvers();
-  for (const [, tag, id] of markup.matchAll(/<([a-z]+)\b[^>]* id="([^"]+)"/g)) {
+  const work = {};
+  work.promise = new Promise((resolve) => { work.resolve = resolve; });
+  for (const [, tag, id] of markup.matchAll(/<([a-z][a-z0-9]*)\b[^>]* id="([^"]+)"/g)) {
     assert(!nodes.has(id), 'Duplicate ' + id);
     nodes.set(id, {
       tag, checked: id === 'setup-desktop',
@@ -33,6 +34,7 @@ async function fixture(installed = false) {
       },
     });
   }
+  for (const [, id] of ui.matchAll(/get\('([^']+)'\)/g)) assert(nodes.has(id), 'Missing ' + id);
   const get = (name) => nodes.get('setup-' + name);
   const context = vm.createContext({
     document: { getElementById: (id) => nodes.get(id) },

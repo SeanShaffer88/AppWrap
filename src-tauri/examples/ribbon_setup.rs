@@ -170,15 +170,17 @@ mod setup {
             .map_err(|e| format!("Could not create a private setup folder. {e}"))?;
         // Never recursively clean a directory another process could have modified.
         let folder = scratch.keep();
-        let path = folder.join("AppWrap.msi");
-        let (result, retained) = {
-            let _guard = lock(&folder, true)?;
+        let result = lock(&folder, true).and_then(|_guard| {
             engine::validate_root(&root)?;
+            let path = folder.join("AppWrap.msi");
             let writer = File::create_new(&path).map_err(|e| e.to_string())?;
             let result = install_locked(&path, writer, desktop, session, progress);
-            (result, fs::remove_file(&path).is_err())
-        };
-        let cleanup_warning = if retained || fs::remove_dir(&folder).is_err() {
+            // Delete only the file we created. Any retained entry prevents the
+            // non-recursive directory removal below and triggers a warning.
+            let _ = fs::remove_file(&path);
+            result
+        });
+        let cleanup_warning = if fs::remove_dir(&folder).is_err() {
             Some(format!(
                 "Temporary files may remain in {}.",
                 folder.display()

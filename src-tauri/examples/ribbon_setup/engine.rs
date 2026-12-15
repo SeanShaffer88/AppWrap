@@ -158,17 +158,15 @@ const USER_EXIT: u32 = 1602;
 #[derive(Default)]
 struct Gauge {
     total: i64,
-    position: i64,
+    completed: i64,
     per_item: i64,
-    reverse: bool,
     cancel_disabled: bool,
     last: u32,
 }
 
 impl Gauge {
     fn advance(&mut self, ticks: i64) {
-        let signed = if self.reverse { -ticks } else { ticks };
-        self.position = self.position.saturating_add(signed).clamp(0, self.total);
+        self.completed = self.completed.saturating_add(ticks).clamp(0, self.total);
     }
 
     // Interpret MSI progress records without parsing localized action text.
@@ -181,17 +179,16 @@ impl Gauge {
             PROGRESS => match op {
                 0 => {
                     self.total = if script == 1 { 0 } else { i64::from(n.max(0)) };
-                    self.reverse = flag == 1;
-                    self.position = if self.reverse { self.total } else { 0 };
+                    // On reset field 3 is the *drawing* direction. A backward
+                    // native bar starts full, but has completed zero work. Count
+                    // ticks in either direction and let the UI unwrap on removal.
+                    self.completed = 0;
                     self.per_item = 0;
                 }
                 1 => self.per_item = if flag == 1 { i64::from(n.max(0)) } else { 0 },
                 2 if n != i32::MIN => self.advance(i64::from(n)),
                 3 if n > 0 && self.total > 0 => {
                     self.total = self.total.saturating_add(i64::from(n));
-                    if self.reverse {
-                        self.position = self.position.saturating_add(i64::from(n));
-                    }
                 }
                 _ => return None,
             },
@@ -200,9 +197,10 @@ impl Gauge {
         if self.total == 0 {
             return None;
         }
-        // The transaction result, never a record, confirms completion.
-        let value = (self.position.saturating_mul(100) / self.total).min(99) as u32;
-        if self.last == value {
+        // A new estimate or phase may reduce the fraction. Match the ribbon's
+        // high-water mark. Only the transaction result confirms completion.
+        let value = (self.completed.saturating_mul(100) / self.total).min(99) as u32;
+        if value <= self.last {
             return None;
         }
         self.last = value;
@@ -468,22 +466,34 @@ mod tests {
         assert_eq!(g.message(PROGRESS, [0, 20, 0, 0]), None);
         assert_eq!(g.message(PROGRESS, [2, 10, 0, 0]), Some(50));
         assert_eq!(g.message(PROGRESS, [2, i32::MIN, 0, 0]), None);
-        assert_eq!(g.message(PROGRESS, [3, 20, 0, 0]), Some(25));
+        assert_eq!(g.message(PROGRESS, [3, 20, 0, 0]), None);
+        assert_eq!(g.message(PROGRESS, [2, 14, 0, 0]), Some(60));
         assert_eq!(g.message(PROGRESS, [2, i32::MAX, 0, 0]), Some(99));
         assert_eq!(g.message(PROGRESS, [2, 1, 0, 0]), None);
     }
 
     #[test]
-    fn action_data_stops_at_next_action_and_rollback_runs_backwards() {
+    fn action_data_stops_at_next_action_and_reset_does_not_jump() {
         let mut g = Gauge::default();
         g.message(PROGRESS, [0, 20, 0, 0]);
         g.message(PROGRESS, [1, 4, 1, 0]);
         assert_eq!(g.message(ACTION_DATA, [0; 4]), Some(20));
         g.message(ACTION_START, [0; 4]);
         assert_eq!(g.message(ACTION_DATA, [0; 4]), None);
-        assert_eq!(g.message(PROGRESS, [0, 20, 1, 0]), Some(99));
-        assert_eq!(g.message(PROGRESS, [2, 6, 0, 0]), Some(70));
-        assert_eq!(g.message(PROGRESS, [2, 30, 0, 0]), Some(0));
+        assert_eq!(g.message(PROGRESS, [0, 20, 1, 0]), None);
+        assert_eq!(g.message(PROGRESS, [2, 2, 0, 0]), None);
+        assert_eq!(g.message(PROGRESS, [2, 4, 0, 0]), Some(30));
+    }
+
+    #[test]
+    fn reverse_gauge_counts_work_instead_of_starting_at_99() {
+        let mut g = Gauge::default();
+        assert_eq!(g.message(PROGRESS, [0, 20, 1, 0]), None);
+        assert_eq!(g.message(PROGRESS, [2, 6, 0, 0]), Some(30));
+        assert_eq!(g.message(PROGRESS, [3, 20, 0, 0]), None);
+        assert_eq!(g.message(PROGRESS, [1, 10, 1, 0]), None);
+        assert_eq!(g.message(ACTION_DATA, [0; 4]), Some(40));
+        assert_eq!(g.message(PROGRESS, [2, 24, 0, 0]), Some(99));
     }
 
     #[test]
