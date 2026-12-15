@@ -11,13 +11,28 @@ on:
         description: Full reviewed commit SHA of the selected branch
         type: string
         required: true
+  workflow_call:
+    inputs:
+      version:
+        description: Reviewed numeric version, without v
+        required: true
+        type: string
+      source_sha:
+        description: Full reviewed commit SHA of the selected ref
+        required: true
+        type: string
+      publish:
+        description: Publish the exact three staged assets
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   stage:
-    if: github.repository == 'SeanShaffer88/AppWrap' && github.ref_type == 'branch'
+    if: github.repository == 'SeanShaffer88/AppWrap' && (github.ref_type == 'branch' || github.ref_type == 'tag')
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -37,7 +52,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
-          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Use a fresh staging run, not a rerun.' }
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Use a fresh release run, not a rerun.' }
           if ($env:EXPECTED_SOURCE -cnotmatch '^[a-f0-9]{40}$' -or
               $env:EXPECTED_SOURCE -cne $env:GITHUB_SHA -or
               (git rev-parse HEAD) -cne $env:EXPECTED_SOURCE) {
@@ -187,3 +202,31 @@ jobs:
             ${{ runner.temp }}/appwrap-staged-assets/stage-receipt.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish the exact three release assets
+        if: inputs.publish == true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.reviewed.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "v$env:RELEASE_VERSION"
+          $dir = "$env:RUNNER_TEMP/appwrap-staged-assets"
+          $allowed = @(
+            "AppWrap-$tag-x64-Setup.msi",
+            "AppWrap-$tag-x64-Portable.paf.exe",
+            "AppWrap-$tag-x64-Sample-Setup.exe"
+          )
+          $notes = (Get-Content packaging/RELEASE-NOTES.md -Raw).TrimEnd()
+          $notes += "`n`n## SHA-256`n`n"
+          foreach ($name in $allowed) {
+            $hash = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $notes += "- ``$name``: ``$hash```n"
+          }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
+          gh release create $tag --verify-tag --title "AppWrap $tag" --notes-file $notesPath
+          gh release upload $tag ($allowed | ForEach-Object { Join-Path $dir $_ }) --clobber
+          $actual = @((gh release view $tag --json assets | ConvertFrom-Json).assets | ForEach-Object { $_.name } | Sort-Object)
+          if (Compare-Object ($allowed | Sort-Object) $actual) { throw 'Published assets do not match the exact three-file contract.' }

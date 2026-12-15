@@ -1,5 +1,21 @@
 # Verification status
 
+## v1.15.0 release readiness (unpublished)
+
+The reviewed source is the merged 1.15.0 line. The release workflow stages exactly
+three public assets: the standard MSI, PortableApps.com installer, and inert Sample
+installer. No Authenticode certificate is required; embedded Ed25519 verification
+and SHA-256 recording remain the integrity checks.
+
+Observed locally on Windows 11: MSI upgrade from the prior AppWrap installation,
+Basic/Expert mode switching, uninstall, application exit, and preservation of the
+test marker all passed. The evidence is retained in the local qualification report
+under `E:/DevWork/AppWrap/RibbonProof-20261215-b690f1/upgrade-115/attempt-5/`.
+
+Not claimed by this release record: a fresh standalone install, rollback after a
+failed install, Sandboxie runtime capture, Windows 10 execution, or Authenticode.
+Those checks require separate execution qualification.
+
 Last updated: 2026-12-09.
 
 ## Unreleased: static VC++ runtime, Windows 11 VM run (2026-12-13)

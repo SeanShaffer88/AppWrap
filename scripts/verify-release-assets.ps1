@@ -7,7 +7,7 @@
     Authenticode signature.
 
 .EXAMPLE
-    ./scripts/verify-release-assets.ps1 -ReleaseTag v1.13.0 `
+    ./scripts/verify-release-assets.ps1 -ReleaseTag v1.15.0 `
       -ExpectedSetupSha256 <hash> -ExpectedPortableSha256 <hash> `
       -ExpectedSampleSha256 <hash>
 
@@ -39,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 # (e.g. AppWrap-v1.4.0-x64-Setup.exe), so the tag is used verbatim.
 
 if ($ReleaseTag -cnotmatch '^v(?<numeric>[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5})$') {
-    throw 'Use a stable AppWrap tag such as v1.14.0.'
+    throw 'Use a stable AppWrap tag such as v1.15.0.'
 }
 $extension = if ([version]$Matches.numeric -ge [version]'1.14.0') { 'msi' } else { 'exe' }
 $setupName = "AppWrap-$ReleaseTag-x64-Setup.$extension"

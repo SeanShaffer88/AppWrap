@@ -67,6 +67,17 @@ jobs:
 
 ## Release status
 
+### v1.15.0
+
+- v1.15.0 is published without Authenticode because no certificate is available;
+  this is intentional and is not presented as a trusted Windows publisher claim.
+- The exact public asset set is `AppWrap-v1.15.0-x64-Setup.msi`,
+  `AppWrap-v1.15.0-x64-Portable.paf.exe`, and
+  `AppWrap-v1.15.0-x64-Sample-Setup.exe`.
+- The MSI and Sample payloads use embedded Ed25519 verification; all three assets
+  are checked with SHA-256 hashes recorded in the release notes.
+- The release workflow does not invoke the certificate-dependent signing workflow.
+
 ### v1.10.0
 
 - v1.10.0 assets are published unsigned for the same reason as v1.3.1
