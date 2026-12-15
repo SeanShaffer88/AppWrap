@@ -6,7 +6,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
-    ptr::{null, null_mut},
+    ptr::null_mut,
 };
 type Key = *mut c_void;
 const READ: u32 = 0x20019;
@@ -103,12 +103,12 @@ pub fn capture(
     label: &str,
 ) -> Result<Snapshot, String> {
     let mut owned = None;
-    let mut private = None;
+    let private;
     if pinned.is_none() {
         owned = open_owned(roots, box_name)?;
     }
-    let key = if let Some(hive) = pinned.or(owned.as_ref()) {
-        hive.0
+    let hive = if let Some(hive) = pinned.or(owned.as_ref()) {
+        hive
     } else {
         let source = file_root.join("RegHive");
         let (mut input, _, _) = super::native::hash_file(&source)?;
@@ -129,20 +129,31 @@ pub fn capture(
                 "Owned private hive copy could not be opened ({result}); no host fallback"
             ));
         }
-        private = Some(Hive(hive));
-        private.as_ref().unwrap().0
+        private = Hive(hive);
+        &private
     };
     let mut result = Snapshot::default();
     let mut bytes = 0u64;
-    walk(key, key, "", api, &roots.key, 0, &mut result, &mut bytes)?;
+    let root = CaptureRoot {
+        hive,
+        sid: &api.sid,
+        path: &roots.key,
+    };
+    walk(hive.0, &root, "", 0, &mut result, &mut bytes)?;
     Ok(result)
 }
+
+// Bind every recursive read and alias check to the same live hive.
+struct CaptureRoot<'a> {
+    hive: &'a Hive,
+    sid: &'a str,
+    path: &'a str,
+}
+
 fn walk(
     key: Key,
-    root_key: Key,
+    root: &CaptureRoot<'_>,
     relative: &str,
-    api: &Api,
-    owned_root: &str,
     depth: usize,
     result: &mut Snapshot,
     bytes: &mut u64,
@@ -151,7 +162,7 @@ fn walk(
         return Err("Registry inventory budget exceeded".into());
     }
     reject_link(key)?;
-    let logical = logical_key(relative, &api.sid);
+    let logical = logical_key(relative, root.sid);
     if let Some(logical) = &logical {
         result.keys.push(logical.clone());
     }
@@ -266,20 +277,11 @@ fn walk(
         }
         let child = Hive(child);
         if path.eq_ignore_ascii_case("user\\current\\software\\classes")
-            && is_exact_classes_alias(child.0, root_key, &path, owned_root)?
+            && is_exact_classes_alias(child.0, root.hive.0, &path, root.path)?
         {
             continue;
         }
-        walk(
-            child.0,
-            root_key,
-            &path,
-            api,
-            owned_root,
-            depth + 1,
-            result,
-            bytes,
-        )?;
+        walk(child.0, root, &path, depth + 1, result, bytes)?;
     }
     Ok(())
 }
@@ -315,7 +317,7 @@ fn is_exact_classes_alias(
     if kind != 6 {
         return Ok(false);
     }
-    if !(2..=8192).contains(&size) || size % 2 != 0 {
+    if !(2..=8192).contains(&size) || !size.is_multiple_of(2) {
         return Err("Classes alias length invalid".into());
     }
     let mut data = vec![0u16; size as usize / 2 + 1];
@@ -329,7 +331,7 @@ fn is_exact_classes_alias(
             &mut size,
         )
     };
-    if result != 0 || kind != 6 || size as usize / 2 >= data.len() || size % 2 != 0 {
+    if result != 0 || kind != 6 || size as usize / 2 >= data.len() || !size.is_multiple_of(2) {
         return Err("Classes alias read failed".into());
     }
     let target =

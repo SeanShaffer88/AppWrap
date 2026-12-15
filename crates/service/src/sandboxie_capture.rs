@@ -549,13 +549,16 @@ impl Controls<'_> {
             return Err("Control log exceeds 2 MiB".into());
         }
         if bytes.starts_with(&[0xff, 0xfe]) {
-            if bytes.len() % 2 != 0 {
+            if !bytes.len().is_multiple_of(2) {
                 return Err("Malformed control UTF-16".into());
             }
             String::from_utf16(
                 &bytes[2..]
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
                     .collect::<Vec<_>>(),
             )
             .map_err(|_| "Malformed control UTF-16".into())

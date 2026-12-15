@@ -719,7 +719,10 @@
       if (studio.mode === 'expert') ideActivateTab('portable');
       else requestTab('portableapps');
       toast(`${mode === 'both' ? 'Both outputs' : 'PAF'} selected. Review the offline tool settings before building.`);
-    } else if (studio.mode === 'basic') syncWizardFooter(studio.currentStage);
+    } else {
+      if (studio.mode === 'basic') syncWizardFooter(studio.currentStage);
+      toast('Setup selected.');
+    }
   }
   async function checkPortableReadiness() {
     const config = portableConfiguration();

@@ -2485,6 +2485,7 @@ mod recovery_eligibility_tests {
     #[test]
     fn terminal_journal_reuse_requires_matching_owned_paths_and_no_recovery() {
         let paths = InstallPaths {
+            per_machine: false,
             root: PathBuf::from("owned/app"),
             staging: PathBuf::from("owned/state/Staging"),
             state: PathBuf::from("owned/state"),

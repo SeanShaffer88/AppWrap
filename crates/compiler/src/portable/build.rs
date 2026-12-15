@@ -283,8 +283,11 @@ fn decode_ini(bytes: &[u8]) -> Result<String> {
         }
         String::from_utf16(
             &bytes[2..]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .collect::<Vec<_>>(),
         )
         .map_err(|_| invalid("Malformed UTF-16 INI"))
@@ -901,14 +904,11 @@ fn publish(
             if !matches_content(&member.prepared, &member.candidate) {
                 return Err(invalid("Prepared candidate changed before commit."));
             }
-            if member.previous.is_some() {
+            if let Some(previous) = &member.previous {
                 move_absent(&member.destination, &member.backup)?;
                 map.members[index].state = "backedUp".into();
                 write(journal, &serde_json::to_vec_pretty(&map)?)?;
-                if !matches_content(
-                    &member.backup,
-                    member.previous.as_ref().expect("reviewed previous output"),
-                ) {
+                if !matches_content(&member.backup, previous) {
                     return Err(invalid(
                         "Previous output backup failed identity verification.",
                     ));
@@ -1018,6 +1018,68 @@ fn restore_publication(members: &[Publication]) -> Vec<String> {
     unresolved
 }
 
+fn run_tool(
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    log: &Path,
+    timeout: u64,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        windows_runner::run(executable, args, cwd, log, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        checked(executable, false)?;
+        checked(cwd, true)?;
+        let output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(log)
+            .map_err(|error| io(log, error))?;
+        let error = output.try_clone().map_err(|error| io(log, error))?;
+        let mut command = std::process::Command::new(executable);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .env_remove("NSISDIR")
+            .env_remove("NSIS_CONFIG")
+            .stdin(std::process::Stdio::null())
+            .stdout(output)
+            .stderr(error);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command.spawn().map_err(|error| io(executable, error))?;
+        let started = Instant::now();
+        loop {
+            match child.try_wait().map_err(|error| io(executable, error))? {
+                Some(status) if status.success() => return Ok(()),
+                Some(status) => {
+                    return Err(invalid(format!(
+                        "Compiler exited {status}; log {}",
+                        log.display()
+                    )))
+                }
+                None => {
+                    if started.elapsed() > Duration::from_secs(timeout) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(invalid(format!(
+                            "Compiler timed out; private inputs/logs retained at {}",
+                            log.display()
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1066,7 +1128,7 @@ mod tests {
             candidate,
             state: "published".into(),
         };
-        assert!(!restore_publication(&[member.clone()]).is_empty());
+        assert!(!restore_publication(std::slice::from_ref(&member)).is_empty());
         assert_eq!(fs::read(&destination).unwrap(), b"candidate");
         fs::write(&backup, b"wrong").unwrap();
         assert!(!restore_publication(&[member]).is_empty());
@@ -1091,7 +1153,7 @@ mod tests {
             state: "published".into(),
         };
         fs::write(&destination, b"foreign change").unwrap();
-        assert!(!restore_publication(&[member.clone()]).is_empty());
+        assert!(!restore_publication(std::slice::from_ref(&member)).is_empty());
         assert_eq!(fs::read(&destination).unwrap(), b"foreign change");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         fs::write(&destination, b"candidate").unwrap();
@@ -1107,7 +1169,7 @@ mod tests {
         assert!(check_expected(&output, &[]).is_err());
         assert_eq!(fs::read(&output).unwrap(), b"prior");
         let consent = output_identity(&output).unwrap();
-        assert!(check_expected(&output, &[consent.clone()]).is_ok());
+        assert!(check_expected(&output, std::slice::from_ref(&consent)).is_ok());
         fs::write(&output, b"changed").unwrap();
         assert!(check_expected(&output, &[consent]).is_err());
     }
@@ -1178,68 +1240,6 @@ mod tests {
             "!include evil.nsh",
         ] {
             assert!(checked_literal_ini(text).is_err());
-        }
-    }
-}
-
-fn run_tool(
-    executable: &Path,
-    args: &[String],
-    cwd: &Path,
-    log: &Path,
-    timeout: u64,
-) -> Result<()> {
-    #[cfg(windows)]
-    {
-        return windows_runner::run(executable, args, cwd, log, timeout);
-    }
-    #[cfg(not(windows))]
-    {
-        checked(executable, false)?;
-        checked(cwd, true)?;
-        let output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(log)
-            .map_err(|error| io(log, error))?;
-        let error = output.try_clone().map_err(|error| io(log, error))?;
-        let mut command = std::process::Command::new(executable);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .env_remove("NSISDIR")
-            .env_remove("NSIS_CONFIG")
-            .stdin(std::process::Stdio::null())
-            .stdout(output)
-            .stderr(error);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command.spawn().map_err(|error| io(executable, error))?;
-        let started = Instant::now();
-        loop {
-            match child.try_wait().map_err(|error| io(executable, error))? {
-                Some(status) if status.success() => return Ok(()),
-                Some(status) => {
-                    return Err(invalid(format!(
-                        "Compiler exited {status}; log {}",
-                        log.display()
-                    )))
-                }
-                None => {
-                    if started.elapsed() > Duration::from_secs(timeout) {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(invalid(format!(
-                            "Compiler timed out; private inputs/logs retained at {}",
-                            log.display()
-                        )));
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-            }
         }
     }
 }

@@ -6,7 +6,7 @@ use std::{
     ffi::c_void,
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
@@ -105,8 +105,6 @@ pub struct Api {
     enumerate: EnumProcess,
     conf: QueryConf,
     pub sid: String,
-    pub core_version: String,
-    pub core_abi: u32,
 }
 pub fn error(context: &str) -> String {
     format!("{context}: {}", std::io::Error::last_os_error())
@@ -253,8 +251,6 @@ impl Api {
             _directories: directories,
             service,
             sid: current_sid()?,
-            core_version: text(&core)?,
-            core_abi: abi,
         };
         Ok(result)
     }
@@ -404,7 +400,7 @@ fn read_roots(
     }
     if [fl, kl, il]
         .iter()
-        .any(|size| *size < 2 || *size > 65530 || size % 2 != 0)
+        .any(|size| !(2..=65530).contains(size) || !size.is_multiple_of(2))
     {
         return Err("Native root length invalid".into());
     }
@@ -587,7 +583,7 @@ fn system_process_creation(pid: u32) -> Result<u64, String> {
             .checked_add(65536)
             .filter(|size| *size <= 64 * 1024 * 1024)
             .ok_or("OS process inventory budget exceeded")?;
-        let mut storage = vec![0u64; (capacity + 7) / 8];
+        let mut storage = vec![0u64; capacity.div_ceil(8)];
         let mut returned = 0;
         let status = unsafe {
             NtQuerySystemInformation(
@@ -626,7 +622,7 @@ fn system_process_creation(pid: u32) -> Result<u64, String> {
             if next == 0 {
                 break;
             }
-            if next < 96 || next % 8 != 0 {
+            if next < 96 || !next.is_multiple_of(8) {
                 return Err("OS process metadata offset invalid".into());
             }
             offset = offset
@@ -671,7 +667,7 @@ fn system_process_identity(pid: u32) -> Result<(u64, String), String> {
     if status != 0
         || info.image.buffer != buffer.as_mut_ptr()
         || info.image.length == 0
-        || info.image.length % 2 != 0
+        || !info.image.length.is_multiple_of(2)
         || info.image.length > info.image.maximum
         || info.image.maximum > 65534
     {
