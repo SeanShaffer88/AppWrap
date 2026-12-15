@@ -1,0 +1,26 @@
+.skip-link:not(:focus) { position: absolute; left: -10000px; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.4 "Segoe UI", system-ui, sans-serif; }
+main { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
+header, footer { display: flex; gap: 14px; align-items: center; padding: 15px 22px; background: var(--control-gradient); }
+header { border-bottom: 1px solid var(--border); }
+h1, p { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 1.35rem; line-height: 1.28; }
+#setup-version, #setup-percent { color: var(--text-muted); }
+section { background: var(--panel); display: grid; gap: 12px; align-content: center; padding: 16px 24px; }
+.location { background: var(--sunken); padding: 7px 10px; border-radius: var(--radius); border: 1px solid var(--border); box-shadow: var(--recess); }
+label { margin-top: 14px; display: flex; gap: 8px; align-items: center; }
+input { width: 18px; height: 18px; margin: 0; accent-color: var(--amber); }
+#setup-native { width: 100%; }
+#setup-note { color: var(--danger); }
+footer { border-top: 1px solid var(--border); gap: 10px; justify-content: flex-end; }
+button { min-width: 104px; border: 1px solid var(--border-strong); border-radius: var(--radius); font: inherit; font-weight: 600; padding: 6px 14px; color: var(--text); background: var(--control-gradient); box-shadow: var(--elevation); }
+button:hover:enabled { background: var(--amber-soft); }
+#setup-install:enabled { color: var(--amber-text); background: var(--primary-gradient); border-color: var(--primary-edge); }
+#setup-install:hover:enabled { background: var(--primary-bottom); }
+button:disabled { box-shadow: none; color: var(--text-muted); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+@media (forced-colors: active) {
+  button, #setup-install:enabled { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  button:disabled { color: GrayText; }
+  :focus-visible { outline-color: Highlight; }
+}
