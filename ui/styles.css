@@ -603,13 +603,13 @@ legend { padding: 0 6px; font-weight: 600; font-size: 11px; color: #1e1e1e; }
 .callout { border: 1px solid #e6c86e; background: #fffbe6; border-left: 3px solid #d7a012; padding: 9px 12px; margin-top: 10px; font-size: 11px; color: #5f4b00; border-radius: var(--radius-sm); }
 .callout p { margin: 4px 0 0; color: var(--text-muted); }
 
-/* ───────────────────────── PortableApps (placeholder preview) ───────────────────────── */
+/* ───────────────────────── PortableApps editor and illustrative preview ───────────────────────── */
 .paf-badge { border-color: rgba(156, 101, 0, 0.45); color: #9c6500; background: #fff4ce; }
 .paf-notice {
   font-size: 11px; color: #6b4a00; background: #fff4ce; border: 1px solid #e6c86e;
   border-radius: var(--radius-sm); padding: 8px 10px; margin-bottom: 12px;
 }
-.paf-form { display: flex; flex-direction: column; gap: 12px; opacity: 0.85; }
+.paf-form { display: flex; flex-direction: column; gap: 12px; }
 .paf-divider { border-top: 1px solid var(--border); margin: 12px 0; opacity: 0.8; }
 .paf-check { opacity: 0.85; }
 .paf-preview {
@@ -698,16 +698,16 @@ legend { padding: 0 6px; font-weight: 600; font-size: 11px; color: #1e1e1e; }
   position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, 0.35); padding: 18px;
 }
-.modal, .dialog, .layout-gallery, .first-run {
+.modal, .dialog, .first-run {
   background: var(--face); border: 1px solid #a0a0a0; border-radius: var(--radius);
   box-shadow: var(--shadow); width: min(520px, 96vw); max-height: 92vh; overflow: auto; position: relative;
 }
 .modal { padding: 0 0 14px; }
-.modal h2, .first-run h2, .layout-gallery h2 { font-size: 13px; margin: 0; font-weight: 600; }
+.modal h2, .first-run h2 { font-size: 13px; margin: 0; font-weight: 600; }
 .modal .panel-heading { padding: 10px 14px; border-bottom: 1px solid var(--border); margin: 0; background: #ffffff; }
 .modal .icon-button { font-size: 15px; }
 .modal > p { padding: 12px 14px 0; margin: 0; }
-.modal-actions, .layout-gallery-footer, .first-run-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; align-items: center; flex-wrap: wrap; }
+.modal-actions, .first-run-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; align-items: center; flex-wrap: wrap; }
 .dialog-titlebar {
   display: flex; justify-content: space-between; align-items: center;
   background: var(--face); color: #1e1e1e; font-weight: 600; font-size: 12px;
@@ -734,46 +734,27 @@ legend { padding: 0 6px; font-weight: 600; font-size: 11px; color: #1e1e1e; }
 .about-facts dt { color: var(--text-muted); }
 .about-facts dd { margin: 0; }
 
-/* Layout picker */
-.layout-gallery { width: min(700px, 96vw); }
-.layout-gallery-header { background: var(--face); color: #1e1e1e; padding: 10px 14px; border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; }
-.layout-gallery-header .eyebrow { color: var(--text-muted); }
-.layout-gallery > p#layout-gallery-description { padding: 12px 14px 0; margin: 0; color: var(--text-muted); font-size: 12px; }
-.layout-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 12px 14px; }
-.layout-card { border: 1px solid var(--border-strong); background: #ffffff; padding: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 10px; cursor: default; border-radius: var(--radius-sm); }
-.layout-card:has(input:checked) { outline: 2px solid var(--amber); background: #eef5fc; }
-.layout-card strong { font-size: 11px; }
-.layout-card small { color: var(--text-muted); text-transform: uppercase; font-size: 8px; letter-spacing: 0.05em; }
-.layout-card input { position: absolute; opacity: 0; pointer-events: none; }
-.layout-schematic { display: flex; gap: 4px; height: 64px; border: 1px solid var(--border); background: #f4f4f4; padding: 5px; border-radius: var(--radius-sm); }
-.schem-sidebar { flex: 0 0 26%; background: #0067b8; opacity: 0.85; border-radius: 2px; }
-.schem-pane { flex: 1; background: #ffffff; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; padding: 5px; border-radius: 2px; }
-.schem-pane.split, .schem-pane.focus-pane { display: flex; }
-.schem-line { height: 7px; background: #c8c8c8; border-radius: 1px; }
-.schem-line.wide { width: 100%; }
-.schem-line.short { width: 55%; }
-.schem-line.tall { height: 18px; }
-.schem-rail { width: 9px; background: #0067b8; border-radius: 1px; }
-.layout-gallery-footer { border-top: 1px solid var(--border); }
-.layout-gallery-actions { display: flex; gap: 8px; }
-
 /* First-run wizard */
-.first-run { width: min(620px, 96vw); }
+.first-run { width: min(680px, 96vw); }
+.first-run h2 { font-size: 18px; font-weight: 700; }
 .first-run-header {
   display: flex; gap: 14px; align-items: center;
   background: var(--face); color: #1e1e1e; padding: 12px;
   border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0;
 }
-.first-run-header .eyebrow { color: var(--text-muted); }
-.first-run > p#first-run-description { padding: 12px 14px 0; margin: 0; color: var(--text-muted); font-size: 12px; }
-.mode-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px 14px; }
-.mode-card { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border-strong); background: #ffffff; padding: 12px; cursor: default; border-radius: var(--radius-sm); }
+.first-run-header .eyebrow { color: var(--text-muted); font-size: 13px; }
+.first-run > p#first-run-description { padding: 12px 16px 0; margin: 0; color: var(--text-muted); font-size: 14px; }
+.mode-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 14px 16px; }
+.mode-card { display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--border-strong); background: #ffffff; padding: 14px; cursor: pointer; border-radius: 5px; }
 .mode-card:has(input:checked) { outline: 2px solid var(--amber); background: #eef5fc; }
-.mode-card strong { font-size: 12px; }
-.mode-card span { font-size: 10px; color: var(--text-muted); }
-.mode-card small { font-size: 8px; text-transform: uppercase; letter-spacing: 0.05em; color: #004e85; }
+.mode-card:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.mode-card strong { font-size: 18px; }
+.mode-card span { font-size: 14px; font-weight: 600; color: #344459; }
+.mode-card small { margin-top: auto; font-size: 13px; font-weight: 600; color: #004e85; }
 .mode-card input { position: absolute; opacity: 0; pointer-events: none; }
-.first-run .callout { margin: 0 14px 12px; }
+.first-run .callout { margin: 0 16px 12px; font-size: 13px; }
+.first-run-footer .help { margin: 0; font-size: 13px; }
+.first-run-footer .button { min-height: 34px; font-size: 14px; }
 .first-run-footer { border-top: 1px solid var(--border); justify-content: space-between; }
 
 /* ───────────────────────── IDE view (Expert mode) — light classic ───────────────────────── */
@@ -879,12 +860,6 @@ body[data-mode="installer"] #main-content { overflow: auto; width: 100%; display
 #log-output { background: #ffffff; color: #1e1e1e; max-height: 130px; overflow: auto; font: 10px/1.5 var(--mono); padding: 8px 10px; border: 1px solid var(--border-input); border-radius: var(--radius-sm); white-space: pre-wrap; }
 .check-row.compact { font-size: 10px; padding: 0; }
 
-/* ───────────────────────── Layout-aware density ───────────────────────── */
-body[data-layout="focus"] .tab-page { max-width: 760px; margin: 0 auto; width: 100%; }
-body[data-layout="wide"] .lower-grid { grid-template-columns: 1fr 1fr 1fr; }
-body[data-layout="split"] .texts-grid { grid-template-columns: 1fr 380px; }
-body[data-layout="split"] .lower-grid { grid-template-columns: 1fr; }
-
 /* ───────────────────────── Journey preview (Setup preview modal) ───────────────────────── */
 .journey-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); }
 .journey-nav { background: #f4f4f4; border-right: 1px solid var(--border); padding: 10px; font-size: 11px; border-radius: 0 0 0 var(--radius); }
@@ -916,8 +891,8 @@ body[data-layout="split"] .lower-grid { grid-template-columns: 1fr; }
   .segmented-button { padding-inline: 10px; }
   .wizard-footer { flex-wrap: wrap; gap: 8px; }
   .wizard-footer-actions { margin-left: auto; flex-wrap: wrap; }
-  .modal, .dialog, .layout-gallery, .first-run { max-height: calc(100dvh - 36px); }
-  .modal-actions, .layout-gallery-footer, .first-run-footer, .dialog-footer { flex-wrap: wrap; }
+  .modal, .dialog, .first-run { max-height: calc(100dvh - 36px); }
+  .modal-actions, .first-run-footer, .dialog-footer { flex-wrap: wrap; }
   .info-rows div { grid-template-columns: minmax(90px, 30%) minmax(0, 1fr); }
   .info-rows dd, .panel-heading, .modal p { overflow-wrap: anywhere; min-width: 0; }
   .ide-grid { grid-template-columns: 156px 6px minmax(260px, 1fr); grid-template-rows: minmax(0, 1fr) minmax(80px, 25%); grid-template-areas: 'explorer split-e center' 'console console right'; }
@@ -930,8 +905,6 @@ body[data-layout="split"] .lower-grid { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid .span-2 { grid-column: auto; }
   .license-frame .form-grid { grid-template-columns: 1fr; }
-  .layout-cards { grid-template-columns: repeat(2, 1fr); }
-  .mode-cards { grid-template-columns: 1fr; }
   .source-row, .field-row-control { grid-template-columns: 1fr; gap: 6px; }
   .source-label, .field-row-control > span:first-child { text-align: left; }
   .file-status { margin-left: 0; }
@@ -940,6 +913,7 @@ body[data-layout="split"] .lower-grid { grid-template-columns: 1fr; }
   body[data-mode="compiler"][data-mode-level="expert"] .ide-tab { padding-left: 9px; padding-right: 9px; }
 }
 @media (max-width: 620px) {
+  .mode-cards { grid-template-columns: 1fr; }
   .status-platform, .status-mode { display: none; }
   .output-bar { flex-wrap: wrap; row-gap: 8px; }
   .output-spacer { display: none; }
@@ -948,6 +922,94 @@ body[data-layout="split"] .lower-grid { grid-template-columns: 1fr; }
   .trust-card { display: none; }
   .ide-grid { grid-template-columns: 1fr; grid-template-rows: auto; grid-template-areas: 'center'; }
   .ide-explorer, .ide-right, .ide-console, .ide-splitter { display: none; }
+}
+
+/* Give messages their own row so they never cover wizard or build controls. */
+body[data-mode="compiler"] {
+  display: flex;
+  flex-direction: column;
+  .app-shell { min-height: 0; flex: 1 1 auto; }
+  #toast {
+    position: relative;
+    inset: auto;
+    flex: none;
+    max-width: none;
+    max-height: 60px;
+    padding: 5px 12px;
+    font-size: 14px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    box-shadow: none;
+  }
+  #toast:not([hidden]) ~ #modal-root .first-run-backdrop { bottom: 60px; }
+  #manifest-editor { font-size: 14px; font-weight: 600; }
+}
+
+/* The two workspaces share the same live inputs. Size them for their panel. */
+body[data-mode="compiler"] :is(.wizard-body, .ide-docs) {
+  container: editor / inline-size;
+  :is(input[type="text"], input[type="number"], input:not([type]), select, textarea) {
+    min-width: 0;
+    max-width: 100%;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  :is(.options-panel, .paf-form, .panel) > label[for]:not(.field-row-control, .check-row, .sr-only, .button) {
+    display: grid;
+    gap: 4px;
+    margin-block: 6px;
+  }
+  :is(.form-grid > *, .field-row-control, .field-browse) { min-width: 0; }
+  :is(.field-row-control, .check-row, .radio-row, .tree-row, .stack, .template-chip,
+      .subtab, .button.small, .panel label small, .advanced-options > summary) { font-size: 13px; }
+  .panel-heading h3 { font-size: 15px; }
+  .panel-heading, .button-row, .source-panel-footer { flex-wrap: wrap; }
+  .visual-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container editor (max-width: 840px) {
+  :is(.files-workspace, .texts-grid, .lower-grid) { grid-template-columns: minmax(0, 1fr); }
+  .file-options-card, .source-panel { min-height: 0; }
+  .field-row-control { grid-template-columns: 110px minmax(0, 1fr); gap: 6px; }
+  .field-row-control .field-hint { grid-column: 2; margin: 0; }
+}
+
+/* Keep the next action and navigation available while editing long forms. */
+body[data-mode="compiler"][data-mode-level="basic"] {
+  .caption-title, .menu-button, .menu-item, .toolbar-button, .editor-tab, .output-title,
+  .segmented-button, .build-button { font-size: 14px; font-weight: 600; }
+  .toolbar-button { padding-inline: 9px; }
+  .toolbar-button svg { width: 18px; height: 18px; }
+  .output-bar { flex-wrap: nowrap; }
+  .output-pill, .status-cell, .editor-tab span { font-size: 13px; }
+  .output-paths { flex-shrink: 1; }
+  #visual-panel:not([hidden]) { display: flex; flex-direction: column; }
+  #visual-panel .step-guide { order: 1; margin-top: 10px; }
+  .wizard-nav { background: color-mix(in srgb, var(--surface) 90%, var(--accent)); }
+  .wizard-nav-header, .step-guide-head { font-size: 13px; letter-spacing: .02em; }
+  .wizard-step { gap: 7px; border-radius: 5px; }
+  .wizard-step.active { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+  .wizard-step.active .step-desc { color: inherit; }
+  .wizard-step[aria-disabled="true"] { color: var(--text-muted); }
+  .step-title, .step-desc { white-space: normal; overflow-wrap: anywhere; }
+  .step-title, .form-grid label, .field-label, .wizard-footer-actions .button { font-size: 14px; }
+  .step-number, .step-desc, .panel-heading p, .form-grid label small, .step-guide-checklist li,
+  .help, .wizard-footer-status { font-size: 13px; }
+  .panel-heading h2 { font-size: 18px; }
+  .panel-heading { flex-wrap: wrap; gap: 8px; }
+  .wizard-footer { flex-wrap: nowrap; padding: 6px 10px; background: var(--surface); }
+  .wizard-footer-status { flex: 1 1 0; line-height: 1.3; }
+  .wizard-footer-actions .button { min-height: 32px; padding-inline: 10px; }
+  #wizard-position { font-weight: 700; }
+  #wizard-guidance { color: color-mix(in srgb, #00777c 72%, var(--text)); overflow-wrap: anywhere; }
+  @media (max-height: 740px), (max-width: 900px) {
+    .workspace { grid-template-columns: 188px minmax(0, 1fr); }
+    .wizard-nav { padding: 7px 5px; }
+    .wizard-step { padding: 5px; }
+    .step-desc { display: none; }
+    .tab-page { padding: 8px; }
+    .wizard-footer { gap: 6px; }
+    .wizard-footer-actions { gap: 5px; }
+  }
 }
 
 /* Basic-mode guidance visible; Expert keeps the IDE */

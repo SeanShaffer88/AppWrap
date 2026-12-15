@@ -1,9 +1,12 @@
 # Studio layout verification
 
-The studio uses a 100%-zoom reference viewport of **760 × 560 CSS pixels**.
-It is deliberately compact: the menu bar, toolbar, tab bar, property pages,
-and status bar all remain usable by scrolling instead of requiring a large
-desktop window.
+## Current workspace
+
+Choose Basic or Expert from View. Basic keeps the stage position and next action beside the wizard controls. Expert shares the project and validation state. Its pipeline opens the editors and checks shown on the nodes. The installer preview is simulated. Timeline bars show stage order, with actual stage events and output reported separately.
+
+At **760 × 560** and **820 × 600** CSS pixels, the explorer and inspector open over the Expert editor from the bottom controls. The inspector docks above 940 pixels wide and the explorer above 1120 pixels. In wide windows, the timeline sits below the explorer and document area, next to the console. Toggle both bottom panels with Ctrl+J for extra editing space.
+
+The verification notes below describe earlier versions. They do not establish runtime results for the current workspace.
 
 ## The Classic Desktop wizard (v1.13.0)
 
@@ -138,7 +141,7 @@ Windows execution still require the release build environment; see
 [ROADMAP.md](../ROADMAP.md) for the remaining disposable-VM and Windows
 qualification work.
 
-## Expert IDE verification (linkedom, no browser)
+## Earlier Expert IDE verification (linkedom, no browser)
 
 The Expert mode shell was verified with a linkedom harness that runs the real
 `ui/studio.js` and `ui/app.js` against the real `index.html`:

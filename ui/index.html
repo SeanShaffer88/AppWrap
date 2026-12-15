@@ -7,8 +7,9 @@
   <title>AppWrap Install Creator</title>
   <link rel="icon" href="icons/32x32.png" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="expert.css" />
 </head>
-<body data-mode="compiler" data-layout="studio">
+<body data-mode="compiler">
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <h1 class="sr-only" data-i18n="studio">Installer Studio</h1>
   <div class="app-shell">
@@ -49,8 +50,6 @@
           <button class="menu-item menu-item-check active" id="mode-toggle-basic" role="menuitemradio" aria-checked="true" type="button">Basic mode</button>
           <button class="menu-item menu-item-check" id="mode-toggle-expert" role="menuitemradio" aria-checked="false" type="button">Expert mode</button>
           <span id="studio-mode-toggle" class="sr-only" role="switch" aria-checked="false" aria-label="Expert mode"></span>
-          <div class="menu-separator" role="separator"></div>
-          <button class="menu-item" id="layout-picker-button" role="menuitem" type="button">Workspace layout…</button>
         </div>
       </div>
       <div class="menu" data-menu="tools">
@@ -121,8 +120,8 @@
               <li role="presentation"><button class="wizard-step" id="tab-welcome" role="tab" type="button" data-tab="welcome" aria-controls="welcome-step" aria-selected="false"><span class="step-number">5</span><span class="step-text"><span class="step-title">Welcome &amp; Text Pages</span><span class="step-desc">What the wizard shows</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-shortcuts" role="tab" type="button" data-tab="shortcuts" aria-controls="shortcuts-step" aria-selected="false"><span class="step-number">6</span><span class="step-text"><span class="step-title">Shortcuts</span><span class="step-desc">Start menu and desktop links</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-uninstaller" role="tab" type="button" data-tab="uninstaller" aria-controls="uninstaller-step" aria-selected="false"><span class="step-number">7</span><span class="step-text"><span class="step-title">Uninstaller</span><span class="step-desc">Removal and rollback behavior</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-build" role="tab" type="button" data-tab="build" aria-controls="build-step" aria-selected="false"><span class="step-number">8</span><span class="step-text"><span class="step-title">Build &amp; Test</span><span class="step-desc">Review, rehearse and compile</span></span><svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-portableapps" role="tab" type="button" data-tab="portableapps" aria-controls="portableapps-step" aria-selected="false"><span class="step-number">9</span><span class="step-text"><span class="step-title">PortableApps</span><span class="step-desc">Preview · lands later</span></span></button></li>
+              <li role="presentation"><button class="wizard-step" id="tab-portableapps" role="tab" type="button" data-tab="portableapps" aria-controls="portableapps-step" aria-selected="false"><span class="step-number">8</span><span class="step-text"><span class="step-title">PortableApps</span><span class="step-desc">Optional portable output</span></span></button></li>
+              <li role="presentation"><button class="wizard-step" id="tab-build" role="tab" type="button" data-tab="build" aria-controls="build-step" aria-selected="false"><span class="step-number">9</span><span class="step-text"><span class="step-title">Build &amp; Test</span><span class="step-desc">Review, rehearse and compile</span></span><svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button></li>
             </ol>
           </nav>
           <div class="wizard-body">
@@ -132,7 +131,7 @@
           <section class="tab-page" id="package-step" role="tabpanel" aria-labelledby="tab-package">
             <section id="package-section" class="panel definition-panel" aria-labelledby="manifest-heading">
               <div class="panel-heading">
-                <div><h2 id="manifest-heading" data-i18n="packageDefinition">Package definition</h2><p>Tell us what to package and how to install it.</p></div>
+                <div><h2 id="manifest-heading" data-i18n="packageDefinition">Tell us about your app</h2><p>These details appear in your installer.</p></div>
                 <div class="inline-actions">
                   <label class="button secondary small" for="manifest-file">Open file</label><input id="manifest-file" class="sr-only" type="file" accept=".toml,.json,application/toml,application/json" />
                   
@@ -161,11 +160,11 @@
                   <label for="package-version">Version<input id="package-version" type="text" value="1.0.0" autocomplete="off" aria-describedby="version-help" /><small id="version-help">Example: 1.0.0. Increase it for each release.</small></label>
                   <label class="span-2" for="package-description">Short description<textarea id="package-description" rows="3" maxlength="200">A modern desktop application</textarea><small id="description-count">27/200</small></label>
                   <label class="span-2" for="package-publisher">Publisher<input id="package-publisher" type="text" value="AppWrap Tests" autocomplete="off" /><small>The person or organization responsible for this app.</small></label>
-                  <label for="package-copyright">Copyright<input id="package-copyright" type="text" placeholder="© 2026 Example Corp" autocomplete="off" /></label>
-                  <label for="package-homepage">Homepage<input id="package-homepage" type="text" placeholder="https://example.com" autocomplete="off" /></label>
+                  <label for="package-copyright">Copyright (optional)<input id="package-copyright" type="text" placeholder="© 2026 Example Corp" autocomplete="off" /></label>
+                  <label for="package-homepage">Homepage (optional)<input id="package-homepage" type="text" placeholder="https://example.com" autocomplete="off" /></label>
                 </div>
                 <details class="advanced-options expert-only" open>
-                  <summary><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" /></svg><span>Package identity &amp; advanced options</span><span id="advanced-status" class="status-pill">Ready</span></summary>
+                  <summary><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z" /></svg><span>Package identity &amp; advanced options</span></summary>
                   <div class="form-grid advanced-form">
                     <label for="package-id">Package ID<input id="package-id" type="text" value="sample" autocomplete="off" /><small>Stable name used for install and rollback state.</small></label>
                   </div>
@@ -354,7 +353,7 @@
                 <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 4 7v5c0 5 8 9 8 9s8-4 8-9V7l-8-4Z" /><path d="m8 12 3 3 5-6" /></svg></span><div><span>Signing state</span><strong id="preview-signing">Key required</strong></div></div>
                 <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5" /></svg></span><div><span>Hardware binding</span><strong id="preview-hardware">Not enabled</strong></div></div>
               </div>
-              <div id="preview-validation" class="validation-banner"><span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files &amp; signing are verified before building.</small></span></div>
+              <div id="preview-validation" class="validation-banner">Choose Validate in Project to check your app details.</div>
             </aside>
             <aside class="panel pages-panel" aria-labelledby="pages-heading">
               <div class="panel-heading"><div><h2 id="pages-heading">Pages</h2><p>The wizard shows these screens in order.</p></div></div>
@@ -465,7 +464,7 @@
             </div>
           </section>
 
-          <!-- ─────────── PortableApps (builder lands in a later release) ─────────── -->
+          <!-- ─────────── PortableApps ─────────── -->
           <section class="tab-page" id="portableapps-step" role="tabpanel" aria-labelledby="tab-portableapps" hidden>
             <div class="paf-notice" role="note"><strong>PortableApps configuration and offline build.</strong> PAF builds run from a pinned local PortableApps tool closure. Installation, upgrades, and runtime portability remain separate verification results.</div>
             <div class="files-workspace">
@@ -517,7 +516,7 @@
         </div>
 
           <div class="wizard-footer" aria-label="Wizard controls">
-            <span class="wizard-footer-status"><span id="wizard-position" role="status">Stage 1 of 9</span></span>
+            <div class="wizard-footer-status"><span id="wizard-position">Stage 1 of 9</span><p id="wizard-guidance" role="status"></p></div>
             <div class="wizard-footer-actions">
               <button class="button secondary" id="wizard-back" type="button"><span aria-hidden="true">&lt;</span> Back</button>
               <button class="button primary" id="wizard-next" type="button">Next <span aria-hidden="true">&gt;</span></button>
@@ -533,9 +532,17 @@
       <section id="ide-view" class="ide-view" hidden aria-label="Installer Studio IDE">
         <div class="ide-grid" id="ide-grid">
           <aside class="ide-explorer" aria-label="Project explorer">
-            <div class="ide-pane-header"><span>Explorer</span><button class="icon-button ide-collapse-button" id="ide-collapse-explorer" type="button" aria-label="Collapse explorer" aria-expanded="true" title="Collapse explorer (Ctrl+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg></button></div>
+            <div class="ide-pane-header"><span>Project explorer</span><button class="icon-button ide-collapse-button" id="ide-collapse-explorer" type="button" aria-label="Toggle explorer" aria-expanded="true" title="Toggle explorer (Ctrl+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg></button></div>
             <div class="ide-explorer-body">
-              <h3 class="ide-section-title">Package</h3>
+              <nav class="ide-tree" aria-label="Project contents">
+                <button type="button" data-ide-open="pipeline" data-icon="project"><span id="ide-project-name">Package</span></button>
+                <button type="button" data-ide-open="manifest" data-icon="manifest"><span id="ide-manifest-file">Manifest</span></button>
+                <button type="button" data-ide-open="assets" data-icon="assets"><span>Source files</span></button>
+                <div id="ide-tree-files"></div>
+                <button type="button" data-ide-open="build" data-icon="build"><span>Build settings</span></button>
+                <button type="button" data-ide-open="portable" data-icon="portable"><span>PortableApps</span></button>
+              </nav>
+              <details><summary>Package details</summary>
               <dl class="ide-package-rows" id="ide-package-rows">
                 <div><dt>Name</dt><dd id="ide-row-name">—</dd></div>
                 <div><dt>Version</dt><dd id="ide-row-version">—</dd></div>
@@ -545,23 +552,53 @@
                 <div><dt>Output</dt><dd id="ide-row-output" class="wrap">—</dd></div>
                 <div><dt>Signing</dt><dd id="ide-row-signing">—</dd></div>
               </dl>
-              <h3 class="ide-section-title">Install preview</h3>
-              <div class="ide-files-slot" id="ide-files-slot"><!-- virtual filesystem panel moved here in Expert mode --></div>
+              </details>
             </div>
           </aside>
           <div class="ide-splitter" id="split-explorer" role="separator" aria-orientation="vertical" aria-label="Resize explorer" aria-valuemin="160" aria-valuemax="480" aria-valuenow="250" tabindex="0"></div>
           <div class="ide-center" id="ide-center">
-            <div class="ide-tabs" role="tablist" aria-label="Documents">
-              <button class="ide-tab active" role="tab" type="button" id="ide-tab-manifest" data-ide-tab="manifest" aria-selected="true" aria-controls="ide-doc-manifest">Manifest</button>
-              <button class="ide-tab" role="tab" type="button" id="ide-tab-build" data-ide-tab="build" aria-selected="false" aria-controls="ide-doc-build">Build settings</button>
-              <button class="ide-tab" role="tab" type="button" id="ide-tab-receipt" data-ide-tab="receipt" aria-selected="false" aria-controls="ide-doc-receipt">Receipt</button>
-              <span class="ide-tabs-spacer"></span>
-              <button id="ide-run-checks" class="button secondary small" type="button">Run checks</button>
-              <button id="ide-build" class="button primary small" type="button">Build installer</button>
-            </div>
             <div class="ide-docs">
-              <div class="ide-doc active" id="ide-doc-manifest" role="tabpanel" aria-labelledby="ide-tab-manifest"></div>
-              <div class="ide-doc" id="ide-doc-build" role="tabpanel" aria-labelledby="ide-tab-build" hidden></div>
+              <div class="ide-doc active" id="ide-doc-pipeline" role="tabpanel" aria-labelledby="ide-tab-pipeline">
+                <section class="ide-graph" aria-label="Installation pipeline">
+                  <div class="ide-pane-header"><span>Installation pipeline</span><small>Plan</small></div>
+                  <div class="ide-map">
+                    <svg class="ide-edges" viewBox="0 0 100 90" preserveAspectRatio="none" aria-hidden="true" fill="none" stroke="currentColor">
+                      <path d="M25 15H75M25 45H47Q50 45 50 42V18Q50 15 53 15H75M75 15H95Q98 15 98 18V72Q98 75 95 75H75" vector-effect="non-scaling-stroke"/>
+                      <path d="M75 45H98M50 35V72Q50 75 53 75H75" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
+                    </svg>
+                    <button class="ide-node" type="button" style="grid-area:1/1" data-ide-open="manifest" data-icon="manifest"><span><strong>Manifest</strong><small id="ide-node-format">Identity</small></span></button>
+                    <button class="ide-node" type="button" style="grid-area:1/2" data-ide-action="check" data-icon="check"><span><strong>Validate</strong><small>Run checks</small></span></button>
+                    <button class="ide-node" type="button" style="grid-area:2/1" data-ide-open="assets" data-icon="assets"><span><strong id="ide-node-source">Source</strong><small id="ide-node-files">Payload</small></span></button>
+                    <button class="ide-node" type="button" style="grid-area:2/2" data-ide-open="rehearsal" data-icon="rehearsal"><span><strong id="ide-node-test">Rehearse</strong><small id="ide-node-dry">Dry run</small></span></button>
+                    <button class="ide-node" type="button" style="grid-area:3/2" data-ide-open="build" data-icon="project"><span><strong>Package</strong><small id="ide-node-output">Setup</small></span></button>
+                  </div>
+                </section>
+                <section class="ide-preview" aria-label="Installer preview">
+                  <div class="ide-pane-header"><span>Installer preview</span><small>Simulated</small></div>
+                  <div class="ide-preview-body">
+                    <div class="ide-sample" aria-live="polite">
+                      <small id="ide-preview-name"></small><strong id="ide-preview-heading"></strong><p id="ide-preview-detail"></p>
+                      <progress id="ide-preview-progress" aria-label="Simulated installation progress" value="42" max="100"></progress>
+                    </div>
+                    <div class="ide-stepper">
+                      <button id="ide-prev" type="button" data-icon="prev" aria-label="Previous preview screen" title="Previous screen"></button>
+                      <span id="ide-preview-step"></span>
+                      <button id="ide-next" type="button" data-icon="next" aria-label="Next preview screen" title="Next screen"></button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+              <div class="ide-doc" id="ide-doc-manifest" role="tabpanel" aria-labelledby="ide-tab-manifest" hidden></div>
+              <div class="ide-doc" id="ide-doc-assets" role="tabpanel" aria-labelledby="ide-tab-assets" hidden><div class="ide-files-slot" id="ide-files-slot"></div></div>
+              <div class="ide-doc" id="ide-doc-build" role="tabpanel" aria-labelledby="ide-tab-build" hidden>
+                <details id="ide-window"><summary>Appearance</summary></details>
+                <details id="ide-welcome"><summary>Welcome &amp; text pages</summary></details>
+                <details id="ide-shortcuts"><summary>Shortcuts</summary></details>
+                <details id="ide-uninstaller"><summary>Uninstaller</summary></details>
+                <div id="ide-build-settings"></div>
+              </div>
+              <div class="ide-doc" id="ide-doc-rehearsal" role="tabpanel" aria-labelledby="ide-tab-rehearsal" hidden></div>
+              <div class="ide-doc" id="ide-doc-portable" role="tabpanel" aria-labelledby="ide-tab-portable" hidden></div>
               <div class="ide-doc" id="ide-doc-receipt" role="tabpanel" aria-labelledby="ide-tab-receipt" hidden></div>
             </div>
           </div>
@@ -569,24 +606,42 @@
           <aside class="ide-right" aria-label="Properties and diagnostics">
             <div class="ide-pane-header"><span>Inspector</span><button class="icon-button ide-collapse-button" id="ide-collapse-right" type="button" aria-label="Collapse inspector" aria-expanded="true" title="Collapse inspector (Ctrl+Alt+B)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button></div>
             <div class="ide-right-body">
-              <h3 class="ide-section-title">Properties</h3>
+              <div class="ide-facts">
+                <button type="button" data-ide-open="build" data-focus="target-architecture"><span>Target</span><strong id="ide-target">—</strong></button>
+                <button type="button" data-focus="output-mode-setup"><span>Output</span><strong id="ide-format">Setup</strong></button>
+                <button type="button" data-ide-open="manifest" data-focus="manifest-editor"><span>Compression</span><strong id="ide-compression">—</strong></button>
+                <button type="button" data-ide-open="rehearsal" data-focus="sandboxie-directory"><span>Sandboxie</span><strong>Optional</strong></button>
+                <button type="button" data-ide-open="build" data-focus="signing-key"><span>Signing</span><strong id="ide-signing">Not set</strong></button>
+              </div>
+              <div class="ide-actions">
+                <button id="ide-run-checks" class="button secondary small" type="button">Run checks</button>
+                <button id="ide-build" class="button primary small" type="button">Build installer</button>
+              </div>
+              <details id="ide-issues"><summary>Diagnostics <span id="ide-diag-count" class="status-pill">—</span></summary>
+                <div id="ide-diagnostics" class="issue-list" aria-live="polite"><p class="muted">Run checks to analyze the package on this machine.</p></div>
+              </details>
+              <details><summary>Properties</summary>
               <div class="ide-props-slot" id="ide-props-slot"><!-- installer preview panel moved here in Expert mode --></div>
-              <h3 class="ide-section-title">Diagnostics <span id="ide-diag-count" class="status-pill">—</span></h3>
-              <div id="ide-diagnostics" class="issue-list" aria-live="polite"><p class="muted">Run checks to analyze the package on this machine.</p></div>
-              <h3 class="ide-section-title">Build summary</h3>
+              </details>
+              <details><summary>Build summary</summary>
               <div class="ide-summary-slot" id="ide-summary-slot"><!-- build summary panel moved here in Expert mode --></div>
-              <h3 class="ide-section-title">Local recommendations</h3>
+              </details>
+              <details><summary>Local recommendations</summary>
               <div class="ide-rec-slot" id="ide-rec-slot"><!-- recommendations panel moved here in Expert mode --></div>
+              </details>
             </div>
           </aside>
           <div class="ide-splitter ide-splitter-h" id="split-console" role="separator" aria-orientation="horizontal" aria-label="Resize output console" aria-valuemin="80" aria-valuemax="420" aria-valuenow="170" tabindex="0"></div>
+          <section class="ide-timeline" aria-label="Build stages">
+            <div class="ide-pane-header"><span>Build stage timeline</span><small id="ide-stage" class="ide-stage" role="status">Planned sequence</small></div>
+            <div class="ide-lanes" id="ide-lanes" title="Stages in planned order. Bar lengths do not represent duration."></div>
+          </section>
           <section class="ide-console" id="ide-console" aria-label="Build output">
             <div class="ide-console-head">
               <div class="ide-console-tabs" role="tablist" aria-label="Output views">
                 <button class="ide-chip active" role="tab" type="button" data-ide-console="output" aria-selected="true">Output</button>
                 <button class="ide-chip" role="tab" type="button" data-ide-console="receipts" aria-selected="false">Receipts</button>
               </div>
-              <span id="ide-stage" class="ide-stage">Idle</span>
               <div class="ide-console-actions">
                 <button class="ide-chip" type="button" data-ide-filter="all" aria-pressed="true">All</button>
                 <button class="ide-chip" type="button" data-ide-filter="errors" aria-pressed="false">Errors</button>
@@ -597,6 +652,20 @@
             <pre id="ide-log" tabindex="0" aria-label="Build output log">No build has run in this session.</pre>
             <div id="ide-console-receipts" class="ide-console-receipts" role="tabpanel" hidden><p class="muted">No builds recorded on this machine yet.</p></div>
           </section>
+        </div>
+        <div class="ide-navigation">
+          <button id="ide-show-explorer" type="button" data-icon="left" title="Toggle explorer (Ctrl+B)" aria-label="Toggle explorer"></button>
+          <button id="ide-show-right" type="button" data-icon="right" title="Toggle inspector (Ctrl+Alt+B)" aria-label="Toggle inspector"></button>
+          <button id="ide-show-console" type="button" data-icon="bottom" title="Toggle build timeline and console (Ctrl+J)" aria-label="Toggle build timeline and console"></button>
+        <nav class="ide-tabs ide-dock" role="tablist" aria-label="Expert documents">
+          <button class="ide-tab" role="tab" type="button" id="ide-tab-manifest" data-ide-tab="manifest" data-icon="manifest" aria-selected="false" aria-controls="ide-doc-manifest" title="Manifest (Ctrl+1)"><span>Manifest</span></button>
+          <button class="ide-tab" role="tab" type="button" id="ide-tab-assets" data-ide-tab="assets" data-icon="assets" aria-selected="false" aria-controls="ide-doc-assets" title="Source files"><span>Assets</span></button>
+          <button class="ide-tab active" role="tab" type="button" id="ide-tab-pipeline" data-ide-tab="pipeline" data-icon="pipeline" aria-selected="true" aria-controls="ide-doc-pipeline" title="Installation pipeline"><span>Pipeline</span></button>
+          <button class="ide-tab" role="tab" type="button" id="ide-tab-rehearsal" data-ide-tab="rehearsal" data-icon="rehearsal" aria-selected="false" aria-controls="ide-doc-rehearsal" title="Install rehearsal and Sandboxie capture"><span>Rehearsal</span></button>
+          <button class="ide-tab" role="tab" type="button" id="ide-tab-portable" data-ide-tab="portable" data-icon="portable" aria-selected="false" aria-controls="ide-doc-portable" title="PortableApps configuration"><span>PortableApps</span></button>
+          <button class="ide-tab" role="tab" type="button" id="ide-tab-build" data-ide-tab="build" data-icon="build" aria-selected="false" aria-controls="ide-doc-build" title="Build settings (Ctrl+2)"><span>Build</span></button>
+          <button class="ide-tab" role="tab" type="button" id="ide-tab-receipt" data-ide-tab="receipt" data-icon="receipt" aria-selected="false" aria-controls="ide-doc-receipt" title="Setup receipt (Ctrl+3)"><span>Receipt</span></button>
+        </nav>
         </div>
       </section>
 
@@ -694,6 +763,7 @@
 
   <noscript><div class="modal-backdrop"><div class="modal"><h2>JavaScript is required</h2><p>AppWrap’s local studio needs JavaScript. No account or network connection is required.</p></div></div></noscript>
 </body>
+<script src="expert.js"></script>
 <script src="studio.js"></script>
 <script src="app.js"></script>
 <script src="recovery-diff.js"></script>

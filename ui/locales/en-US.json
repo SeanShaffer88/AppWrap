@@ -12,6 +12,6 @@
   "review": "Review",
   "build": "Build",
   "startDescription": "Start with a description",
-  "packageDefinition": "Package definition",
+  "packageDefinition": "Tell us about your app",
   "filesOutputSigning": "Files, output & signing"
 }

@@ -20,7 +20,7 @@ async function scenario(options = {}) {
   const calls = [];
   const notices = [];
   const context = {
-    state, studio, $: () => node, render() {}, validateManifest: async () => {},
+    state, studio, $: () => node, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
     portableConfiguration: () => ({ ...config }), compileRequest: () => ({ ...setupDraft }),
     errorMessage: (error) => error.message, toast: (text) => notices.push(text),
     confirmPortableReplacement: async (actual) => {
