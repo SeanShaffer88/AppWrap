@@ -64,7 +64,10 @@ function studio(overrides = {}) {
   const context = {
     __TAURI__: { core: { invoke } }, invoke,
     $: get,
-    window: { addEventListener() {} },
+    window: {
+      addEventListener() {},
+      AppWrapStudio: { setPortableConfiguration(value) { this.portableConfiguration = value; } },
+    },
     document: { addEventListener(name, fn) { events[name] = fn; } },
     state: { busy: false },
     clone: (v) => JSON.parse(JSON.stringify(v)),
@@ -81,7 +84,7 @@ function studio(overrides = {}) {
   };
   vm.runInNewContext(script, context, { filename: 'project.js' });
   return {
-    project: context.window.AppWrapProject, get, calls, choices, messages, events,
+    project: context.window.AppWrapProject, editor: context.window.AppWrapStudio, get, calls, choices, messages, events,
     edit(text) { get('manifest-editor').value = text; context.window.AppWrapProject.markDirty(); },
     runTimer() { const queued = [...handlers]; handlers.clear(); for (const [, fn] of queued) fn(); },
   };
@@ -104,6 +107,93 @@ test('opening an empty project does not keep prior build or signing paths', asyn
   assert.equal(app.get('output-path').value, '');
   assert.equal(app.get('signing-key').value, '');
   assert.equal(app.get('key-id').value, 'release');
+});
+
+const portable = {
+  outputMode: 'both', sourceRoot: 'C:/Fixture/App', output: 'C:/Fixture/App.paf.exe',
+  launcherIni: '[Launch]', toolchainRoot: 'C:/untrusted', toolPins: '{"installerToolchain":{"root":"C:/untrusted"}}',
+};
+const retained = { draftId: 'other-editor', updatedAtMs: 100, project: { manifest: initial, studio: { portable } } };
+const recovery = () => ({ drafts: [{ draft: retained, state: 'unnamed' }] });
+
+for (const fromDraft of [false, true]) {
+  test('portable settings survive without authorizing compiler paths or pins, recovery=' + fromDraft, async () => {
+    const app = studio({
+      studio_open_project: () => ({ path, kind: 'project', fingerprint, project: retained.project }),
+      studio_recovery_status: recovery,
+    });
+    if (fromDraft) {
+      await app.project.checkRecovery();
+      app.choices[0].decide('reopen');
+      await tick();
+      assert.notEqual(app.project.state.draftId, retained.draftId);
+    } else await app.project.openPath(path);
+    const restored = app.editor.portableConfiguration;
+    assert.equal(restored.outputMode, 'both');
+    assert.equal(restored.launcherIni, portable.launcherIni);
+    assert.equal(restored.toolchainRoot, undefined);
+    assert.equal(restored.toolPins, undefined);
+    restored.toolPins = 'local pins';
+    restored.toolchainRoot = 'local tools';
+    app.edit('updated');
+    app.runTimer();
+    await tick();
+    assert.equal(await app.project.save(), true);
+    const written = app.calls.find((call) => call.command === 'studio_save_project').args.project.studio.portable;
+    assert.equal(written.output, portable.output);
+    assert.equal(written.toolPins, undefined);
+    assert.equal(written.toolchainRoot, undefined);
+    assert.ok(!app.calls.some((call) => call.command === 'studio_discard_draft' && call.args.draftId === retained.draftId));
+  });
+}
+
+test('recovery copy is create-only and leaves the current project and original draft untouched', async () => {
+  const app = studio({ studio_recovery_status: recovery });
+  await app.project.checkRecovery();
+  app.choices[0].decide('copy');
+  await tick();
+  const { args } = app.calls.find((call) => call.command === 'studio_save_project');
+  assert.equal(args.expected, null);
+  assert.equal(Object.hasOwn(args, 'overwriteChanged'), false);
+  assert.equal(args.project.studio.portable.toolPins, undefined);
+  assert.equal(args.project.studio.portable.launcherIni, portable.launcherIni);
+  assert.equal(app.project.state.path, null);
+  assert.ok(!app.calls.some((call) => call.command === 'studio_discard_draft'));
+});
+
+test('discard requires a second explicit decision', async () => {
+  const app = studio({ studio_recovery_status: recovery });
+  await app.project.checkRecovery();
+  app.choices[0].decide('discard');
+  assert.equal(app.calls.length, 1);
+  app.choices[1].decide('keep');
+  app.choices[2].decide('discard');
+  app.choices[3].decide('discard');
+  await tick();
+  assert.equal(app.calls.length, 2);
+  assert.equal(app.calls[1].command, 'studio_discard_draft');
+  assert.equal(app.calls[1].args.draftId, retained.draftId);
+});
+
+test('continue without saving requires a recovery copy of the latest revision', async () => {
+  const gate = hold();
+  let writes = 0;
+  const app = studio({ studio_write_draft: ({ draft }) => {
+    if (++writes === 1) return gate.promise;
+    if (writes === 2) throw new Error('Disk unavailable');
+    return { ...draft, updatedAtMs: 200 };
+  } });
+  app.edit('first');
+  app.runTimer();
+  app.edit('second');
+  const choice = app.project.confirmDiscardEdits();
+  app.choices[0].decide('continue');
+  gate.resolve({ draftId: app.project.state.draftId, updatedAtMs: 100 });
+  assert.equal(await choice, false);
+  const retry = app.project.confirmDiscardEdits();
+  app.choices[1].decide('continue');
+  assert.equal(await retry, true);
+  assert.equal(app.project.state.draftAt, 200);
 });
 
 test('edits made during a verified save remain dirty and get the new base', async () => {

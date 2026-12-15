@@ -111,7 +111,9 @@ Add **Copy what went wrong** to AppWrap-generated Setup errors. Let users inspec
 
 ### PortableApps Builder
 
-AppWrap 1.13.0 uses the official compiler to package AppWrap itself. The general-purpose PortableApps Builder and the **PAF** and **Both** buttons in Studio are still previews. See the [current packaging notes](packaging/README.md).
+AppWrap uses the official compiler to package AppWrap itself. Studio now has a generic pinned-tool PAF compiler and a shared Setup+PAF path. See the [current packaging notes](packaging/README.md).
+
+Current implementation status: PAF/Both configuration, artwork/Launcher.ini validation, complete offline tool-closure inspection, real PAL/Installer compilation, and identity-bound paired publication are present. Installation, upgrade, relocation, and runtime portability qualification remain separate gates.
 
 1. **Import and review existing projects.** A development build can [review a folder and compare two declared versions](docs/CLI.md#review-a-portableapps-folder) without running an installer. Studio import, full file review, proposed fixes, and artwork preview remain open. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection.
 2. **Preview upgrades before building.** Compare with the previous package. Show what will be added, replaced, removed, or kept. Preserve user settings and files in `Data` by default. Warn when an app ID change would create a separate install instead of upgrading the old one.
@@ -157,7 +159,7 @@ Protect the author’s work separately from installer rollback. A power outage m
 
 The compiler checks the installer before it publishes it. If it cannot save the new build record, it leaves the previous installer in place. If it cannot replace the installer, it tries to put back the previous record. If that does not work, it keeps the backup and stops another build from using the same output. Studio reports a build with an unknown result without changing its files.
 
-Still open: compare a draft with the saved version, qualify safe recovery of an installer and its matching build record as one unit, and run the native Windows checks below.
+Studio compares a draft with the saved version before recovery. It protects unsaved edits, asks before discarding a draft and offers a review of interrupted builds. Discovery leaves the installer and its build record untouched. Native Windows qualification for interrupted publication, power loss, a full disk and drive disconnection remains open.
 
 **Release check:** Confirm that Ctrl+S saves from both the code editor and a normal field without starting a build. Then stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
 

@@ -1,0 +1,1245 @@
+//! Frozen offline PAL/PAF compilation and identity-bound multi-output publication.
+//! No installer or application payload is executed by this adapter.
+use super::*;
+use crate::{compile_text, CompileOptions};
+use appwrap_core::journal::atomic_write_bytes;
+use appwrap_core::{Error, PackageManifest, Result};
+use std::time::{Duration, Instant};
+
+const MAX_SOURCE_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+const MAX_SOURCE_FILES: usize = 100000;
+#[cfg(windows)]
+#[path = "windows_runner.rs"]
+mod windows_runner;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupInput {
+    pub manifest_text: String,
+    pub format: String,
+    pub output: PathBuf,
+    pub runtime_template: PathBuf,
+    pub signing_key: PathBuf,
+    pub key_id: String,
+    pub hardware_id: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputIdentity {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildRequest {
+    pub portable: PortableRequest,
+    pub setup: Option<SetupInput>,
+    /// Exactly one consent entry per existing output AND receipt. Missing means absent.
+    #[serde(default)]
+    pub expected_outputs: Vec<OutputIdentity>,
+    pub timeout_seconds: u64,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildResult {
+    pub outputs: Vec<OutputIdentity>,
+    pub recovery_journal: PathBuf,
+    pub corresponding_source_directory: PathBuf,
+    pub verification_level: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Publication {
+    destination: PathBuf,
+    prepared: PathBuf,
+    backup: PathBuf,
+    previous: Option<OutputIdentity>,
+    candidate: OutputIdentity,
+    state: String,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveryMap {
+    schema_version: u32,
+    phase: String,
+    members: Vec<Publication>,
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Validation(message.into())
+}
+fn io(path: &Path, error: std::io::Error) -> Error {
+    Error::Io {
+        path: path.into(),
+        source: error,
+    }
+}
+fn checked(path: &Path, directory: bool) -> Result<()> {
+    plain_local(path, directory).map_err(invalid)
+}
+
+/// Hash an explicitly selected regular local file. Never follows a leaf link.
+pub fn output_identity(path: &Path) -> Result<OutputIdentity> {
+    checked(path, false)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000).share_mode(1);
+    }
+    let mut file = options.open(path).map_err(|error| io(path, error))?;
+    let metadata = file.metadata().map_err(|error| io(path, error))?;
+    if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES {
+        return Err(invalid(
+            "File identity requires a regular file within the 20 GiB limit.",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                handle: *mut std::ffi::c_void,
+                information: *mut u32,
+            ) -> i32;
+        }
+        let mut information = [0u32; 13];
+        if metadata.file_attributes() & 0x400 != 0
+            || unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) }
+                == 0
+            || information[10] != 1
+        {
+            return Err(invalid("Linked file identity is not accepted."));
+        }
+    }
+    let mut digest = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| io(path, error))?;
+        if count == 0 {
+            break;
+        }
+        bytes = bytes
+            .checked_add(count as u64)
+            .ok_or_else(|| invalid("File length overflow"))?;
+        if bytes > MAX_SOURCE_BYTES {
+            return Err(invalid("File grew beyond its limit"));
+        }
+        digest.update(&buffer[..count]);
+    }
+    if bytes != metadata.len() {
+        return Err(invalid("File changed length while hashing."));
+    }
+    Ok(OutputIdentity {
+        path: path.into(),
+        bytes,
+        sha256: hex::encode(digest.finalize()),
+    })
+}
+
+fn inventory(root: &Path) -> Result<Vec<PathBuf>> {
+    checked(root, true)?;
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    let mut directories = 0usize;
+    while let Some(directory) = pending.pop() {
+        directories += 1;
+        if directories > MAX_SOURCE_FILES {
+            return Err(invalid("Directory inventory limit exceeded."));
+        }
+        checked(&directory, true)?;
+        for entry in fs::read_dir(&directory).map_err(|error| io(&directory, error))? {
+            let entry = entry.map_err(|error| io(&directory, error))?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path).map_err(|error| io(&path, error))?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(invalid("Reparse points are not accepted in build trees."));
+                }
+            }
+            if metadata.file_type().is_symlink() {
+                return Err(invalid("Symbolic links are not accepted in build trees."));
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() {
+                files.push(path);
+                if files.len() > MAX_SOURCE_FILES {
+                    return Err(invalid("File inventory limit exceeded."));
+                }
+            } else {
+                return Err(invalid("Unsupported filesystem member."));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// A file-pin list is complete only if it covers every actual source/plugin/config file.
+pub(super) fn verify_complete_closure(tool: &PortableToolchain) -> std::result::Result<(), String> {
+    let files = inventory(&tool.root).map_err(|error| error.to_string())?;
+    let expected = tool
+        .files
+        .iter()
+        .map(|pin| pin.relative_path.replace('\\', "/").to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let actual = files
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&tool.root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+        })
+        .collect::<BTreeSet<_>>();
+    if expected != actual {
+        return Err(
+            "Toolchain pins do not cover the exact complete file tree (extra or missing members)."
+                .into(),
+        );
+    }
+    Ok(())
+}
+fn copy_tree(source: &Path, destination: &Path) -> Result<Vec<OutputIdentity>> {
+    let files = inventory(source)?;
+    fs::create_dir(destination).map_err(|error| io(destination, error))?;
+    let mut result = Vec::new();
+    let mut total = 0u64;
+    for path in files {
+        let before = output_identity(&path)?;
+        total = total
+            .checked_add(before.bytes)
+            .ok_or_else(|| invalid("Source budget overflow"))?;
+        if total > MAX_SOURCE_BYTES {
+            return Err(invalid("Source tree exceeds 20 GiB."));
+        }
+        let target = destination.join(
+            path.strip_prefix(source)
+                .map_err(|_| invalid("Source escaped root"))?,
+        );
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+        }
+        let mut input = File::open(&path).map_err(|error| io(&path, error))?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|error| io(&target, error))?;
+        std::io::copy(&mut input, &mut output).map_err(|error| io(&target, error))?;
+        output.sync_all().map_err(|error| io(&target, error))?;
+        drop(output);
+        let copied = output_identity(&target)?;
+        let after = output_identity(&path)?;
+        if before.bytes != copied.bytes || before.sha256 != copied.sha256 || before != after {
+            return Err(invalid("Source changed during immutable capture."));
+        }
+        result.push(copied);
+    }
+    Ok(result)
+}
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+    }
+    atomic_write_bytes(path, bytes)
+}
+fn utf16(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+fn read_ini(path: &Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| {
+            file.take(MAX_CONFIG_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| io(path, error))?;
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(invalid(format!(
+            "INI exceeds the 1 MiB limit: {}",
+            path.display()
+        )));
+    }
+    decode_ini(&bytes)
+}
+fn decode_ini(bytes: &[u8]) -> Result<String> {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        if !bytes.len().is_multiple_of(2) {
+            return Err(invalid("Malformed UTF-16 INI"));
+        }
+        String::from_utf16(
+            &bytes[2..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|_| invalid("Malformed UTF-16 INI"))
+    } else {
+        String::from_utf8(bytes.to_vec())
+            .map(|text| text.trim_start_matches('\u{feff}').to_string())
+            .map_err(|_| invalid("INI must be UTF-8 or UTF-16LE"))
+    }
+}
+fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut current = "";
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            current = &line[1..line.len() - 1];
+        } else if current.eq_ignore_ascii_case(section) {
+            if let Some((name, value)) = line.split_once('=') {
+                if name.trim().eq_ignore_ascii_case(key) {
+                    return Some(value.trim().to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+fn checked_literal_ini(text: &str) -> Result<()> {
+    config(text).map_err(invalid)?;
+    // The stock wizard writes values into NSIS !define strings. Until the
+    // official literal encoder is adapted, reject compiler-control characters.
+    if text.contains(['"', '$', '`']) || text.lines().any(|line| line.trim_start().starts_with('!'))
+    {
+        return Err(invalid(
+            "INI contains unsupported NSIS interpolation/control syntax.",
+        ));
+    }
+    Ok(())
+}
+fn pe(path: &Path) -> Result<()> {
+    let mut file = File::open(path).map_err(|error| io(path, error))?;
+    let mut header = [0u8; 64];
+    file.read_exact(&mut header)
+        .map_err(|error| io(path, error))?;
+    if &header[..2] != b"MZ" {
+        return Err(invalid("Compiler output is not a PE executable."));
+    }
+    use std::io::{Seek, SeekFrom};
+    let offset = u32::from_le_bytes(header[60..64].try_into().unwrap());
+    file.seek(SeekFrom::Start(offset as u64))
+        .map_err(|error| io(path, error))?;
+    let mut signature = [0; 4];
+    file.read_exact(&mut signature)
+        .map_err(|error| io(path, error))?;
+    if signature != *b"PE\0\0" {
+        return Err(invalid("Compiler output has an invalid PE signature."));
+    }
+    Ok(())
+}
+
+// A paired build snapshots the entire source, including files omitted from
+// the Setup manifest. Reject the key before creating any retained work files.
+fn check_key_location(source: &Path, key: &Path) -> Result<()> {
+    checked(source, true)?;
+    checked(key, false)?;
+    let source = fs::canonicalize(source).map_err(|error| io(source, error))?;
+    let resolved = fs::canonicalize(key).map_err(|error| io(key, error))?;
+    if resolved.starts_with(source) {
+        return Err(invalid(
+            "Move the Setup signing key outside the portable source folder before building.",
+        ));
+    }
+    // A hard link inside the source would put the same key there under a
+    // different name. Windows file identity verification rejects linked files.
+    #[cfg(windows)]
+    output_identity(key)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(key).map_err(|error| io(key, error))?.nlink() != 1 {
+            return Err(invalid("Linked Setup signing keys are not supported."));
+        }
+    }
+    Ok(())
+}
+
+/// Compile to private files first. Existing outputs are never treated as authority.
+pub fn compile(request: BuildRequest) -> Result<BuildResult> {
+    if let Some(setup) = &request.setup {
+        check_key_location(&request.portable.source_root, &setup.signing_key)?;
+    }
+    let plan = plan_portable(&request.portable);
+    if !plan.readiness.build_available {
+        return Err(invalid(
+            plan.diagnostics
+                .iter()
+                .map(|item| item.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ));
+    }
+    if !(1..=1800).contains(&request.timeout_seconds) {
+        return Err(invalid("Compiler timeout must be 1..1800 seconds."));
+    }
+    let parent = request
+        .portable
+        .output
+        .parent()
+        .ok_or_else(|| invalid("Output parent missing"))?;
+    checked(parent, true)?;
+    let mut names = vec![
+        request.portable.output.clone(),
+        receipt_path(&request.portable.output),
+    ];
+    if let Some(setup) = &request.setup {
+        let format = if setup.format == "json" {
+            appwrap_core::manifest::ManifestFormat::Json
+        } else if setup.format == "toml" {
+            appwrap_core::manifest::ManifestFormat::Toml
+        } else {
+            return Err(invalid("Unknown Setup format"));
+        };
+        let manifest = PackageManifest::parse(&setup.manifest_text, format)?;
+        if manifest.package.id != request.portable.app_id
+            || manifest.package.version.to_string() != request.portable.version
+        {
+            return Err(invalid(
+                "Both outputs require identical app ID and version.",
+            ));
+        }
+        names.extend([setup.output.clone(), receipt_path(&setup.output)]);
+    }
+    let mut unique = BTreeSet::new();
+    for path in &names {
+        if !unique.insert(path.to_string_lossy().to_ascii_lowercase()) {
+            return Err(invalid("Output/receipt destinations collide."));
+        }
+        checked(
+            path.parent()
+                .ok_or_else(|| invalid("Output parent missing"))?,
+            true,
+        )?;
+        check_expected(path, &request.expected_outputs)?;
+        if request.setup.as_ref().is_some_and(|setup| {
+            crate::same_path(path, &setup.signing_key)
+                || crate::same_path(path, &setup.runtime_template)
+        }) {
+            return Err(invalid(
+                "Outputs cannot replace the Setup signing key or runtime.",
+            ));
+        }
+        if path.starts_with(&request.portable.source_root) {
+            return Err(invalid("Outputs cannot be inside source inputs."));
+        }
+    }
+    if request
+        .expected_outputs
+        .iter()
+        .any(|item| !names.contains(&item.path))
+    {
+        return Err(invalid(
+            "Overwrite consent contains an unrelated destination.",
+        ));
+    }
+    let stage = parent.join(format!(
+        ".appwrap-portable-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::create_dir(&stage).map_err(|error| io(&stage, error))?;
+    // Retained on every failure; it contains compiler logs and immutable sources.
+    let journal = stage.join("publication.json");
+    write(
+        &stage.join("REQUEST.json"),
+        &serde_json::to_vec_pretty(&request)?,
+    )?;
+    let snapshot = stage.join("captured-source");
+    let captured = copy_tree(&request.portable.source_root, &snapshot)?;
+    write(
+        &stage.join("source-inventory.json"),
+        &serde_json::to_vec_pretty(&captured)?,
+    )?;
+    let package = stage.join("package");
+    copy_tree(&snapshot, &package)?;
+    let metadata_path = package.join("App/AppInfo/appinfo.ini");
+    let metadata = read_ini(&metadata_path)?;
+    checked_literal_ini(&metadata)?;
+    if ini_value(&metadata, "Details", "AppID").as_deref() != Some(&request.portable.app_id)
+        || ini_value(&metadata, "Version", "DisplayVersion").as_deref()
+            != Some(&request.portable.version)
+    {
+        return Err(invalid(
+            "Portable metadata identity/version does not match the build request.",
+        ));
+    }
+    for forbidden in [
+        "Other/Source/PortableApps.comInstallerCustom.nsh",
+        "Other/Source/PortableApps.comInstallerPluginCustom.nsh",
+        "Other/Source/PortableApps.comInstallerDriveFreeSpaceCustom.nsh",
+        "Other/Source/PortableApps.comLauncherCustom.nsh",
+        "Other/Source/PortableApps.comLauncherDebug.nsh",
+        "App/AppInfo/Launcher/Custom.nsh",
+        "App/AppInfo/Launcher/Debug.nsh",
+    ] {
+        if package.join(forbidden).exists() {
+            return Err(invalid(
+                "Auto-included custom compiler code is inert and cannot be built by this adapter.",
+            ));
+        }
+    }
+    for asset in &plan.assets {
+        let target = package.join(&asset.package_path);
+        let current = output_identity(&asset.source)?;
+        if current.sha256 != asset.sha256 || current.bytes != asset.bytes {
+            return Err(invalid("Selected artwork changed after validation."));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+        }
+        fs::copy(&asset.source, &target).map_err(|error| io(&target, error))?;
+        if output_identity(&target)?.sha256 != asset.sha256 {
+            return Err(invalid("Captured artwork hash mismatch."));
+        }
+    }
+    if let Some(config) = &request.portable.installer_ini {
+        checked_literal_ini(config)?;
+        write(&package.join("App/AppInfo/installer.ini"), &utf16(config))?;
+    }
+    let existing_installer = package.join("App/AppInfo/installer.ini");
+    if existing_installer.exists() {
+        checked_literal_ini(&read_ini(&existing_installer)?)?;
+    }
+    if let Some(config) = &request.portable.launcher_ini {
+        checked_literal_ini(config)?;
+        if !config.is_ascii() {
+            return Err(invalid("Stock PAL enumeration requires ASCII Launcher.ini in this adapter. Unicode rule text requires a qualified encoding adapter; no lossy conversion is performed."));
+        }
+        write(&package.join(&plan.launcher_ini_path), config.as_bytes())?;
+    }
+    let installer = request
+        .portable
+        .installer_toolchain
+        .as_ref()
+        .ok_or_else(|| invalid("Installer closure missing"))?;
+    let installer_root = stage.join("installer-tool");
+    copy_tree(&installer.root, &installer_root)?;
+    let mut frozen_installer = installer.clone();
+    frozen_installer.root = installer_root.clone();
+    let mut dummy = plan_portable(&request.portable);
+    if !super::verify_toolchain(&mut dummy, Some(&frozen_installer), false) {
+        return Err(invalid("Captured Installer closure failed revalidation."));
+    }
+    if let Some(config) = &request.portable.launcher_ini {
+        let launcher = request
+            .portable
+            .launcher_toolchain
+            .as_ref()
+            .ok_or_else(|| invalid("PAL closure missing"))?;
+        let root = stage.join("launcher-tool");
+        copy_tree(&launcher.root, &root)?;
+        let mut frozen = launcher.clone();
+        frozen.root = root.clone();
+        if !super::verify_toolchain(&mut dummy, Some(&frozen), true) {
+            return Err(invalid("Captured PAL closure failed revalidation."));
+        }
+        let name = ini_value(&metadata, "Details", "Name")
+            .ok_or_else(|| invalid("Portable display name missing"))?;
+        let mut args = vec![
+            "/NOCONFIG".into(),
+            format!("/DPACKAGE={}", package.display()),
+            format!("/DNamePortable={name}"),
+            format!("/DAppID={}", request.portable.app_id),
+            "/DVersion=2.2.9.0".into(),
+        ];
+        if ini_value(config, "Activate", "XML").as_deref() == Some("true") {
+            args.push("/DXML_ENABLED".into());
+        }
+        if ini_value(config, "Launch", "RunAsAdmin").as_deref() == Some("compile-force") {
+            args.push("/DRUNASADMIN_COMPILEFORCE".into());
+        }
+        args.push(
+            root.join("Other/Source/PortableApps.comLauncher.nsi")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        run_tool(
+            &root.join("App/NSIS/makensis.exe"),
+            &args,
+            &root.join("Other/Source"),
+            &stage.join("pal-compile.log"),
+            request.timeout_seconds,
+        )?;
+        pe(&package.join(format!("{}.exe", request.portable.app_id)))?;
+    }
+    for asset in plan
+        .assets
+        .iter()
+        .filter(|asset| matches!(asset.role.as_str(), "leftPane" | "installerIcon"))
+    {
+        let captured_asset = package.join(&asset.package_path);
+        let captured_identity = output_identity(&captured_asset)?;
+        if captured_identity.sha256 != asset.sha256 || captured_identity.bytes != asset.bytes {
+            return Err(Error::Integrity(format!(
+                "Captured installer artwork changed before compilation: {}",
+                captured_asset.display()
+            )));
+        }
+        let target = installer_root.join(if asset.role == "leftPane" {
+            "App/installer/PortableApps.comInstaller.bmp"
+        } else {
+            "App/installer/PortableApps.comInstaller.ico"
+        });
+        fs::copy(&captured_asset, &target).map_err(|error| io(&captured_asset, error))?;
+        let copied = output_identity(&target)?;
+        if copied.bytes != asset.bytes || copied.sha256 != asset.sha256 {
+            return Err(Error::Integrity(
+                "Private installer artwork copy failed verification".into(),
+            ));
+        }
+    }
+    // Stock 3.9.26 has four numeric comparisons against string booleans.
+    // Fix only these in the captured GPL source, then rebuild the private
+    // wizard with its own pinned compiler. The original closure is retained.
+    let wizard_source = installer_root.join("Other/Source/InstallerWizard.nsi");
+    let source = fs::read(&wizard_source).map_err(|error| io(&wizard_source, error))?;
+    let utf16_source = source.starts_with(&[0xff, 0xfe]);
+    let needle_ascii = b"$bolInteractiveMode = true";
+    let replacement_ascii = b"$bolInteractiveMode == true";
+    let (needle, replacement): (Vec<u8>, Vec<u8>) = if utf16_source {
+        let encode = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        (
+            encode("$bolInteractiveMode = true"),
+            encode("$bolInteractiveMode == true"),
+        )
+    } else {
+        (needle_ascii.to_vec(), replacement_ascii.to_vec())
+    };
+    let occurrences = source
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count();
+    if occurrences != 4 {
+        return Err(invalid("Official wizard noninteractive patch anchor differs; refusing an unreviewed source variant."));
+    }
+    write(&stage.join("InstallerWizard.original.nsi"), &source)?;
+    let mut patched = Vec::with_capacity(source.len() + occurrences);
+    let mut cursor = 0usize;
+    while let Some(relative) = source[cursor..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        let at = cursor + relative;
+        patched.extend_from_slice(&source[cursor..at]);
+        patched.extend_from_slice(&replacement);
+        cursor = at + needle.len();
+    }
+    patched.extend_from_slice(&source[cursor..]);
+    write(&wizard_source, &patched)?;
+    write(
+        &stage.join("InstallerWizard.patch.json"),
+        &serde_json::to_vec_pretty(
+            &serde_json::json!({"schemaVersion":1,"originalSha256":sha(&source),"patchedSha256":sha(&patched),"change":"four numeric boolean comparisons replaced by string comparisons; all other source bytes preserved"}),
+        )?,
+    )?;
+    run_tool(
+        &installer_root.join("App/nsis/makensis.exe"),
+        &[
+            "/NOCONFIG".into(),
+            wizard_source.to_string_lossy().into_owned(),
+        ],
+        &installer_root.join("Other/Source"),
+        &stage.join("installer-wizard-compile.log"),
+        request.timeout_seconds,
+    )?;
+    pe(&installer_root.join("PortableApps.comInstaller.exe"))?;
+    write(
+        &installer_root.join("Data/settings.ini"),
+        b"[InstallerWizard]\r\nInteractiveMode=0\r\nSkipWelcomePage=true\r\n",
+    )?;
+    // The official command-line wizard creates its own config/source resources.
+    // All reads occur from captured, literal-only INI inputs in this private stage.
+    run_tool(
+        &installer_root.join("PortableApps.comInstaller.exe"),
+        &[package.to_string_lossy().into_owned()],
+        &installer_root,
+        &stage.join("paf-compile.log"),
+        request.timeout_seconds,
+    )?;
+    let compiler_log = installer_root.join("Data/PortableApps.comInstallerLog.txt");
+    if compiler_log.exists() {
+        let mut bytes = Vec::new();
+        File::open(&compiler_log)
+            .map_err(|error| io(&compiler_log, error))?
+            .take(16 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| io(&compiler_log, error))?;
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(invalid("Official compiler log exceeds its bound."));
+        }
+        let ascii = bytes
+            .iter()
+            .copied()
+            .filter(|byte| *byte != 0)
+            .map(|byte| byte.to_ascii_uppercase())
+            .collect::<Vec<_>>();
+        if ascii.windows(6).any(|part| part == b"ERROR:") {
+            return Err(invalid(format!(
+                "Official Installer reported an error; source and raw log retained at {}",
+                compiler_log.display()
+            )));
+        }
+    }
+    let mut produced = fs::read_dir(&stage)
+        .map_err(|error| io(&stage, error))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".paf.exe")
+        })
+        .collect::<Vec<_>>();
+    if produced.len() != 1 {
+        return Err(invalid(
+            "Official Installer did not produce exactly one PAF; source/logs retained.",
+        ));
+    }
+    let paf = produced.remove(0);
+    pe(&paf)?;
+    let identity = output_identity(&paf)?;
+    let paf_receipt = stage.join("portable.receipt.json");
+    write(
+        &paf_receipt,
+        &serde_json::to_vec_pretty(
+            &serde_json::json!({"schemaVersion":1,"appId":request.portable.app_id,"version":request.portable.version,"output":request.portable.output,"sha256":identity.sha256,"bytes":identity.bytes,"verificationLevel":"Built","installationVerified":false,"runtimePortabilityVerified":false,"sourceInventory":"source-inventory.json","sourceDirectory":stage}),
+        )?,
+    )?;
+    let mut pairs = vec![
+        (paf, request.portable.output.clone()),
+        (paf_receipt, receipt_path(&request.portable.output)),
+    ];
+    if let Some(setup) = &request.setup {
+        let prepared = stage.join("setup.exe");
+        let format = if setup.format == "json" {
+            appwrap_core::manifest::ManifestFormat::Json
+        } else {
+            appwrap_core::manifest::ManifestFormat::Toml
+        };
+        let result = compile_text(
+            CompileOptions {
+                manifest_path: stage.join("setup.manifest"),
+                source_root: snapshot,
+                output: prepared.clone(),
+                runtime_template: setup.runtime_template.clone(),
+                signing_key: setup.signing_key.clone(),
+                key_id: setup.key_id.clone(),
+                hardware_id: setup.hardware_id.clone(),
+                hardware_secret: None,
+                overwrite: false,
+            },
+            &setup.manifest_text,
+            format,
+        )?;
+        let mut record: serde_json::Value = serde_json::from_slice(
+            &fs::read(&result.build_record).map_err(|error| io(&result.build_record, error))?,
+        )?;
+        record["output"] = serde_json::Value::String(setup.output.to_string_lossy().into_owned());
+        write(&result.build_record, &serde_json::to_vec_pretty(&record)?)?;
+        pairs.extend([
+            (prepared, setup.output.clone()),
+            (result.build_record, receipt_path(&setup.output)),
+        ]);
+    }
+    publish(&pairs, &request.expected_outputs, &journal)?;
+    Ok(BuildResult {
+        outputs: names
+            .iter()
+            .map(|path| output_identity(path))
+            .collect::<Result<Vec<_>>>()?,
+        recovery_journal: journal,
+        corresponding_source_directory: stage,
+        verification_level: "Built (installation and runtime portability not verified)".into(),
+    })
+}
+fn receipt_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.build.json", path.display()))
+}
+pub fn validate_output_destination(path: &Path) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Output parent missing"))?;
+    checked(parent, true)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Output filename missing"))?
+        .to_string_lossy();
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if !relative(&name)
+        || name.ends_with(['.', ' '])
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    {
+        return Err(invalid("Invalid output filename."));
+    }
+    Ok(())
+}
+fn check_expected(path: &Path, expected: &[OutputIdentity]) -> Result<()> {
+    validate_output_destination(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            let actual = output_identity(path)?;
+            if expected.iter().filter(|item| item.path == path).count() != 1
+                || !expected.iter().any(|item| item == &actual)
+            {
+                return Err(invalid(
+                    "Existing output requires exact current SHA/length consent.",
+                ));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if expected.iter().any(|item| item.path == path) {
+                return Err(invalid("Previously reviewed output disappeared."));
+            }
+        }
+        Err(error) => return Err(io(path, error)),
+    }
+    Ok(())
+}
+fn move_absent(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileW(old: *const u16, new: *const u16) -> i32;
+        }
+        let old = source
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let new = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        if unsafe { MoveFileW(old.as_ptr(), new.as_ptr()) } == 0 {
+            return Err(io(destination, std::io::Error::last_os_error()));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(source, destination).map_err(|error| io(destination, error))?;
+        fs::remove_file(source).map_err(|error| io(source, error))?;
+    }
+    Ok(())
+}
+fn matches_content(path: &Path, expected: &OutputIdentity) -> bool {
+    output_identity(path)
+        .is_ok_and(|actual| actual.sha256 == expected.sha256 && actual.bytes == expected.bytes)
+}
+fn publish(
+    pairs: &[(PathBuf, PathBuf)],
+    expected: &[OutputIdentity],
+    journal: &Path,
+) -> Result<()> {
+    let mut map = RecoveryMap {
+        schema_version: 1,
+        phase: "prepared".into(),
+        members: Vec::new(),
+    };
+    for (index, (prepared, destination)) in pairs.iter().enumerate() {
+        check_expected(destination, expected)?;
+        let candidate = output_identity(prepared)?;
+        let sibling = destination.with_file_name(format!(
+            ".appwrap-candidate-{}-{}-{}",
+            std::process::id(),
+            rand::random::<u64>(),
+            index
+        ));
+        let mut input = File::open(prepared).map_err(|error| io(prepared, error))?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&sibling)
+            .map_err(|error| io(&sibling, error))?;
+        std::io::copy(&mut input, &mut output).map_err(|error| io(&sibling, error))?;
+        output.sync_all().map_err(|error| io(&sibling, error))?;
+        drop(output);
+        if !matches_content(&sibling, &candidate) {
+            return Err(invalid("Private publication candidate changed."));
+        }
+        map.members.push(Publication {
+            destination: destination.clone(),
+            prepared: sibling,
+            backup: destination.with_file_name(format!(
+                ".appwrap-pair-{}-{}-{}",
+                std::process::id(),
+                rand::random::<u64>(),
+                index
+            )),
+            previous: expected
+                .iter()
+                .find(|item| item.path == *destination)
+                .cloned(),
+            candidate,
+            state: "prepared".into(),
+        });
+    }
+    write(journal, &serde_json::to_vec_pretty(&map)?)?;
+    let result = (|| -> Result<()> {
+        for index in 0..map.members.len() {
+            let member = map.members[index].clone();
+            check_expected(&member.destination, expected)?;
+            if !matches_content(&member.prepared, &member.candidate) {
+                return Err(invalid("Prepared candidate changed before commit."));
+            }
+            if let Some(previous) = &member.previous {
+                move_absent(&member.destination, &member.backup)?;
+                map.members[index].state = "backedUp".into();
+                write(journal, &serde_json::to_vec_pretty(&map)?)?;
+                if !matches_content(&member.backup, previous) {
+                    return Err(invalid(
+                        "Previous output backup failed identity verification.",
+                    ));
+                }
+            }
+            move_absent(&member.prepared, &member.destination)?;
+            map.members[index].state = "published".into();
+            write(journal, &serde_json::to_vec_pretty(&map)?)?;
+            if !matches_content(&member.destination, &member.candidate) {
+                return Err(invalid("Published candidate failed identity verification."));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let unresolved = restore_publication(&map.members);
+        map.phase = if unresolved.is_empty() {
+            "rolledBack"
+        } else {
+            "recoveryRequired"
+        }
+        .into();
+        let _ = write(journal, &serde_json::to_vec_pretty(&map)?);
+        return Err(invalid(format!(
+            "Publication stopped: {error}; recovery phase {}; {}. Exact identities retained in {}.",
+            map.phase,
+            unresolved.join("; "),
+            journal.display()
+        )));
+    }
+    map.phase = "complete".into();
+    write(journal, &serde_json::to_vec_pretty(&map)?)?;
+    Ok(())
+}
+
+fn restore_publication(members: &[Publication]) -> Vec<String> {
+    let mut unresolved = Vec::new();
+    for member in members.iter().rev() {
+        let absent = |path: &Path| {
+            fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        if member.state == "prepared" {
+            let unchanged = member.previous.as_ref().map_or_else(
+                || absent(&member.destination),
+                |previous| matches_content(&member.destination, previous),
+            );
+            if !unchanged {
+                unresolved.push(format!(
+                    "Uncommitted destination changed: {}",
+                    member.destination.display()
+                ));
+            }
+            continue;
+        }
+        if member.state != "published" && member.state != "backedUp" {
+            unresolved.push(format!(
+                "Unknown publication state at {}",
+                member.destination.display()
+            ));
+            continue;
+        }
+        // Never remove a usable candidate before proving that the original
+        // bytes still exist in the exact recorded backup.
+        if let Some(previous) = &member.previous {
+            if !matches_content(&member.backup, previous) {
+                unresolved.push(format!(
+                    "Missing or changed backup; output retained: {}",
+                    member.backup.display()
+                ));
+                continue;
+            }
+        }
+        if member.state == "published" && !absent(&member.destination) {
+            if !matches_content(&member.destination, &member.candidate) {
+                unresolved.push(format!(
+                    "Changed candidate preserved: {}",
+                    member.destination.display()
+                ));
+                continue;
+            }
+            if let Err(error) = fs::remove_file(&member.destination) {
+                unresolved.push(error.to_string());
+                continue;
+            }
+        }
+        if !absent(&member.destination) {
+            unresolved.push(format!(
+                "Recovery destination is not empty: {}",
+                member.destination.display()
+            ));
+            continue;
+        }
+        if let Some(previous) = &member.previous {
+            if let Err(error) = move_absent(&member.backup, &member.destination) {
+                unresolved.push(error.to_string());
+                continue;
+            }
+            if !matches_content(&member.destination, previous) {
+                unresolved.push(format!(
+                    "Restored output failed verification: {}",
+                    member.destination.display()
+                ));
+            }
+        }
+    }
+    unresolved
+}
+
+fn run_tool(
+    executable: &Path,
+    args: &[String],
+    cwd: &Path,
+    log: &Path,
+    timeout: u64,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        windows_runner::run(executable, args, cwd, log, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        checked(executable, false)?;
+        checked(cwd, true)?;
+        let output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(log)
+            .map_err(|error| io(log, error))?;
+        let error = output.try_clone().map_err(|error| io(log, error))?;
+        let mut command = std::process::Command::new(executable);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .env_remove("NSISDIR")
+            .env_remove("NSIS_CONFIG")
+            .stdin(std::process::Stdio::null())
+            .stdout(output)
+            .stderr(error);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command.spawn().map_err(|error| io(executable, error))?;
+        let started = Instant::now();
+        loop {
+            match child.try_wait().map_err(|error| io(executable, error))? {
+                Some(status) if status.success() => return Ok(()),
+                Some(status) => {
+                    return Err(invalid(format!(
+                        "Compiler exited {status}; log {}",
+                        log.display()
+                    )))
+                }
+                None => {
+                    if started.elapsed() > Duration::from_secs(timeout) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(invalid(format!(
+                            "Compiler timed out; private inputs/logs retained at {}",
+                            log.display()
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ini_read_checks_the_byte_limit_before_decoding() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["appinfo.ini", "installer.ini"] {
+            let path = root.path().join(name);
+            fs::write(&path, vec![b'a'; MAX_CONFIG_BYTES]).unwrap();
+            assert_eq!(read_ini(&path).unwrap().len(), MAX_CONFIG_BYTES);
+            fs::write(&path, vec![0xff; MAX_CONFIG_BYTES + 1]).unwrap();
+            assert!(read_ini(&path).unwrap_err().to_string().contains("1 MiB"));
+        }
+    }
+
+    #[test]
+    fn paired_build_excludes_signing_keys_before_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("payload");
+        let nested = source.join("private");
+        fs::create_dir_all(&nested).unwrap();
+        let key = nested.join("release.key");
+        fs::write(&key, b"fixture").unwrap();
+        assert!(check_key_location(&source, &key).is_err());
+        let external = root.path().join("release.key");
+        fs::rename(&key, &external).unwrap();
+        check_key_location(&source, &external).unwrap();
+        fs::hard_link(&external, &key).unwrap();
+        assert!(check_key_location(&source, &external).is_err());
+    }
+
+    #[test]
+    fn rollback_requires_intact_backup_before_removing_candidate() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("output");
+        let backup = root.path().join("backup");
+        fs::write(&destination, b"old").unwrap();
+        let previous = output_identity(&destination).unwrap();
+        fs::write(&destination, b"candidate").unwrap();
+        let candidate = output_identity(&destination).unwrap();
+        let member = Publication {
+            destination: destination.clone(),
+            prepared: root.path().join("prepared"),
+            backup: backup.clone(),
+            previous: Some(previous),
+            candidate,
+            state: "published".into(),
+        };
+        assert!(!restore_publication(std::slice::from_ref(&member)).is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"candidate");
+        fs::write(&backup, b"wrong").unwrap();
+        assert!(!restore_publication(&[member]).is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"candidate");
+        assert_eq!(fs::read(&backup).unwrap(), b"wrong");
+    }
+    #[test]
+    fn rollback_preserves_changed_candidate_and_restores_exact_original() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("output");
+        let backup = root.path().join("backup");
+        fs::write(&backup, b"old").unwrap();
+        let previous = output_identity(&backup).unwrap();
+        fs::write(&destination, b"candidate").unwrap();
+        let candidate = output_identity(&destination).unwrap();
+        let member = Publication {
+            destination: destination.clone(),
+            prepared: root.path().join("prepared"),
+            backup: backup.clone(),
+            previous: Some(previous),
+            candidate,
+            state: "published".into(),
+        };
+        fs::write(&destination, b"foreign change").unwrap();
+        assert!(!restore_publication(std::slice::from_ref(&member)).is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"foreign change");
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        fs::write(&destination, b"candidate").unwrap();
+        assert!(restore_publication(&[member]).is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), b"old");
+        assert!(!backup.exists());
+    }
+    #[test]
+    fn absent_output_consent_never_overwrites_existing_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("Demo.paf.exe");
+        fs::write(&output, b"prior").unwrap();
+        assert!(check_expected(&output, &[]).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"prior");
+        let consent = output_identity(&output).unwrap();
+        assert!(check_expected(&output, std::slice::from_ref(&consent)).is_ok());
+        fs::write(&output, b"changed").unwrap();
+        assert!(check_expected(&output, &[consent]).is_err());
+    }
+    #[test]
+    fn no_replace_move_preserves_late_arrival() {
+        let root = tempfile::tempdir().unwrap();
+        let staged = root.path().join("candidate");
+        let output = root.path().join("Demo.paf.exe");
+        fs::write(&staged, b"candidate").unwrap();
+        fs::write(&output, b"late foreign output").unwrap();
+        assert!(move_absent(&staged, &output).is_err());
+        assert_eq!(fs::read(output).unwrap(), b"late foreign output");
+        assert_eq!(fs::read(staged).unwrap(), b"candidate");
+    }
+    #[test]
+    fn pair_preparation_failure_keeps_existing_pair() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("Demo.paf.exe");
+        let receipt = receipt_path(&output);
+        fs::write(&output, b"prior installer").unwrap();
+        fs::write(&receipt, b"prior receipt").unwrap();
+        let expected = vec![
+            output_identity(&output).unwrap(),
+            output_identity(&receipt).unwrap(),
+        ];
+        let new = root.path().join("new");
+        fs::write(&new, b"new installer").unwrap();
+        assert!(publish(
+            &[
+                (new, output.clone()),
+                (root.path().join("missing"), receipt.clone())
+            ],
+            &expected,
+            &root.path().join("map.json")
+        )
+        .is_err());
+        assert_eq!(fs::read(output).unwrap(), b"prior installer");
+        assert_eq!(fs::read(receipt).unwrap(), b"prior receipt");
+    }
+    #[test]
+    fn complete_pair_is_regular_and_journaled() {
+        let root = tempfile::tempdir().unwrap();
+        let installer = root.path().join("new-installer");
+        let record = root.path().join("new-receipt");
+        fs::write(&installer, b"installer").unwrap();
+        fs::write(&record, b"receipt").unwrap();
+        let output = root.path().join("Demo.paf.exe");
+        let receipt = receipt_path(&output);
+        let journal = root.path().join("publication.json");
+        publish(
+            &[(installer, output.clone()), (record, receipt.clone())],
+            &[],
+            &journal,
+        )
+        .unwrap();
+        assert_eq!(output_identity(&output).unwrap().bytes, 9);
+        assert_eq!(output_identity(&receipt).unwrap().bytes, 7);
+        let map: RecoveryMap = serde_json::from_slice(&fs::read(journal).unwrap()).unwrap();
+        assert_eq!(map.phase, "complete");
+        assert!(map.members.iter().all(|member| member.state == "published"));
+    }
+    #[test]
+    fn metadata_interpolation_is_never_compiler_code() {
+        assert!(checked_literal_ini("[Details]\nName=Example\n").is_ok());
+        for text in [
+            "[Details]\nName=${NSISDIR}",
+            "[Details]\nName=\"\n!system cmd",
+            "!include evil.nsh",
+        ] {
+            assert!(checked_literal_ini(text).is_err());
+        }
+    }
+}

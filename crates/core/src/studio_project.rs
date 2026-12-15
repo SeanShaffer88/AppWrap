@@ -562,6 +562,7 @@ impl ProjectStore {
                 .and_then(|(bytes, _)| serde_json::from_slice::<Draft>(&bytes).ok())
                 .filter(|draft| {
                     draft.schema == PROJECT_SCHEMA
+                        && validate_project(&draft.project).is_ok()
                         && validate_draft_id(&draft.draft_id).is_ok()
                         && path.file_stem().and_then(|stem| stem.to_str())
                             == Some(draft.draft_id.as_str())
@@ -834,6 +835,15 @@ fn read_capped(path: &Path) -> Result<(Vec<u8>, u64), SaveFailure> {
     file.take(MAX_PROJECT_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io_failure(path, &error, true))?;
+    // Metadata is a snapshot. A file may grow after the initial size check.
+    if bytes.len() as u64 > MAX_PROJECT_BYTES {
+        return Err(failure(
+            SaveFailureKind::TooLarge,
+            path,
+            true,
+            "the file grew beyond 8 MiB while it was being read",
+        ));
+    }
     let modified = metadata
         .modified()
         .ok()
@@ -1960,6 +1970,57 @@ mod tests {
             classify_io(&IoError::from(ErrorKind::NotFound)),
             SaveFailureKind::Unavailable
         );
+    }
+
+    #[test]
+    fn oversized_recovery_json_is_bounded_and_preserved() {
+        let (_temp, store, folder) = setup();
+        fs::create_dir_all(store.drafts_dir()).unwrap();
+        let draft_path = store.draft_path("oversized-draft");
+        File::create(&draft_path)
+            .unwrap()
+            .set_len(MAX_PROJECT_BYTES + 1)
+            .unwrap();
+        let (drafts, unreadable) = store.recoverable_drafts();
+        assert!(drafts.is_empty());
+        assert_eq!(unreadable, vec!["oversized-draft"]);
+        assert_eq!(
+            fs::metadata(&draft_path).unwrap().len(),
+            MAX_PROJECT_BYTES + 1
+        );
+        fs::create_dir_all(store.builds_dir()).unwrap();
+        let output = folder.join("Setup.exe");
+        fs::write(&output, b"verified prior output").unwrap();
+        let journal_path = store.legacy_journal_path(&output);
+        File::create(&journal_path)
+            .unwrap()
+            .set_len(MAX_PROJECT_BYTES + 1)
+            .unwrap();
+        assert!(store.recover_interrupted_builds().is_empty());
+        assert!(journal_path.exists());
+        assert_eq!(fs::read(&output).unwrap(), b"verified prior output");
+    }
+
+    #[test]
+    fn mismatched_recovery_draft_identity_is_preserved_as_unreadable() {
+        let (_temp, store, _folder) = setup();
+        fs::create_dir_all(store.drafts_dir()).unwrap();
+        let draft = Draft {
+            schema: PROJECT_SCHEMA,
+            draft_id: "different-draft".into(),
+            project_path: None,
+            kind: None,
+            base: None,
+            updated_at_ms: 1,
+            project: project("schema_version = 1"),
+        };
+        let path = store.draft_path("actual-draft");
+        let bytes = serde_json::to_vec(&draft).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let (candidates, unreadable) = store.recoverable_drafts();
+        assert!(candidates.is_empty());
+        assert_eq!(unreadable, vec!["actual-draft"]);
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]

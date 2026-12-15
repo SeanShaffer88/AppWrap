@@ -4,6 +4,7 @@
 //! hashes every input, writes an atomic AWRAP archive, and appends that archive
 //! to a reviewed runtime template.
 
+pub mod portable;
 mod signing;
 
 use std::collections::BTreeSet;
@@ -106,12 +107,12 @@ pub fn compile_text_with_progress(
 ) -> Result<CompileResult> {
     let started = std::time::Instant::now();
     progress("validating");
-    validate_options(&options)?;
     if manifest_text.len() > 4 * 1024 * 1024 {
         return Err(Error::Validation("package manifest exceeds 4 MiB".into()));
     }
     let mut manifest = PackageManifest::parse(manifest_text, format)?;
     let source_root = canonical_directory(&options.source_root)?;
+    validate_options(&options, &manifest, &source_root)?;
     let runtime_template = canonical_file(&options.runtime_template)?;
     let signing_key = parse_signing_key(&options.signing_key)?;
     let output_parent = options
@@ -325,7 +326,11 @@ pub fn keygen(output: impl AsRef<Path>, overwrite: bool) -> Result<String> {
     Ok(hex::encode(signing_key.verifying_key().to_bytes()))
 }
 
-fn validate_options(options: &CompileOptions) -> Result<()> {
+fn validate_options(
+    options: &CompileOptions,
+    manifest: &PackageManifest,
+    source_root: &Path,
+) -> Result<()> {
     if options.key_id.is_empty()
         || options.key_id.len() > 32
         || options
@@ -348,12 +353,42 @@ fn validate_options(options: &CompileOptions) -> Result<()> {
             "installer output must use an .exe extension".into(),
         ));
     }
-    if same_path(&options.output, &options.runtime_template)
-        || same_path(&options.output, &options.manifest_path)
+    let receipt = options.output.with_extension("build.json");
+    for protected in [
+        &options.manifest_path,
+        &options.runtime_template,
+        &options.signing_key,
+    ] {
+        if same_path(&receipt, protected) || same_path(&options.output, protected) {
+            return Err(Error::Validation(
+                "installer or build receipt must not replace the manifest, runtime template or signing key"
+                    .into(),
+            ));
+        }
+    }
+    for source in manifest
+        .files
+        .iter()
+        .map(|file| file.source.clone())
+        .chain(manifest.all_relative_assets())
     {
-        return Err(Error::Validation(
-            "output must not replace the runtime template or manifest".into(),
-        ));
+        let input = safe_source(source_root, &source)?;
+        if same_path(&options.signing_key, &input) {
+            return Err(Error::Validation(
+                "a signing key must not be included as a payload file or manifest asset".into(),
+            ));
+        }
+        if same_path(&options.output, &input) {
+            return Err(Error::Validation(
+                "output must not replace a payload file or manifest asset".into(),
+            ));
+        }
+        if same_path(&receipt, &input) {
+            return Err(Error::Validation(
+                "installer or build receipt must not replace a payload file or manifest asset"
+                    .into(),
+            ));
+        }
     }
     Ok(())
 }

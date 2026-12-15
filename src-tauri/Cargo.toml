@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "AppWrap Tauri desktop application"
+authors.workspace = true
+description.workspace = true
+repository.workspace = true
 
 [lib]
 name = "appwrap_lib"

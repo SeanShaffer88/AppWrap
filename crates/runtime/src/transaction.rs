@@ -1,6 +1,7 @@
 use appwrap_core::error::IoContext;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use appwrap_core::condition::RegistryHive;
@@ -169,52 +170,81 @@ impl IntegrationSnapshot {
     }
 
     pub fn restore(&self, executor: &dyn InstallerExecutor) -> Result<()> {
+        let mut failures = Vec::new();
+        let mut attempt = |step: &str, result: Result<()>| {
+            if let Err(error) = result {
+                failures.push(format!("{step}: {error}"));
+            }
+        };
         for (key, value) in &self.registry {
-            let (hive, path, name) = parse_registry_key(key)?;
-            restore_registry_value(executor, hive, path, name, value)?;
+            attempt(
+                "restore registry value",
+                parse_registry_key(key).and_then(|(hive, path, name)| {
+                    restore_registry_value(executor, hive, path, name, value)
+                }),
+            );
         }
         for (key, value) in &self.environment {
-            let (scope, name) = key
-                .split_once(':')
-                .ok_or_else(|| Error::Format("invalid environment snapshot key".into()))?;
-            let hive = match scope {
-                "User" => RegistryHive::Hkcu,
-                "Machine" => RegistryHive::Hklm,
-                _ => return Err(Error::Format("invalid environment scope".into())),
-            };
-            let path = if hive == RegistryHive::Hkcu {
-                "Environment"
-            } else {
-                "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
-            };
-            restore_registry_value(executor, hive, path, name, value)?;
+            let result = (|| -> Result<()> {
+                let (scope, name) = key
+                    .split_once(':')
+                    .ok_or_else(|| Error::Format("invalid environment snapshot key".into()))?;
+                let hive = match scope {
+                    "User" => RegistryHive::Hkcu,
+                    "Machine" => RegistryHive::Hklm,
+                    _ => return Err(Error::Format("invalid environment scope".into())),
+                };
+                let path = if hive == RegistryHive::Hkcu {
+                    "Environment"
+                } else {
+                    "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+                };
+                restore_registry_value(executor, hive, path, name, value)
+            })();
+            attempt("restore environment value", result);
         }
         for (key, value) in &self.associations {
-            let (hive, path, name) = parse_registry_key(key)?;
-            restore_registry_value(executor, hive, path, name, value)?;
+            attempt(
+                "restore association",
+                parse_registry_key(key).and_then(|(hive, path, name)| {
+                    restore_registry_value(executor, hive, path, name, value)
+                }),
+            );
         }
         for shortcut in &self.shortcuts {
-            match &shortcut.backup {
-                Some(backup) => executor.copy_file(backup, &shortcut.path)?,
-                None => {
-                    executor.remove_shortcut(&shortcut.path)?;
-                }
-            }
+            let result = match &shortcut.backup {
+                Some(backup) => executor.copy_file(backup, &shortcut.path),
+                None => executor.remove_shortcut(&shortcut.path),
+            };
+            attempt("restore shortcut", result);
         }
         for service in &self.services {
             if !service.existed {
-                executor.remove_service(&service.definition)?;
+                attempt(
+                    "remove new service",
+                    executor.remove_service(&service.definition),
+                );
             }
         }
         for rule in &self.firewall {
             if !rule.existed {
-                executor.remove_firewall(&rule.definition)?;
+                attempt(
+                    "remove new firewall rule",
+                    executor.remove_firewall(&rule.definition),
+                );
             }
         }
         if let Some(receipt) = &self.arp {
-            executor.register_arp(receipt)?
+            attempt("restore uninstall entry", executor.register_arp(receipt));
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::message(format!(
+                "integration recovery incomplete: {}",
+                failures.join("; ")
+            )))
+        }
     }
 }
 
@@ -260,6 +290,13 @@ fn parse_registry_key(key: &str) -> Result<(RegistryHive, &str, &str)> {
 }
 
 pub fn copy_file(source: &Path, destination: &Path) -> Result<()> {
+    validate_no_links(source)?;
+    validate_no_links(destination)?;
+    if !fs::symlink_metadata(source).context(source)?.is_file() {
+        return Err(Error::Validation(
+            "copy source is not a regular file".into(),
+        ));
+    }
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).context(parent)?;
     }
@@ -305,15 +342,28 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         std::process::id(),
         sequence
     ));
+    let mut temporary_created = false;
     let result = (|| -> Result<()> {
-        fs::write(&temporary, bytes).context(&temporary)?;
-        if path.exists() {
-            fs::remove_file(path).context(path)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .context(&temporary)?;
+        temporary_created = true;
+        file.write_all(bytes).context(&temporary)?;
+        file.sync_all().context(&temporary)?;
+        drop(file);
+        if fs::read(&temporary).context(&temporary)? != bytes {
+            return Err(Error::Integrity(
+                "journal or receipt write verification failed".into(),
+            ));
         }
+        // Rust's rename replaces an existing file on Windows and Unix. Never
+        // unlink the last good journal/receipt before its replacement is ready.
         fs::rename(&temporary, path).context(path)?;
         Ok(())
     })();
-    if result.is_err() {
+    if result.is_err() && temporary_created {
         // Never strand the in-flight temporary file next to the target.
         let _ = fs::remove_file(&temporary);
     }
@@ -321,15 +371,62 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+    validate_no_links(source)?;
+    validate_no_links(destination)?;
+    if !fs::symlink_metadata(source).context(source)?.is_dir() {
+        return Err(Error::Validation("backup source is not a directory".into()));
+    }
     fs::create_dir_all(destination).context(destination)?;
     for entry in fs::read_dir(source).context(source)? {
         let entry = entry.context(source)?;
         let source = entry.path();
         let destination = destination.join(entry.file_name());
-        if source.is_dir() {
+        validate_no_links(&source)?;
+        validate_no_links(&destination)?;
+        let metadata = fs::symlink_metadata(&source).context(&source)?;
+        if metadata.is_dir() {
             copy_tree(&source, &destination)?;
-        } else {
+        } else if metadata.is_file() {
             copy_file(&source, &destination)?;
+        } else {
+            return Err(Error::Validation(
+                "backup contains a non-regular entry".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject links in every existing component before backup traversal. Missing
+/// destination components are allowed; other metadata failures are not.
+pub(crate) fn validate_no_links(path: &Path) -> Result<()> {
+    let ancestors: Vec<_> = path
+        .ancestors()
+        .filter(|part| !part.as_os_str().is_empty())
+        .collect();
+    for ancestor in ancestors.into_iter().rev() {
+        let metadata = match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(Error::Io {
+                    path: ancestor.to_path_buf(),
+                    source: error,
+                })
+            }
+        };
+        #[cfg(windows)]
+        let reparse = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let reparse = false;
+        if metadata.file_type().is_symlink() || reparse {
+            return Err(Error::Validation(format!(
+                "backup path contains a link or reparse point: {}",
+                ancestor.display()
+            )));
         }
     }
     Ok(())

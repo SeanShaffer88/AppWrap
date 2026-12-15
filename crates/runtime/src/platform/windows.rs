@@ -1060,7 +1060,7 @@ pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
 }
 
 pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
-    let _ = run_process(
+    let result = run_process(
         system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
@@ -1071,7 +1071,14 @@ pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
         ],
         Path::new("."),
         Duration::from_secs(30),
-    );
+    )?;
+    if !result.status.success() {
+        return Err(Error::message(format!(
+            "firewall rule removal failed ({}): {}",
+            result.status,
+            result.stderr.trim()
+        )));
+    }
     Ok(())
 }
 
@@ -1111,26 +1118,21 @@ pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<(
         "InstallLocation",
         &RegistryValue::String(receipt.install_root.to_string_lossy().into_owned()),
     )?;
-    write_registry(
-        scope,
-        &path,
-        "UninstallString",
-        &RegistryValue::String(format!(
-            "\"{}\" --cli uninstall --app-id {} --silent",
-            receipt.uninstaller.display(),
-            receipt.app_id
-        )),
-    )?;
-    write_registry(
-        scope,
-        &path,
-        "QuietUninstallString",
-        &RegistryValue::String(format!(
-            "\"{}\" --cli uninstall --app-id {} --silent",
-            receipt.uninstaller.display(),
-            receipt.app_id
-        )),
-    )?;
+    // Keep the existing per-user command. The CLI defaults to user, so
+    // a machine entry must name its scope explicitly to avoid removing a
+    // current-user installation of the same app.
+    let scope_flag = if scope == RegistryHive::Hklm {
+        " --scope machine"
+    } else {
+        ""
+    };
+    let command = RegistryValue::String(format!(
+        "\"{}\" --cli uninstall --app-id {}{scope_flag} --silent",
+        receipt.uninstaller.display(),
+        receipt.app_id
+    ));
+    write_registry(scope, &path, "UninstallString", &command)?;
+    write_registry(scope, &path, "QuietUninstallString", &command)?;
     write_registry(
         scope,
         &path,
@@ -1570,14 +1572,21 @@ pub fn run_process(
 fn kill_process_tree(child: &mut std::process::Child) {
     let pid = child.id();
     let taskkill = system_exe("taskkill.exe");
-    if taskkill.is_file() {
-        let _ = Command::new(taskkill)
+    let killed_tree = if taskkill.is_file() {
+        Command::new(taskkill)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     } else {
+        false
+    };
+    if !killed_tree {
+        // `taskkill` can be absent, denied, or race with process exit. Always
+        // terminate owned root process so timeout handling stays bounded.
         let _ = child.kill();
     }
 }

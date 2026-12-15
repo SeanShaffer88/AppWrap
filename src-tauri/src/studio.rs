@@ -5,6 +5,100 @@ use std::path::{Path, PathBuf};
 
 use appwrap_service::{self, StudioAnalysisRequest};
 
+fn compile_portable_request(
+    mut request: appwrap_compiler::portable::build::BuildRequest,
+) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
+    if let Some(setup) = request.setup.as_mut() {
+        if setup.runtime_template.as_os_str().is_empty() {
+            setup.runtime_template = std::env::current_exe().map_err(|error| error.to_string())?;
+        }
+    }
+    appwrap_compiler::portable::build::compile(request).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn compile_portable(
+    request: appwrap_compiler::portable::build::BuildRequest,
+) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
+    tauri::async_runtime::spawn_blocking(move || compile_portable_request(request))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn portable_output_review(
+    paths: Vec<PathBuf>,
+) -> Result<Vec<appwrap_compiler::portable::build::OutputIdentity>, String> {
+    if paths.len() > 4 {
+        return Err("At most four output/receipt identities may be reviewed.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = Vec::new();
+        for path in paths {
+            appwrap_compiler::portable::build::validate_output_destination(&path)
+                .map_err(|error| error.to_string())?;
+            match fs::symlink_metadata(&path) {
+                Ok(_) => result.push(
+                    appwrap_compiler::portable::build::output_identity(&path)
+                        .map_err(|error| error.to_string())?,
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Read-only optional-provider capability; never starts a sandbox or payload.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn sandboxie_capability(
+    request: appwrap_core::portability_analysis::SandboxieProbeRequest,
+) -> Result<appwrap_core::portability_analysis::SandboxieCapability, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::sandboxie::probe_sandboxie(&request)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Executes an explicitly selected payload inside a uniquely owned Sandboxie
+/// box and returns evidence-bound file/registry observations. No host fallback.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn sandboxie_capture(
+    request: appwrap_service::sandboxie_capture::SandboxieCaptureRequest,
+) -> Result<appwrap_service::sandboxie_capture::SandboxieCaptureResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::sandboxie_capture::capture(&request)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Inert configuration/readiness planning, deliberately distinct from a build.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn portable_readiness(
+    request: appwrap_compiler::portable::PortableRequest,
+) -> Result<appwrap_compiler::portable::PortablePlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_compiler::portable::plan_portable(&request)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Builds a validated PAF or Setup+PAF pair from one immutable request.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn build_portable(
+    request: appwrap_compiler::portable::build::BuildRequest,
+) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
+    tauri::async_runtime::spawn_blocking(move || compile_portable_request(request))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {

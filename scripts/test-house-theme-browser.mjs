@@ -85,10 +85,8 @@ async function load(context, mode) {
     await welcome.waitFor({ state: 'visible' });
     await welcome.click();
     await welcome.waitFor({ state: 'hidden' });
-    const layout = page.getByRole('button', { name: 'Use this layout' });
-    await layout.waitFor({ state: 'visible' });
-    await layout.click();
-    await layout.waitFor({ state: 'hidden' });
+    await page.locator('body[data-mode-level="basic"] #wizard-guidance').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.layout-gallery').count(), 0);
   }
   if (mode === 'installer') await page.locator('#installer-step h1').waitFor({ state: 'visible' });
   if (mode === 'uninstall') await page.locator('#confirm-uninstall:enabled').waitFor({ state: 'visible' });
