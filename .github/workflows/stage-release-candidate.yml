@@ -65,8 +65,22 @@ jobs:
           }
           $declared = (Get-Content -LiteralPath src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($declared -cne $v) { throw 'The reviewed source has a different version.' }
-          $tags = @(git ls-remote --tags https://github.com/SeanShaffer88/AppWrap.git "refs/tags/v$v" "refs/tags/$v")
-          if ($LASTEXITCODE -ne 0 -or $tags.Count) { throw 'The version tag exists or could not be checked.' }
+          # A release retry may legitimately reuse the tag created by a prior
+          # failed publication attempt, but only when it still names this exact
+          # reviewed commit. Resolve annotated tags through the peeled commit.
+          foreach ($tagName in @("v$v", $v)) {
+            $direct = @(git ls-remote --tags https://github.com/SeanShaffer88/AppWrap.git "refs/tags/$tagName")
+            if ($LASTEXITCODE -ne 0) { throw 'The version tag could not be checked.' }
+            $peeled = @(git ls-remote --tags https://github.com/SeanShaffer88/AppWrap.git "refs/tags/$tagName^{}")
+            if ($LASTEXITCODE -ne 0) { throw 'The version tag could not be checked.' }
+            $line = if ($peeled.Count) { $peeled[0] } elseif ($direct.Count) { $direct[0] } else { $null }
+            if ($line) {
+              $tagCommit = ($line -split '\s+')[0]
+              if ($tagCommit -cne $env:EXPECTED_SOURCE) {
+                throw "Tag $tagName already exists for a different commit."
+              }
+            }
+          }
           foreach ($tag in @("v$v", $v)) {
             $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
             $response = Invoke-WebRequest -Uri "https://api.github.com/repos/SeanShaffer88/AppWrap/releases/tags/$tag" `
