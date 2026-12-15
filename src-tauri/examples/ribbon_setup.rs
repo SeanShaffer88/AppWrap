@@ -71,6 +71,21 @@ mod setup {
         fn can_close(&self) -> bool {
             self.transition(CANCELLED) != Err(RUNNING)
         }
+
+        fn identity_result(
+            &self,
+            result: Result<bool, String>,
+        ) -> Result<(&'static str, bool), String> {
+            // Only a pending choice can fail preflight. A close or a transaction
+            // that won the race already owns the process exit status.
+            let installed = result.inspect_err(|_| {
+                let _ = self.transition(FAILED);
+            })?;
+            if self.outcome.load(Ordering::Acquire) != READY {
+                return Err("The setup request is no longer available.".into());
+            }
+            Ok((env!("CARGO_PKG_VERSION"), installed))
+        }
     }
 
     #[derive(serde::Serialize)]
@@ -201,16 +216,22 @@ mod setup {
     }
 
     #[tauri::command]
-    async fn setup_identity(window: WebviewWindow) -> Result<(&'static str, bool), String> {
+    async fn setup_identity(
+        window: WebviewWindow,
+        session: State<'_, Arc<Session>>,
+    ) -> Result<(&'static str, bool), String> {
         if window.label() != WINDOW {
             return Err("Unexpected window.".into());
+        }
+        if session.outcome.load(Ordering::Acquire) != READY {
+            return Err("The setup request is no longer available.".into());
         }
         let installed = tauri::async_runtime::spawn_blocking(|| {
             engine::is_installed(PRODUCT.ok_or("No approved product.")?)
         })
         .await
-        .map_err(|_| "Could not check the existing installation.")??;
-        Ok((env!("CARGO_PKG_VERSION"), installed))
+        .unwrap_or_else(|_| Err("Could not check the existing installation.".into()));
+        session.identity_result(installed)
     }
 
     #[tauri::command]
@@ -347,6 +368,28 @@ mod setup {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn identity_error_survives_close_but_never_overwrites_an_earlier_decision() {
+            for (initial, expected) in [(READY, FAILED), (CANCELLED, CANCELLED), (RUNNING, RUNNING)]
+            {
+                let session = Session::new();
+                assert_eq!(
+                    session.identity_result(Ok(false)),
+                    Ok((env!("CARGO_PKG_VERSION"), false))
+                );
+                if initial != READY {
+                    session.transition(initial).unwrap();
+                }
+                assert_eq!(
+                    session.identity_result(Err("identity".into())),
+                    Err("identity".into())
+                );
+                assert_eq!(session.can_close(), initial != RUNNING);
+                assert_eq!(session.outcome.load(Ordering::Acquire), expected);
+                assert!(session.transition(RUNNING).is_err());
+            }
+        }
 
         #[test]
         fn close_and_consent_cannot_both_win() {
