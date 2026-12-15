@@ -260,9 +260,25 @@ fn utf16(text: &str) -> Vec<u8> {
     }
     bytes
 }
+fn read_ini(path: &Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| {
+            file.take(MAX_CONFIG_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| io(path, error))?;
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(invalid(format!(
+            "INI exceeds the 1 MiB limit: {}",
+            path.display()
+        )));
+    }
+    decode_ini(&bytes)
+}
 fn decode_ini(bytes: &[u8]) -> Result<String> {
     if bytes.starts_with(&[0xff, 0xfe]) {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return Err(invalid("Malformed UTF-16 INI"));
         }
         String::from_utf16(
@@ -327,8 +343,37 @@ fn pe(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// A paired build snapshots the entire source, including files omitted from
+// the Setup manifest. Reject the key before creating any retained work files.
+fn check_key_location(source: &Path, key: &Path) -> Result<()> {
+    checked(source, true)?;
+    checked(key, false)?;
+    let source = fs::canonicalize(source).map_err(|error| io(source, error))?;
+    let resolved = fs::canonicalize(key).map_err(|error| io(key, error))?;
+    if resolved.starts_with(source) {
+        return Err(invalid(
+            "Move the Setup signing key outside the portable source folder before building.",
+        ));
+    }
+    // A hard link inside the source would put the same key there under a
+    // different name. Windows file identity verification rejects linked files.
+    #[cfg(windows)]
+    output_identity(key)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(key).map_err(|error| io(key, error))?.nlink() != 1 {
+            return Err(invalid("Linked Setup signing keys are not supported."));
+        }
+    }
+    Ok(())
+}
+
 /// Compile to private files first. Existing outputs are never treated as authority.
 pub fn compile(request: BuildRequest) -> Result<BuildResult> {
+    if let Some(setup) = &request.setup {
+        check_key_location(&request.portable.source_root, &setup.signing_key)?;
+    }
     let plan = plan_portable(&request.portable);
     if !plan.readiness.build_available {
         return Err(invalid(
@@ -381,6 +426,14 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
             true,
         )?;
         check_expected(path, &request.expected_outputs)?;
+        if request.setup.as_ref().is_some_and(|setup| {
+            crate::same_path(path, &setup.signing_key)
+                || crate::same_path(path, &setup.runtime_template)
+        }) {
+            return Err(invalid(
+                "Outputs cannot replace the Setup signing key or runtime.",
+            ));
+        }
         if path.starts_with(&request.portable.source_root) {
             return Err(invalid("Outputs cannot be inside source inputs."));
         }
@@ -415,8 +468,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
     let package = stage.join("package");
     copy_tree(&snapshot, &package)?;
     let metadata_path = package.join("App/AppInfo/appinfo.ini");
-    let metadata =
-        decode_ini(&fs::read(&metadata_path).map_err(|error| io(&metadata_path, error))?)?;
+    let metadata = read_ini(&metadata_path)?;
     checked_literal_ini(&metadata)?;
     if ini_value(&metadata, "Details", "AppID").as_deref() != Some(&request.portable.app_id)
         || ini_value(&metadata, "Version", "DisplayVersion").as_deref()
@@ -461,12 +513,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
     }
     let existing_installer = package.join("App/AppInfo/installer.ini");
     if existing_installer.exists() {
-        let bytes =
-            fs::read(&existing_installer).map_err(|error| io(&existing_installer, error))?;
-        if bytes.len() > MAX_CONFIG_BYTES {
-            return Err(invalid("Installer.ini exceeds its bound."));
-        }
-        checked_literal_ini(&decode_ini(&bytes)?)?;
+        checked_literal_ini(&read_ini(&existing_installer)?)?;
     }
     if let Some(config) = &request.portable.launcher_ini {
         checked_literal_ini(config)?;
@@ -974,6 +1021,34 @@ fn restore_publication(members: &[Publication]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ini_read_checks_the_byte_limit_before_decoding() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["appinfo.ini", "installer.ini"] {
+            let path = root.path().join(name);
+            fs::write(&path, vec![b'a'; MAX_CONFIG_BYTES]).unwrap();
+            assert_eq!(read_ini(&path).unwrap().len(), MAX_CONFIG_BYTES);
+            fs::write(&path, vec![0xff; MAX_CONFIG_BYTES + 1]).unwrap();
+            assert!(read_ini(&path).unwrap_err().to_string().contains("1 MiB"));
+        }
+    }
+
+    #[test]
+    fn paired_build_excludes_signing_keys_before_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("payload");
+        let nested = source.join("private");
+        fs::create_dir_all(&nested).unwrap();
+        let key = nested.join("release.key");
+        fs::write(&key, b"fixture").unwrap();
+        assert!(check_key_location(&source, &key).is_err());
+        let external = root.path().join("release.key");
+        fs::rename(&key, &external).unwrap();
+        check_key_location(&source, &external).unwrap();
+        fs::hard_link(&external, &key).unwrap();
+        assert!(check_key_location(&source, &external).is_err());
+    }
+
     #[test]
     fn rollback_requires_intact_backup_before_removing_candidate() {
         let root = tempfile::tempdir().unwrap();

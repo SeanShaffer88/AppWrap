@@ -6,12 +6,9 @@
 //! receive exactly the same validation and compiler/runtime behavior as humans.
 //! Start it with `AppWrap.exe --mcp`; stdout carries only protocol frames.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::Mutex;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -29,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "validate",
     "analyze",
     "scan",
+    "import",
     "environment",
     "compile",
     "inspect",
@@ -206,7 +204,7 @@ fn initialize(request: &Value) -> Result<Value, Value> {
             "prompts": { "listChanged": false }
         },
         "serverInfo": { "name": "appwrap", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "Use appwrap_help for the complete CLI. Use typed tools for common package workflows and appwrap_command for every CLI command, including install, update, rollback, delta, signing, templates, receipts, and logs. All operations are local; no telemetry or network service is started."
+        "instructions": "Use appwrap_help for the complete CLI. Use typed tools for common package workflows and appwrap_command for allowlisted CLI commands, including install, upgrade, rollback, templates, receipts, logs, and read-only migration. All operations are local; no telemetry or network service is started."
     }))
 }
 
@@ -219,7 +217,7 @@ fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "appwrap_command",
-            "Execute any public AppWrap CLI command with structured JSON output. Arguments are passed without a shell.",
+            "Run an allowlisted AppWrap CLI command without a shell. Import returns a read-only migration report.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1048,6 +1046,9 @@ fn execute_cli(
             None,
         ));
     }
+    if command == "import" {
+        validate_import_arguments(arguments)?;
+    }
     let executable = std::env::current_exe()
         .map_err(|error| tool_error("executable_path_failed", &error.to_string(), None))?;
     let _ = log.write("info", &format!("MCP command started: {command}"));
@@ -1107,6 +1108,11 @@ fn execute_cli(
         .unwrap_or_default();
     let _ = waiter.join();
     let stderr = redact_diagnostic(&stderr);
+    if command == "import" && matches!(status.code(), Some(0 | 6 | 7)) {
+        let report = migration_result(status.code().unwrap_or(1), &stdout)?;
+        let _ = log.write("info", "MCP migration review report completed");
+        return Ok(report);
+    }
     if !status.success() {
         let code = status.code().unwrap_or(-1);
         let _ = log.write(
@@ -1147,6 +1153,64 @@ fn execute_cli(
     })
 }
 
+/// Keep review read-only on this entry point. A human can explicitly save
+/// the project or report via the CLI after seeing its review outcome.
+fn validate_import_arguments(arguments: &[String]) -> Result<(), Value> {
+    let valid_value = |value: &str| !value.trim().is_empty() && !value.starts_with('-');
+    let invalid = || {
+        tool_error(
+            "invalid_import_arguments",
+            "For an MCP import review, pass the source path first, then optional --from and --root values. To save a project or report, use the CLI separately.",
+            None,
+        )
+    };
+    let (source, options) = arguments.split_first().ok_or_else(invalid)?;
+    let (pairs, tail) = options.as_chunks::<2>();
+    if !valid_value(source) || !tail.is_empty() {
+        return Err(invalid());
+    }
+    let mut has_from = false;
+    let mut has_root = false;
+    for [option, value] in pairs {
+        let seen = match option.as_str() {
+            "--from" => &mut has_from,
+            "--root" => &mut has_root,
+            _ => return Err(invalid()),
+        };
+        if *seen || !valid_value(value) {
+            return Err(invalid());
+        }
+        *seen = true;
+    }
+    Ok(())
+}
+
+/// The CLI returns a report even when work remains. Preserve that report
+/// instead of converting the domain outcome into an empty transport error.
+fn migration_result(code: i32, stdout: &str) -> Result<Value, Value> {
+    let expected = match code {
+        0 => "ready",
+        6 => "manual_work",
+        7 => "blocked",
+        _ => "",
+    };
+    let invalid = || {
+        tool_error(
+            "invalid_import_response",
+            "The migration review did not return a complete report. For a large project, use the CLI with --report.",
+            Some(json!({ "exitCode": code })),
+        )
+    };
+    let value: Value = serde_json::from_str(stdout).map_err(|_| invalid())?;
+    if value.get("schema_version").and_then(Value::as_u64) != Some(1)
+        || value.get("outcome").and_then(Value::as_str) != Some(expected)
+        || value.get("findings").and_then(Value::as_array).is_none()
+    {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
 fn read_capped<R: Read>(mut reader: R, maximum: usize) -> std::io::Result<String> {
     let mut retained = Vec::with_capacity(maximum.min(64 * 1024));
     let mut buffer = [0u8; 8192];
@@ -1163,7 +1227,7 @@ fn read_capped<R: Read>(mut reader: R, maximum: usize) -> std::io::Result<String
     Ok(String::from_utf8_lossy(&retained).into_owned())
 }
 
-fn required_string<'a>(args: &'a Value, name: &str) -> Result<String, Value> {
+fn required_string(args: &Value, name: &str) -> Result<String, Value> {
     args.get(name)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
@@ -1222,7 +1286,7 @@ fn tool_error(code: &str, message: &str, data: Option<Value>) -> Value {
     json!({
         "code": code,
         "message": redact_diagnostic(message),
-        "data": data.map(|value| redact_value(value)),
+        "data": data.map(redact_value),
     })
 }
 
@@ -1320,6 +1384,52 @@ mod tests {
         ] {
             assert!(names.contains(&required), "missing tool {required}");
         }
+    }
+
+    #[test]
+    fn migration_only_accepts_read_only_arguments() {
+        let arguments = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| (*item).into())
+                .collect::<Vec<String>>()
+        };
+        assert!(COMMANDS.contains(&"import"));
+        assert!(validate_import_arguments(&arguments(&[
+            "project.nsi",
+            "--from",
+            "nsis",
+            "--root",
+            "Project Folder"
+        ]))
+        .is_ok());
+        for invalid in [
+            &[][..],
+            &["--root", "project.nsi"],
+            &["project.nsi", "--root"],
+            &["project.nsi", "--output", "project.toml"],
+            &["project.nsi", "--report", "report.json"],
+            &["project.nsi", "--from", "nsis", "--from", "inno"],
+            &["project.nsi", "--root", " "],
+        ] {
+            assert!(
+                validate_import_arguments(&arguments(invalid)).is_err(),
+                "{invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn migration_reports_keep_nonzero_review_outcomes() {
+        for (code, outcome) in [(0, "ready"), (6, "manual_work"), (7, "blocked")] {
+            let data = json!({ "schema_version": 1, "outcome": outcome, "findings": [] });
+            assert_eq!(migration_result(code, &data.to_string()).unwrap(), data);
+        }
+        assert!(migration_result(6, "{}").is_err());
+        assert!(
+            migration_result(7, r#"{"schema_version":1,"outcome":"ready","findings":[]}"#).is_err()
+        );
+        assert!(migration_result(7, "\n").is_err());
     }
 
     #[test]

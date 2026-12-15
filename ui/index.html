@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="light" />
+  <meta name="color-scheme" content="light dark" />
   <title>AppWrap Install Creator</title>
   <link rel="icon" href="icons/32x32.png" />
+  <script src="house-theme.js"></script>
+  <link rel="stylesheet" href="house-theme.css" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="ribbon-progress.css" />
   <link rel="stylesheet" href="expert.css" />
 </head>
 <body data-mode="compiler">
@@ -477,8 +480,8 @@
                   <label class="field-row-control" for="paf-banner"><span>Left pane</span><span class="field-browse"><input id="paf-banner" type="text" placeholder="installer-left.bmp" autocomplete="off" spellcheck="false" /><button id="paf-browse-banner" class="button ghost small" type="button" aria-label="Browse for the installer left pane">…</button></span></label>
                   <label for="paf-installer-icon">Installer icon<input id="paf-installer-icon" placeholder="Custom installer .ico" /></label>
                   <label for="paf-png-icons">PNG icon variants (JSON)<textarea id="paf-png-icons" rows="3" spellcheck="false" placeholder='[{"size":32,"path":"C:\\Artwork\\appicon_32.png"}]'></textarea></label>
-                  <label for="paf-tools">Prepared offline tools<input id="paf-tools" placeholder="Official Installer and PAL tool directory" /></label>
-                  <label for="paf-tool-pins">Pinned toolchain closures (JSON)<textarea id="paf-tool-pins" rows="4" spellcheck="false" placeholder='{"installerToolchain":null,"launcherToolchain":null}'></textarea></label>
+                  <label for="paf-tools">Offline tools folder (optional hint)<input id="paf-tools" autocomplete="off" placeholder="Official Installer and PAL tool directory" /></label>
+                  <label for="paf-tool-pins">Trusted local tool pins (JSON)<textarea id="paf-tool-pins" autocomplete="off" rows="4" spellcheck="false" placeholder='{"installerToolchain":null,"launcherToolchain":null}'></textarea><small>Enter trusted paths and hashes here. AppWrap never loads them from projects or recovery drafts.</small></label>
                   <label for="paf-output">PAF output<input id="paf-output" placeholder="New destination .paf.exe" /></label>
                   <label for="paf-launcher-ini">Launcher.ini<textarea id="paf-launcher-ini" rows="7" spellcheck="false" placeholder="[Launch]&#10;ProgramExecutable=Sample\Sample.exe&#10;WaitForProgram=true"></textarea></label>
                   <label for="paf-installer-ini">Installer.ini preservation rules<textarea id="paf-installer-ini" rows="5" spellcheck="false" placeholder="[DirectoriesToPreserve]&#10;PreserveDirectory1=Data"></textarea></label>
@@ -680,7 +683,7 @@
         <div class="installer-content">
           <div id="installer-banner" class="installer-banner" role="img" aria-label="Application banner"></div>
           <div id="installer-step" class="installer-step"></div>
-          <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="Overall installation progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
+          <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="File transfer progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
           <div id="installer-log" class="installer-log" hidden aria-labelledby="log-heading"><div class="log-heading"><h2 id="log-heading">Activity</h2><label class="check-row compact"><input id="verbose-log" type="checkbox" aria-label="Enable verbose activity logging" /> Verbose</label></div><pre id="log-output" tabindex="0" aria-label="Installer activity log"></pre></div>
         </div>
       </section>
@@ -725,7 +728,7 @@
               <option value="en-US">English</option><option value="de-DE">Deutsch</option><option value="es-ES">Español</option><option value="fr-FR">Français</option><option value="ja-JP">日本語</option><option value="pt-BR">Português</option><option value="zh-CN">简体中文</option>
             </select>
           </label>
-          <p class="theme-note"><strong>Classic Desktop</strong> is the built-in look. Custom JSON tokens or CSS can restyle the workspace for this computer.</p>
+          <p class="theme-note"><strong>Classic Desktop</strong> follows the Windows light or dark setting. Custom JSON tokens or CSS can restyle the workspace on this computer.</p>
           <div class="preference-buttons">
             <label class="button secondary small" for="theme-json">Theme JSON</label><input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
             <label class="button secondary small" for="theme-css">Custom CSS</label><input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />
@@ -765,6 +768,7 @@
 </body>
 <script src="expert.js"></script>
 <script src="studio.js"></script>
+<script src="ribbon-progress.js"></script>
 <script src="app.js"></script>
 <script src="recovery-diff.js"></script>
 <script src="project.js"></script>

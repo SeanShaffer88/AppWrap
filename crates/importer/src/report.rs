@@ -170,6 +170,104 @@ pub struct RecoveredIdentity {
     pub app_id_hint: Option<String>,
 }
 
+/// Observed InstallForge project data; none of these files was opened.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallForgeReview {
+    pub format_version: String,
+    pub compiler_version: Option<String>,
+    pub default_install_path: Option<String>,
+    pub allow_path_edit: Option<bool>,
+    pub files: Vec<SourceFileReference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceFileReference {
+    pub path: String,
+    pub directory: bool,
+    pub line: usize,
+}
+
+/// NSIS script declarations, not evaluated install behavior.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NsisReview {
+    pub declared_install_dir: Option<String>,
+    pub declared_out_file: Option<String>,
+    pub requested_execution_level: Option<String>,
+    pub files: Vec<NsisFileReference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NsisFileReference {
+    pub path: String,
+    /// The adjacent setting before this reference, not an evaluated destination.
+    pub preceding_out_path: Option<String>,
+    pub line: usize,
+}
+
+/// One WiX source document's declarations, before preprocessor and linker work.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WixReview {
+    pub declared_package_id: Option<String>,
+    pub declared_scope: Option<String>,
+    pub declared_upgrade_code: Option<String>,
+    pub directories: Vec<WixDirectory>,
+    pub features: Vec<WixFeature>,
+    pub files: Vec<WixFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WixDirectory {
+    pub id: String,
+    pub name: Option<String>,
+    pub parent_id: Option<String>,
+    pub kind: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WixFeature {
+    pub id: String,
+    pub title: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WixFile {
+    pub source: String,
+    pub name: Option<String>,
+    /// An authored directory ID, not a path resolved by Windows Installer.
+    pub directory_id: Option<String>,
+    pub line: usize,
+}
+
+/// Declarations in one Advanced Installer document, not evaluated MSI data.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdvancedInstallerReview {
+    pub format_version: String,
+    pub declared_module: String,
+    pub declared_upgrade_code: Option<String>,
+    pub directories: Vec<AdvancedInstallerDirectory>,
+    pub files: Vec<AdvancedInstallerFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedInstallerDirectory {
+    pub id: String,
+    pub default_dir: Option<String>,
+    pub parent_id: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdvancedInstallerFile {
+    pub id: String,
+    pub source: String,
+    pub declared_name: Option<String>,
+    /// Authored MSI component ID, not a resolved installation destination.
+    pub component_id: Option<String>,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportReport {
     pub schema_version: u32,
@@ -188,5 +286,13 @@ pub struct ImportReport {
     /// requested and produced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installforge_review: Option<InstallForgeReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nsis_review: Option<NsisReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wix_review: Option<WixReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advanced_installer_review: Option<AdvancedInstallerReview>,
     pub findings: Vec<Finding>,
 }

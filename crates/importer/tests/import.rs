@@ -315,3 +315,205 @@ fn unsupported_fields_are_never_silently_dropped() {
     // No silent success: outcome cannot be Ready with unknowns present.
     assert_ne!(report.outcome, ImportOutcome::Ready);
 }
+
+#[test]
+fn localappdata_destination_stays_local_for_per_user_installs() {
+    for authored in [
+        r"{localappdata}\Programs\Fixture",
+        "{LOCALAPPDATA}/Programs/Fixture",
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let iss = temp.path().join("fixture.iss");
+        fs::write(temp.path().join("app.exe"), "fixture").expect("payload");
+        fs::write(
+            &iss,
+            format!(
+                r#"[Setup]
+AppId=Fixture
+AppName=Fixture
+AppVersion=1.0.0
+AppPublisher=Fixture Publisher
+PrivilegesRequired=lowest
+DefaultDirName={authored}
+[Files]
+Source: "app.exe"; DestDir: "{{app}}"; Flags: ignoreversion
+"#
+            ),
+        )
+        .expect("project");
+        let report = import_inno_project(&ImportOptions {
+            source: iss,
+            root: None,
+        })
+        .expect("import succeeds");
+        assert!(report.manifest_valid);
+        let manifest = report.manifest.as_deref().expect("draft is present");
+        assert!(manifest.contains(r#"default_scope = "per_user""#));
+        assert!(
+            manifest.contains(r"default_dir = '{localappdata}\Programs\Fixture'"),
+            "{authored} became a different directory: {manifest}"
+        );
+        for code in [
+            "inno.defaultdir-constant",
+            "inno.defaultdir-roaming",
+            "inno.scope-dir-mismatch",
+        ] {
+            assert!(find_finding(&report, code).is_none(), "unexpected {code}");
+        }
+    }
+}
+
+#[test]
+fn autopf_uses_the_final_scope() {
+    for (scope, overrides, expected, user, warn_override) in [
+        (
+            "PrivilegesRequired=lowest",
+            "",
+            r"{localappdata}\Programs\Fixture",
+            true,
+            false,
+        ),
+        (
+            "PrivilegesRequired=admin",
+            "",
+            r"{programfiles}\Fixture",
+            false,
+            false,
+        ),
+        (
+            "PrivilegesRequired=lowest",
+            "PrivilegesRequiredOverridesAllowed=dialog commandline",
+            r"{localappdata}\Programs\Fixture",
+            true,
+            true,
+        ),
+    ] {
+        for scope_first in [true, false] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let iss = temp.path().join("fixture.iss");
+            let dir = r"DefaultDirName={autopf}\Fixture";
+            let setup = if scope_first {
+                format!("{scope}\n{dir}\n{overrides}")
+            } else {
+                format!("{dir}\n{overrides}\n{scope}")
+            };
+            fs::write(temp.path().join("app.exe"), "fixture").expect("payload");
+            fs::write(
+                &iss,
+                format!(
+                    r#"[Setup]
+AppId=Fixture
+AppName=Fixture
+AppVersion=1.0.0
+AppPublisher=Fixture Publisher
+{setup}
+[Files]
+Source: "app.exe"; DestDir: "{{app}}"
+"#
+                ),
+            )
+            .expect("project");
+            let report = import_inno_project(&ImportOptions {
+                source: iss,
+                root: None,
+            })
+            .expect("import succeeds");
+            let manifest = report.manifest.as_deref().expect("draft is present");
+            let expected_scope = if user { "per_user" } else { "per_machine" };
+            assert!(report.manifest_valid);
+            assert!(manifest.contains(&format!(r#"default_scope = "{expected_scope}""#)));
+            assert!(
+                manifest.contains(&format!("default_dir = '{expected}'")),
+                "unexpected folder for {setup:?}: {manifest}"
+            );
+            assert!(find_finding(&report, "inno.scope-dir-mismatch").is_none());
+            assert_eq!(
+                find_finding(&report, "inno.autopf-user-folder").is_some(),
+                user
+            );
+            assert_eq!(
+                find_finding(&report, "inno.scope-overrides").is_some(),
+                warn_override
+            );
+            if user || warn_override {
+                assert_ne!(report.outcome, ImportOutcome::Ready);
+            }
+        }
+    }
+}
+
+#[test]
+fn inno_recursive_files_keep_the_filename_filter_and_relative_folders() {
+    use appwrap_core::manifest::{ManifestFormat, PackageManifest};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let iss = root.join("fixture.iss");
+    let all = [
+        "LICENSE",
+        "Nested/Deep/Details.bin",
+        "Nested/Deep/Details.txt",
+        "Nested/Guide.TXT",
+        "Nested/Guide.bin",
+        "ReadMe.txt",
+        "notes.bin",
+    ];
+    for rel in all {
+        let path = root.join("payload").join(rel);
+        fs::create_dir_all(path.parent().unwrap()).expect("payload dir");
+        fs::write(path, "fixture").expect("payload");
+    }
+
+    let text_files = ["Nested/Deep/Details.txt", "Nested/Guide.TXT", "ReadMe.txt"];
+    for (pattern, flags, expected) in [
+        ("*.txt", "; Flags: recursesubdirs", text_files.as_slice()),
+        ("*.txt", "", &["ReadMe.txt"]),
+        ("*", "; Flags: recursesubdirs", all.as_slice()),
+        ("*.*", "; Flags: recursesubdirs", all.as_slice()),
+    ] {
+        fs::write(
+            &iss,
+            format!(
+                r#"[Setup]
+AppId=Fixture
+AppName=Fixture
+AppVersion=1.0.0
+AppPublisher=Fixture Publisher
+PrivilegesRequired=lowest
+DefaultDirName={{localappdata}}\Programs\Fixture
+[Files]
+Source: "payload\{pattern}"; DestDir: "{{app}}\Docs"{flags}
+"#
+            ),
+        )
+        .expect("project");
+        let report = import_inno_project(&ImportOptions {
+            source: iss.clone(),
+            root: None,
+        })
+        .expect("import succeeds");
+        assert_eq!(report.outcome, ImportOutcome::Ready, "{pattern}{flags}");
+        let draft = PackageManifest::parse(
+            report.manifest.as_deref().expect("draft written"),
+            ManifestFormat::Toml,
+        )
+        .expect("valid draft");
+        let mut actual_files: Vec<_> = draft
+            .files
+            .into_iter()
+            .map(|file| {
+                (
+                    file.source.to_string_lossy().replace('\\', "/"),
+                    file.destination,
+                )
+            })
+            .collect();
+        actual_files.sort();
+        let mut expected_files: Vec<_> = expected
+            .iter()
+            .map(|rel| (format!("payload/{rel}"), format!("{{app}}/Docs/{rel}")))
+            .collect();
+        expected_files.sort();
+        assert_eq!(actual_files, expected_files, "{pattern}{flags}");
+    }
+}

@@ -6,6 +6,7 @@ const state = {
   step: 'welcome', busy: false, verbose: false, lastHealth: null,
   currentLanguage: 'en-US', currentTheme: 'classic', translations: {}, studioStep: 'package',
   fileBodies: {}, virtualPreview: null, installStart: 0,
+  ribbon: null, ribbonSimulation: false,
 };
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -42,25 +43,38 @@ async function setLanguage(language) {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n, node.textContent); });
 }
 
-function setTheme(name = 'classic') {
-  // Classic Desktop is the single built-in look; custom themes come from files.
+const themeTokens = {
+  surface: '--surface', surface_raised: '--surface-raised', surface_sunken: '--surface-sunken',
+  text: '--text', text_muted: '--text-muted', border: '--border', accent: '--accent',
+  accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger',
+};
+
+function resetBuiltInAppearance() {
   document.getElementById('custom-theme-style')?.remove();
   state.currentTheme = 'classic';
-  document.documentElement.dataset.theme = 'classic';
+  const root = document.documentElement;
+  root.dataset.theme = 'classic';
+  for (const token of Object.values(themeTokens)) root.style.removeProperty(token);
+  root.style.removeProperty('--system-accent');
+  window.AppWrapTheme?.setMode('system');
+}
+
+function setTheme() {
+  resetBuiltInAppearance();
   try { localStorage.removeItem('appwrap.theme'); } catch { /* storage is optional */ }
 }
 
 function applyCustomTheme(theme) {
-  document.getElementById('custom-theme-style')?.remove();
   const tokens = theme.tokens || theme;
-  const allowed = ['surface', 'surface_raised', 'surface_sunken', 'text', 'text_muted', 'border', 'accent', 'accent_text', 'success', 'warning', 'danger'];
-  const names = { surface: '--surface', surface_raised: '--surface-raised', surface_sunken: '--surface-sunken', text: '--text', text_muted: '--text-muted', border: '--border', accent: '--accent', accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger' };
-  for (const key of allowed) {
+  for (const key of Object.keys(themeTokens)) {
     const value = tokens[key];
     if (typeof value !== 'string' || !/^(#[0-9a-f]{3,8}|[a-z]{3,30})$/i.test(value)) throw new Error(`Invalid color token: ${key}`);
-    document.documentElement.style.setProperty(names[key], value);
   }
-  document.documentElement.style.colorScheme = theme.mode === 'dark' ? 'dark' : 'light';
+  resetBuiltInAppearance();
+  const root = document.documentElement;
+  for (const [key, name] of Object.entries(themeTokens)) root.style.setProperty(name, tokens[key]);
+  root.dataset.theme = 'custom-json';
+  window.AppWrapTheme?.setMode(theme.mode === 'dark' ? 'dark' : 'light');
   state.currentTheme = theme.name || 'custom';
   try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
 }
@@ -68,16 +82,20 @@ function applyCustomTheme(theme) {
 function restoreTheme() {
   try {
     const saved = localStorage.getItem('appwrap.theme');
-    if (!saved) return setTheme('classic');
+    if (!saved) return setTheme();
     if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
-    setTheme('classic');
-  } catch { setTheme('classic'); }
+    setTheme();
+  } catch { setTheme(); }
 }
 
 async function applySystemAppearance() {
   try {
     const appearance = await invoke('system_appearance');
-    if (appearance.accent) document.documentElement.style.setProperty('--accent', appearance.accent);
+    // Never replace a custom JSON accent or use a system color as the
+    // foreground, action-button fill, or keyboard-focus indicator.
+    if (/^#[0-9a-f]{6}$/i.test(appearance.accent || '')) {
+      document.documentElement.style.setProperty('--system-accent', appearance.accent);
+    }
   } catch { /* compiler mode tolerates browsers */ }
 }
 
@@ -351,6 +369,8 @@ async function loadFile(id) {
 }
 
 async function showCompiler() {
+  restoreTheme();
+  void applySystemAppearance();
   document.body.dataset.mode = 'compiler';
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
@@ -378,28 +398,86 @@ async function showInstaller(pkg) {
   $('compiler-view').hidden = true;
   $('installer-view').hidden = false;
   const manifest = pkg.manifest;
+  // Local Studio overrides do not travel into a generated package window.
+  // Keep legacy theme names and asset settings as metadata.
+  resetBuiltInAppearance();
+  window.AppWrapTheme?.setMode(manifest.theme?.mode);
+  if (manifest.theme?.use_system_accent !== false) void applySystemAppearance();
   $('installer-name').textContent = manifest.package.name;
   $('installer-version').textContent = manifest.package.version;
   $('installer-title').textContent = manifest.package.name;
-  $('trust-card').className = `trust-card ${pkg.trusted ? 'trusted' : 'untrusted'}`;
-  $('trust-card').innerHTML = pkg.trusted
-    ? (pkg.trust_source === 'manifest'
-      ? `<strong>Self-signed package</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span><br><span class="help">This package pins its own signing key in the manifest; verify the publisher through an independent channel before continuing.</span>`
-      : `<strong>Verified payload</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span>`)
-    : '<strong>Trust not established</strong><br>Only continue if this package came from a source you independently trust. Elevated and privileged actions require explicit confirmation.';
+  state.publisherKey = null;
+  updateInstallerTrustCard();
   for (const step of ['license', 'components', 'path', 'ready', 'progress', 'finish']) {
     $(`step-list`).querySelector(`[data-step="${step}"]`).hidden = step === 'license' ? !manifest.package?.license?.file : false;
   }
+  const scope = scopeValue(manifest.install.default_scope);
+  const directory = defaultInstallDirectory(manifest, scope);
+  const launch = manifest.install.launch_after_install ?? true;
   state.request = {
-    installer: '', installRoot: '', directory: (manifest.install.default_dir || '').replaceAll('{app.id}', manifest.package.id),
-    scope: scopeValue(manifest.install.default_scope), components: [...(defaultComponentIds(manifest) || [])],
+    installer: '', installRoot: directory, directory,
+    scope, components: [...(defaultComponentIds(manifest) || [])],
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcut.name, shortcut.default_enabled ?? true])),
-    createDesktop: true, createStartMenu: true, launchAfterInstall: manifest.install.launch_after_install ?? true,
-    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch: true, noLaunch: false, allowUntrusted: false,
+    createDesktop: true, createStartMenu: true, launchAfterInstall: launch,
+    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch, noLaunch: !launch,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
   };
+  state.step = 'welcome';
   setStep('welcome');
   await loadBranding(pkg.branding);
+}
+
+function updateInstallerTrustCard() {
+  const pkg = state.package;
+  const verified = Boolean(state.publisherKey);
+  $('trust-card').className = 'trust-card ' + (verified || pkg.trusted ? 'trusted' : 'untrusted');
+  $('trust-card').innerHTML = verified
+    ? '<strong>Signature matches your key</strong><br>Setup uses this key for this window only.'
+    : pkg.trusted && pkg.trust_source === 'manifest'
+      ? '<strong>Self-signed package</strong><br>The package lists its own key. This does not verify who published it.'
+      : '<strong>Publisher key not checked</strong><br>Use a key you obtained independently from the publisher.';
+}
+
+function renderPublisherKey() {
+  return `<details class="publisher-key-check"${state.publisherKey ? ' open' : ''}><summary>Check the publisher signature</summary><p class="help" id="publisher-key-help">Get the 64-character public key from a source you trust outside Setup. Do not use a key copied from this package.</p><label for="installer-publisher-key">Publisher public key</label><input type="text" id="installer-publisher-key" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="publisher-key-help" value="${escapeHtml(state.publisherKey || '')}"><button class="button secondary small" type="button" id="check-publisher-key">Check key</button><p class="help" id="publisher-key-result" role="status">${state.publisherKey ? 'The signature matches the key you supplied.' : ''}</p></details>`;
+}
+
+function wirePublisherKey() {
+  const input = $('installer-publisher-key');
+  const button = $('check-publisher-key');
+  const result = $('publisher-key-result');
+  if (!input || !button || !result) return;
+  let revision = 0;
+  input.addEventListener('input', () => {
+    revision++;
+    state.publisherKey = null;
+    updateInstallerTrustCard();
+    result.textContent = '';
+    button.disabled = false;
+  });
+  button.addEventListener('click', async () => {
+    const key = input.value.trim();
+    const check = ++revision;
+    state.publisherKey = null;
+    updateInstallerTrustCard();
+    if (!/^[a-fA-F0-9]{64}$/.test(key)) {
+      result.textContent = 'Enter the publisher’s 64-character public key.';
+      return;
+    }
+    button.disabled = true;
+    result.textContent = 'Checking the package signature…';
+    try {
+      await invoke('verify_publisher_key', { publisherKey: key });
+      if (check !== revision || $('installer-publisher-key') !== input) return;
+      state.publisherKey = key;
+      updateInstallerTrustCard();
+      result.textContent = 'The signature matches the key you supplied.';
+    } catch (error) {
+      if (check === revision && $('installer-publisher-key') === input) result.textContent = errorMessage(error);
+    } finally {
+      if (check === revision && $('installer-publisher-key') === input) button.disabled = false;
+    }
+  });
 }
 
 async function loadBranding(preloaded = {}) {
@@ -419,6 +497,7 @@ function setStep(step) {
   const steps = availableSteps();
   const index = steps.indexOf(step);
   if (index < 0) return;
+  if (state.step === 'path' && step !== 'path') rememberInstallLocation();
   state.step = step;
   $('step-list').querySelectorAll('li').forEach((node) => {
     const nodeIndex = steps.indexOf(node.dataset.step);
@@ -445,7 +524,7 @@ function shell(title, body, actions = '') {
 function renderWelcome() {
   const manifest = state.manifest;
   const size = (manifest.files || []).reduce((total, file) => total + (file.size || 0), 0);
-  return shell(t('welcome', `Install ${manifest.package.name}`), `<p class="lede">${escapeHtml(manifest.package.description || 'This installer will guide you through a local, offline installation.')}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher || 'Not specified')}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Payload</span><strong>${bytes(size)}${size ? '' : ' · sizes verified while installing'}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml(manifest.install.architectures?.join(', ') || 'x64')}</strong></div></div>${manifest.install.elevation === 'required' ? '<p class="help">Administrator approval will be requested for a per-machine installation.</p>' : ''}`, `<button class="button ghost" type="button" data-action="simulate">Simulate</button><button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+  return shell(t('welcome', `Install ${manifest.package.name}`), `<p class="lede">${escapeHtml(manifest.package.description || 'This installer will guide you through a local, offline installation.')}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher || 'Not specified')}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Payload</span><strong>${bytes(size)}${size ? '' : ' · sizes verified while installing'}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml(manifest.install.architectures?.join(', ') || 'x64')}</strong></div></div>${manifest.install.elevation === 'required' ? '<p class="help">Administrator approval will be requested for a per-machine installation.</p>' : ''}${renderPublisherKey()}`, `<button class="button ghost" type="button" data-action="simulate">Simulate</button><button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
 }
 function renderLicense() {
   const license = state.manifest.package.license;
@@ -496,7 +575,9 @@ function renderReady() {
   return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${state.request.components.length} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button secondary" type="button" data-action="back">Back</button><button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
 }
 function renderProgress() {
-  return shell('Installing', '<div class="progress-hero"><div class="progress-label"><span id="progress-stage">Preparing transaction…</span><strong id="progress-percent">0%</strong></div><progress id="install-progress" max="100" value="0" aria-label="Installation progress"></progress><p id="progress-detail" class="help">Files are verified and extracted in parallel. Do not close the installer.</p></div><div id="rollback-message" class="validation-result error" hidden></div>');
+  const label = state.ribbonSimulation ? 'Simulation progress' : 'Installation progress';
+  const ribbon = AppWrapRibbon.markup('install-progress', { label, percent: state.ribbon?.percent ?? 0 });
+  return shell(state.ribbonSimulation ? 'Simulating installation' : 'Installing', `<div class="progress-hero"><div class="progress-label"><span id="progress-stage" role="status">Preparing transaction…</span><strong id="progress-percent" aria-hidden="true">${state.ribbon?.percent ?? 0}%</strong></div>${ribbon}<p id="progress-detail" class="help">This shows completed steps, not time remaining.</p></div><div id="rollback-message" class="validation-result error" hidden></div>`);
 }
 function stepLabel(step) {
   return ({ verify: 'Verify payload', extract: 'Extract payload', files: 'Install files', integration: 'Windows integrations', actions: 'Custom actions', receipt: 'Receipt & ARP', uninstall: 'Uninstall', rollback: 'Rollback', finish: 'Finish actions' }[step] || step);
@@ -532,11 +613,16 @@ function renderFinish() {
   const success = summary?.success !== false;
   const dryRun = Boolean(summary?.isDryRun);
   const actions = finishActions();
+  const completionRibbon = !dryRun && state.ribbon?.completion
+    ? `<div class="ribbon-finish">${AppWrapRibbon.markup('install-progress-result', { percent: 100, complete: true })}</div>`
+    : '';
   const heroText = dryRun
     ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} — dry-run finished. Nothing was installed or changed.`
-    : success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : 'The transaction was rolled back. Review the activity log for details.';
+    : success ? `${escapeHtml(state.manifest.package.name)} ${escapeHtml(state.manifest.package.version)} is ready to use.` : summary?.rolledBack === true
+      ? 'Setup rolled back the changes. Review the activity log for details.'
+      : 'Setup did not complete. Review the error before trying again.';
   const title = dryRun ? 'Simulation complete' : success ? 'Installation complete' : 'Installation failed';
-  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
+  return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${completionRibbon}${!success && summary?.failureMessage ? `<p class="error" role="alert">${escapeHtml(summary.failureMessage)}</p>` : ''}${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary && Number.isFinite(summary.installedFiles) ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
 }
 
 function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
@@ -544,18 +630,36 @@ function dependencyExplanation(component) {
   const missing = (component.depends_on || []).filter((id) => !state.request.components.includes(id));
   return missing.length ? `Requires: ${missing.join(', ')}` : 'Not available on this system';
 }
-function collectRequest() {
-  state.request.directory = $('install-directory').value.trim();
-  state.request.launchAfterInstall = $('launch-after').checked;
-  state.request.noLaunch = !$('launch-after').checked;
-  state.request.installRoot = state.request.directory;
+function rememberInstallLocation() {
+  const path = $('install-directory');
+  const launch = $('launch-after');
+  if (path) {
+    const fallback = defaultInstallDirectory(state.manifest, state.request.scope);
+    const directory = path.value.trim() || fallback;
+    state.request.directory = directory;
+    state.request.installRoot = directory;
+    state.request.overrideDirectory = directory !== fallback;
+  }
+  if (launch) {
+    state.request.launchAfterInstall = launch.checked;
+    state.request.launch = launch.checked;
+    state.request.noLaunch = !launch.checked;
+  }
+}
+function collectReviewChoices() {
+  // Welcome and Ready have different controls. Only approvals visible on
+  // the current page can be collected; a previous review cannot grant them.
   state.request.approvedActions = [...document.querySelectorAll('[data-approve-action]:checked')].map((node) => node.dataset.approveAction);
   state.request.approvedPlugins = [...document.querySelectorAll('[data-approve-plugin]:checked')].map((node) => node.dataset.approvePlugin);
-  state.verbose = $('verbose-install').checked;
+  const verbose = $('verbose-install');
+  if (verbose) state.verbose = verbose.checked;
+  state.request.verbose = state.verbose;
 }
 async function installOrPreview(simulate = false) {
   if (state.busy) return;
-  collectRequest();
+  collectReviewChoices();
+  state.ribbon = AppWrapRibbon.begin();
+  state.ribbonSimulation = simulate;
   if (simulate) {
     state.installStart = Date.now();
     state.lastHealth = null;
@@ -565,8 +669,10 @@ async function installOrPreview(simulate = false) {
     setStep('progress');
     setBusy(true, 'Simulating…');
     try {
-      const summary = await invoke('preview_install', { request: { ...state.request, simulate: true } });
+      const summary = await invoke('preview_install', { request: { ...state.request, simulate: true }, publisherKey: state.publisherKey });
       state.lastSummary = summary;
+      state.ribbon = AppWrapRibbon.finish(state.ribbon, summary?.success);
+      $('health-dashboard').hidden = true;
       setStep('finish');
     } catch (error) {
       appendLog(errorMessage(error));
@@ -581,23 +687,28 @@ async function installOrPreview(simulate = false) {
   $('health-dashboard').hidden = false;
   $('installer-log').hidden = false;
   $('log-output').textContent = '';
-  state.verbose = $('verbose-install')?.checked || state.verbose;
   setStep('progress');
   setBusy(true, 'Installing…');
   try {
     const { installer: _installer, ...request } = state.request;
-    const summary = await invoke('start_install', { request: { ...request, installer: '', simulate: false } });
+    const summary = await invoke('start_install', { request: { ...request, installer: '', simulate: false }, publisherKey: state.publisherKey });
     state.lastSummary = summary;
+    state.ribbon = AppWrapRibbon.finish(state.ribbon, summary?.success);
+    $('health-dashboard').hidden = true;
     setStep('finish');
   } catch (error) {
-    appendLog(errorMessage(error));
-    state.lastSummary = { success: false, installedFiles: 0, installedBytes: 0, elapsedSeconds: (Date.now() - state.installStart) / 1000, rolledBack: true };
-    $('rollback-message').hidden = false;
-    $('rollback-message').textContent = `${errorMessage(error)} Check the activity log, close the installer, and retry after resolving the cause.`;
+    const failureMessage = errorMessage(error);
+    appendLog(failureMessage);
+    // A rejected command is not evidence that a transaction rolled back.
+    // End the busy screen and leave the user a way to close Setup.
+    state.lastSummary = { success: false, failureMessage };
+    $('health-dashboard').hidden = true;
+    setStep('finish');
   } finally { setBusy(false); }
 }
 
 function wireStep() {
+  if (state.step === 'welcome') wirePublisherKey();
   if (state.step === 'finish') {
     $('copy-plan')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(planClipboardText(state.lastSummary?.plannedActions || [])); toast('Plan copied to clipboard.'); }
@@ -657,6 +768,7 @@ function wireStep() {
   }
   if (state.step === 'path') {
     document.querySelectorAll('input[name="scope"]').forEach((node) => node.addEventListener('change', () => {
+      rememberInstallLocation();
       state.request.scope = node.value;
       if (!state.request.overrideDirectory) { state.request.directory = defaultInstallDirectory(state.manifest, state.request.scope); state.request.installRoot = state.request.directory; }
       renderStep();
@@ -674,22 +786,26 @@ function wireStep() {
       if ($('launch-finish')?.checked) {
         const actions = finishActions();
         const action = actions.find(({ action: candidate }) => candidate.type === 'run') || actions[0];
-        if (action) await invoke('finish_action', { index: action.index, arguments: [], allowUntrusted: state.request.allowUntrusted, dryRun: Boolean(state.lastSummary?.isDryRun) }).catch((error) => toast(errorMessage(error), true));
+        if (action) await invoke('finish_action', { index: action.index, arguments: [], publisherKey: state.publisherKey, dryRun: Boolean(state.lastSummary?.isDryRun) }).catch((error) => toast(errorMessage(error), true));
       }
-      if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
-      else window.close();
+      await closeInstallerWindow();
     }
   }));
   $('installer-step').querySelectorAll('[data-finish-action]').forEach((node) => node.addEventListener('click', async () => {
-    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [], allowUntrusted: state.request.allowUntrusted }); toast('Finish action completed.'); }
+    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [], publisherKey: state.publisherKey }); toast('Finish action completed.'); }
     catch (error) { toast(errorMessage(error), true); }
   }));
 }
 
 async function cancelInstall() {
   if (state.step === 'progress') { toast('The current transactional stage cannot be interrupted safely. Wait for completion or rollback.', true); return; }
-  if (globalThis.__TAURI__?.core) await globalThis.__TAURI__.core.invoke('plugin:op|close_window', {});
-  else window.close();
+  await closeInstallerWindow();
+}
+
+async function closeInstallerWindow() {
+  if (!globalThis.__TAURI__?.core) { window.close(); return; }
+  try { await invoke('close_installer_window'); }
+  catch (error) { toast(errorMessage(error), true); }
 }
 
 function appendLog(line) {
@@ -703,18 +819,23 @@ function appendLog(line) {
 function updateHealth(event) {
   if (!event) return;
   const type = event.type;
-  if (type === 'step_started') { $('progress-stage').textContent = event.label || event.step; appendLog(`step started: ${event.step}`); return; }
-  if (type === 'step_completed') { appendLog(`step complete: ${event.step}`); return; }
+  if (type === 'step_started') appendLog(`step started: ${event.step}`);
+  if (type === 'step_completed') appendLog(`step complete: ${event.step}`);
   if (type === 'item_simulated') { appendLog(`[dry-run] ${event.step}: ${event.operation} ${event.target}${event.bytes != null ? ` (${bytes(event.bytes)})` : ''}`); return; }
-  if (type === 'progress' && event.total) {
-    const percent = Math.round(((event.completed || 0) / event.total) * 100);
-    $('install-progress').value = percent;
-    $('progress-percent').textContent = `${percent}%`;
-    $('progress-stage').textContent = event.stage === 'extracted' ? 'Payload verified' : 'Extracting payload…';
-    $('progress-detail').textContent = `${event.completed} of ${event.total} entries`;
+  if (type === 'log') { appendLog(`${event.level || 'info'} ${event.message || ''}`); return; }
+  if (state.step !== 'progress') return;
+  if (type === 'step_started' || type === 'step_completed' || type === 'progress') {
+    state.ribbon = AppWrapRibbon.advance(state.ribbon || AppWrapRibbon.begin(), event);
+    AppWrapRibbon.paint($('install-progress'), state.ribbon.percent);
+    $('progress-percent').textContent = `${state.ribbon.percent}%`;
+    if (type === 'step_started') $('progress-stage').textContent = event.label || event.step;
+    const detail = state.ribbon.detail;
+    $('progress-detail').textContent = !detail ? 'This shows completed steps, not time remaining.'
+      : detail.kind === 'installed' ? (state.ribbonSimulation ? `${bytes(detail.done)} planned` : `${bytes(detail.done)} written`)
+      : state.ribbonSimulation ? `${detail.done} of ${detail.total} entries planned`
+      : `${bytes(detail.done)} of ${bytes(detail.total)} extracted`;
     return;
   }
-  if (type === 'log') { appendLog(`${event.level || 'info'} ${event.message || ''}`); return; }
   const health = event.health || event;
   const level = health.level || 'healthy';
   $('health-level').textContent = level === 'healthy' ? 'Healthy' : level === 'warning' ? 'Warning' : 'Action required';
@@ -722,10 +843,6 @@ function updateHealth(event) {
   const progress = health.progress || {};
   const percent = progress.total_bytes ? Math.round(((progress.processed_bytes || 0) / progress.total_bytes) * 100) : Math.round((progress.percent || 0) * 100);
   $('health-progress').value = percent;
-  $('install-progress').value = percent;
-  $('progress-percent').textContent = `${percent}%`;
-  $('progress-stage').textContent = health.stage || progress.stage || 'Installing…';
-  $('progress-detail').textContent = health.message || `${progress.files_completed || 0} of ${progress.files_total || 0} files complete`;
   $('health-elapsed').textContent = formatDuration(health.elapsed_seconds || (Date.now() - state.installStart) / 1000);
   $('health-throughput').textContent = `${((health.bytes_per_second || 0) / 1048576).toFixed(1)} MiB/s`;
   $('health-files').textContent = `${progress.files_completed || 0} / ${progress.files_total || 0}`;
@@ -883,14 +1000,13 @@ async function initWindowChrome() {
 }
 
 async function boot() {
-  restoreTheme();
   initMenuBar();
   initDialogs();
   $('language').value = state.currentLanguage;
 
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
-    catch (error) { toast(errorMessage(error), true); setTheme(state.currentTheme === 'custom' ? 'classic' : state.currentTheme); }
+    catch (error) { toast(errorMessage(error), true); }
   });
   $('theme-css').addEventListener('change', async () => {
     try {
@@ -971,7 +1087,6 @@ async function boot() {
   });
   const listen = globalThis.__TAURI__?.event?.listen;
   if (listen) await listen('install://event', (event) => updateHealth(event.payload));
-  void applySystemAppearance().catch(() => {});
   try {
     const mode = await invoke('app_mode');
     if (mode === 'installer') await showInstaller(await invoke('load_package'));

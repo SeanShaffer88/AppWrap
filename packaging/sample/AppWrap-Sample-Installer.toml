@@ -12,7 +12,7 @@ id = "appwrap-sample"
 name = "AppWrap Sample"
 version = "1.0.0"
 publisher = "AppWrap"
-description = "An inert demonstration package that shows the AppWrap installer experience."
+description = "An inert demonstration of the installer. To also try Uninstall, keep Current user and the default folder."
 homepage = "https://github.com/SeanShaffer88/AppWrap"
 copyright = "Copyright (c) 2026 the AppWrap authors"
 
@@ -23,7 +23,7 @@ require_acceptance = true
 
 [install]
 default_scope = "per_user"
-default_dir = '{localappdata}\Programs\AppWrap Sample'
+default_dir = '{localappdata}\Programs\{app.id}'
 allow_path_edit = true
 launch_after_install = false
 architectures = ["x64"]

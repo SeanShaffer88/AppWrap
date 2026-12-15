@@ -10,7 +10,11 @@ assert.ok(start >= 0 && end > start, 'canonical portable build function must exi
 const buildSource = source.slice(start, end);
 const hash = 'a'.repeat(64);
 async function scenario(options = {}) {
-  const config = { output: 'C:/owned/App.paf.exe', sourceRoot: 'C:/owned/source', toolPins: '', pngIcons: '' };
+  const config = {
+    output: 'C:/owned/App.paf.exe', sourceRoot: 'C:/owned/source', pngIcons: '',
+    toolPins: options.noPins ? '' : JSON.stringify({ installerToolchain: { root: 'C:/owned/local-tools' } }),
+    launcherIni: options.needsLauncher ? '[Launch]' : '',
+  };
   const setupDraft = { manifestText: 'definition', format: 'toml', output: 'C:/owned/Setup.exe', runtimeTemplate: '', signingKey: 'C:/owned/key', keyId: 'release', hardwareId: null };
   const paths = [config.output, `${config.output}.build.json`, setupDraft.output, `${setupDraft.output}.build.json`];
   const identities = paths.map((path) => ({ path, bytes: 42, sha256: hash }));
@@ -62,4 +66,9 @@ for (const options of [{ invalidResult: true }, { buildFailure: true }]) {
   assert.ok(!result.text.includes('No output was published'));
   assert.ok(result.text.includes('Build failed'));
 }
-console.log('Portable output review: 7 scenarios passed (no native execution).');
+for (const options of [{ noPins: true }, { needsLauncher: true }]) {
+  const result = await scenario(options);
+  assert.equal(result.calls.length, 0);
+  assert.match(result.text, /trusted local Installer pins/);
+}
+console.log('Portable output review: 9 scenarios passed (no native execution).');

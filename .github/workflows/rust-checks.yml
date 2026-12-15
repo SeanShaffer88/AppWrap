@@ -53,9 +53,14 @@ jobs:
         run: node scripts/test-ui-contrast.mjs
       - name: UI accessibility structure
         run: node scripts/test-ui-a11y.mjs
+      - name: Installer button transitions
+        run: node --test scripts/test-installer-actions.mjs scripts/test-ribbon-progress.mjs scripts/test-interactive-uninstall.mjs scripts/test-ribbon-setup.mjs
+      - name: Studio save and recovery behavior
+        run: node --test scripts/test-studio-recovery.mjs
       - name: UI syntax
         run: |
           node --check ui/app.js
+          node --check ui/ribbon-progress.js
           node --check ui/studio.js
           node --check ui/project.js
           node --check scripts/dev-server.mjs
@@ -73,6 +78,17 @@ jobs:
       - name: Portable packaging inputs
         shell: pwsh
         run: python scripts/test-portable-packaging.py
+      - name: Verify legacy migration primitives
+        shell: pwsh
+        run: ./scripts/test-legacy-migration-native.ps1 -TestRegistry
+      - name: Stage the legacy migration kit
+        shell: pwsh
+        run: ./scripts/Build-AppWrapLegacyMigrationKit.ps1 -Output (Join-Path $env:RUNNER_TEMP 'AppWrap-Legacy-Migration.zip')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: appwrap-legacy-migration-kit
+          path: ${{ runner.temp }}/AppWrap-Legacy-Migration.zip
+          if-no-files-found: error
       - name: Verify embedded frontend feature
         shell: pwsh
         run: |
@@ -127,7 +143,7 @@ jobs:
       - name: Clippy
         shell: pwsh
         run: |
-          cmd /d /c "cargo clippy --locked --workspace --all-targets > windows-clippy-output.txt 2>&1"
+          cmd /d /c "cargo clippy --locked --workspace --all-targets -- -D warnings > windows-clippy-output.txt 2>&1"
           $clippyExit = $LASTEXITCODE
           Get-Content windows-clippy-output.txt | Write-Host
           if ($clippyExit -ne 0) {
@@ -158,6 +174,8 @@ jobs:
             }
             exit $buildExit
           }
+      - name: Read-only install status CLI
+        run: cargo test --locked -p appwrap-cli --test installed_status
       - name: CLI and MCP stdio smoke test
         shell: pwsh
         run: |
@@ -178,6 +196,22 @@ jobs:
               "::error::$message"
             }
             exit $smokeExit
+          }
+      - name: Per-user upgrade and rollback smoke test
+        shell: pwsh
+        run: ./scripts/test-install-upgrade.ps1 -Executable ./target/release/appwrap.exe
+      - name: Default Start Menu shortcut lifecycle
+        shell: pwsh
+        run: ./scripts/test-default-shortcut.ps1 -Executable ./target/release/appwrap.exe
+      - name: Per-user install and registered uninstaller smoke test
+        shell: pwsh
+        run: |
+          try {
+            & ./scripts/test-installed-entry.ps1 -Executable ./target/release/appwrap.exe
+          } catch {
+            $message = $_.ToString().Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error::$message"
+            exit 1
           }
       - name: Build portable job fixture
         shell: pwsh
@@ -203,6 +237,12 @@ jobs:
             }
             exit $lifecycleExit
           }
+      - name: Released 1.12.0 upgrade, rollback and uninstall qualification
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-released-predecessor.ps1 -Executable ./target/release/appwrap.exe
       - name: Upload Windows diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

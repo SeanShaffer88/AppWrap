@@ -18,12 +18,13 @@
 
   const project = {
     path: null, kind: null, fingerprint: null, savedAt: null,
-    dirty: false, draftAt: null, draftId: newDraftId(), saving: false, applying: false,
-    editGeneration: 0, documentGeneration: 0,
+    dirty: false, draftAt: null, draftId: newDraftId(), storedDraftId: null,
+    revision: 0, saving: false, applying: false,
   };
   let draftTimer = null;
   let pendingSince = 0;
-  let draftWrites = Promise.resolve();
+  let writingDraft = null;
+  let draftQueued = false;
 
   const desktop = () => Boolean(globalThis.__TAURI__?.core?.invoke);
   const timeOf = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -53,6 +54,15 @@
 
   // -- project <-> editor ------------------------------------------------------
 
+  // A project can describe the package. Only the current operator can choose
+  // which local compilers to execute and supply the hashes that authorize them.
+  function portableProjectData(value) {
+    const fields = ['outputMode', 'sourceRoot', 'appIcon', 'pngIcons', 'leftPane',
+      'installerIcon', 'output', 'launcherIni', 'installerIni'];
+    return Object.fromEntries(fields.filter((key) => typeof value?.[key] === 'string')
+      .map((key) => [key, value[key]]));
+  }
+
   function collect() {
     const build = {};
     for (const [key, id] of Object.entries(BUILD_FIELDS)) build[key] = $(id)?.value.trim() || '';
@@ -60,13 +70,11 @@
       appwrapProject: 1,
       manifest: { format: $('manifest-format').value === 'json' ? 'json' : 'toml', text: $('manifest-editor').value },
       build,
-      studio: { fileEdits: window.AppWrapStudio?.fileEdits || {}, predecessorReceipt: window.AppWrapStudio?.releaseReceipt || null, portable: window.AppWrapStudio?.portableConfiguration || {} },
+      studio: { fileEdits: window.AppWrapStudio?.fileEdits || {}, predecessorReceipt: window.AppWrapStudio?.releaseReceipt || null, portable: portableProjectData(window.AppWrapStudio?.portableConfiguration) },
     };
   }
 
-  async function apply(document) {
-    project.documentGeneration += 1;
-    project.editGeneration += 1;
+  function apply(document) {
     project.applying = true;
     try {
       window.AppWrapStudio?.resetDerivedProjectState?.();
@@ -74,21 +82,23 @@
       $('manifest-format').value = document.manifest?.format === 'json' ? 'json' : 'toml';
       for (const [key, id] of Object.entries(BUILD_FIELDS)) {
         const value = document.build?.[key];
-        if ($(id)) $(id).value = typeof value === 'string' ? value : '';
+        if ($(id)) $(id).value = (typeof value === 'string' && value) ? value : (key === 'keyId' ? 'release' : '');
       }
       window.AppWrapStudio?.setFileEdits?.(document.studio?.fileEdits || {});
       window.AppWrapStudio?.setReleaseReceipt?.(document.studio?.predecessorReceipt);
-      window.AppWrapStudio?.setPortableConfiguration?.(document.studio?.portable || {});
-      setEditorMode('toml');
+      window.AppWrapStudio?.setPortableConfiguration?.(portableProjectData(document.studio?.portable));
+      setEditorMode(window.document?.body?.dataset.modeLevel === 'basic' ? 'visual' : 'toml');
       syncVisualFromEditor();
       updatePreview();
     } finally { project.applying = false; }
-    await validateManifest(true).catch(() => {});
+    void validateManifest(true).catch(() => {});
   }
 
   function adopt({ path, kind, fingerprint, savedAt = null }) {
     project.path = path; project.kind = kind; project.fingerprint = fingerprint;
     project.savedAt = savedAt; project.dirty = false; project.draftAt = null;
+    project.revision += 1;
+    pendingSince = 0;
     clearTimeout(draftTimer);
     renderStatus();
   }
@@ -97,9 +107,10 @@
 
   function markDirty() {
     if (project.applying) return;
-    project.editGeneration += 1;
     window.AppWrapStudio?.onDocumentEdited?.();
     project.dirty = true;
+    project.revision += 1;
+    project.draftAt = null;
     renderStatus();
     clearTimeout(draftTimer);
     pendingSince ||= Date.now();
@@ -107,48 +118,40 @@
     draftTimer = setTimeout(() => { void writeDraft(); }, DRAFT_DELAY_MS);
   }
 
-  async function writeDraft() {
+  function writeDraft() {
+    if (!project.dirty || project.saving) return;
+    if (writingDraft) { draftQueued = true; return writingDraft; }
+    clearTimeout(draftTimer);
     pendingSince = 0;
-    if (!project.dirty || project.saving) return false;
-    const documentGeneration = project.documentGeneration;
+    const revision = project.revision;
     const draft = {
       schema: 1, draftId: project.draftId, projectPath: project.path, kind: project.kind,
-      base: project.fingerprint, updatedAtMs: 0, project: JSON.parse(JSON.stringify(collect())),
+      base: project.fingerprint, updatedAtMs: 0, project: clone(collect()),
     };
-    const operation = draftWrites.catch(() => {}).then(async () => {
-    try {
-      if (desktop()) {
-        const stored = await invoke('studio_write_draft', { draft });
-        if (project.documentGeneration === documentGeneration) {
-          project.draftId = stored.draftId;
-          project.draftAt = stored.updatedAtMs;
-          if (stored.draftId !== draft.draftId) await invoke('studio_discard_draft', { draftId: draft.draftId });
+    const persist = async () => {
+      try {
+        let stored = draft;
+        if (desktop()) stored = await invoke('studio_write_draft', { draft });
+        else {
+          draft.updatedAtMs = Date.now();
+          localStorage.setItem(BROWSER_DRAFT_KEY, JSON.stringify(draft));
         }
-      } else {
-        draft.updatedAtMs = Date.now();
-        localStorage.setItem(BROWSER_DRAFT_KEY, JSON.stringify(draft));
-        if (project.documentGeneration === documentGeneration) project.draftAt = draft.updatedAtMs;
+        if (project.draftId === draft.draftId) {
+          project.storedDraftId = stored.draftId;
+          if (project.revision === revision) project.draftAt = stored.updatedAtMs;
+        }
+      } catch (error) {
+        // Never interrupt typing for this; the next edit retries.
+        console.warn('Recovery copy not written:', errorMessage(error));
       }
       renderStatus();
-      return true;
-    } catch (error) {
-      // Never interrupt typing for this; the next edit retries.
-      console.warn('Recovery copy not written:', errorMessage(error));
-      return false;
-    }
+    };
+    writingDraft = persist().finally(() => {
+      writingDraft = null;
+      if (draftQueued) { draftQueued = false; void writeDraft(); }
     });
-    draftWrites = operation;
-    return operation;
+    return writingDraft;
   }
-
-  function clearSavedDraft(draftId) {
-    draftWrites = draftWrites.catch(() => {}).then(async () => {
-      if (desktop()) await invoke('studio_discard_draft', { draftId });
-      else clearBrowserDraft();
-    }).catch((error) => { console.warn('Saved recovery copy could not be cleared:', errorMessage(error)); });
-  }
-
-  function clearBrowserDraft() { try { localStorage.removeItem(BROWSER_DRAFT_KEY); } catch { /* storage unavailable */ } }
 
   // -- save ------------------------------------------------------------------------
 
@@ -156,7 +159,7 @@
     const message = errorMessage(error);
     if (error && typeof error === 'object' && 'previousIntact' in error) {
       const intact = error.previousIntact ? ' The previously saved file is unchanged.' : '';
-      return `Not saved: ${message}.${intact} Your edits are still open here and kept as a recovery copy.`;
+      return `Not saved: ${message}.${intact} Your edits are still open here.`;
     }
     return `Not saved: ${message}`;
   }
@@ -164,14 +167,15 @@
   async function save() {
     if (!desktop()) { downloadCopy(); return false; }
     if (!project.path) return saveAs();
-    return writeProject(project.path, project.kind || 'project', project.fingerprint, false);
+    return writeProject(project.path, project.kind || 'project', project.fingerprint);
   }
 
   async function saveAs() {
     if (!desktop()) { downloadCopy(); return false; }
     const suggested = `${($('package-id')?.value.trim() || 'package').replace(/[^a-z0-9.-]+/gi, '-')}.awproj`;
+    const draftId = project.draftId;
     const path = await invoke('choose_save_file', { filter: PROJECT_FILTER, defaultName: project.path ? fileName(project.path) : suggested });
-    if (!path) return false;
+    if (!path || project.draftId !== draftId) return false;
     const extension = path.toLowerCase().split('.').pop();
     let kind = 'project';
     if (extension === 'toml' || extension === 'json') {
@@ -181,57 +185,72 @@
       }
       kind = 'manifest';
     }
-    // Windows already asked before replacing an existing file.
-    return writeProject(path, kind, null, true);
+    // Selecting a path grants no overwrite permission.
+    return writeProject(path, kind, null);
   }
 
-  async function writeProject(path, kind, expected, overwriteChanged) {
+  async function writeProject(path, kind, expected) {
     if (project.saving) return false;
-    const editGeneration = project.editGeneration;
-    const documentGeneration = project.documentGeneration;
-    const snapshot = JSON.parse(JSON.stringify(collect()));
     clearTimeout(draftTimer);
+    const snapshot = clone(collect());
+    const revision = project.revision;
+    const draftId = project.draftId;
     project.saving = true; renderStatus();
     try {
-      await draftWrites;
-      const savedDraftId = project.draftId;
-      const receipt = await invoke('studio_save_project', { path, kind, project: snapshot, expected, overwriteChanged });
-      project.saving = false;
-      if (project.documentGeneration !== documentGeneration) {
-        renderStatus();
-        toast(`Saved the earlier snapshot to ${fileName(receipt.path)}; the currently open project was not changed.`);
-        return false;
+      // A late autosave from before Save cannot recreate a stale draft.
+      await writingDraft;
+      const receipt = await invoke('studio_save_project', { path, kind, project: snapshot, expected });
+      if (project.draftId !== draftId) return false;
+      if (project.storedDraftId) {
+        await invoke('studio_discard_draft', { draftId: project.storedDraftId }).catch(() => {});
       }
-      if (project.editGeneration === editGeneration) {
-        adopt({ path: receipt.path, kind: receipt.kind, fingerprint: receipt.fingerprint, savedAt: receipt.savedAtMs });
-        clearSavedDraft(savedDraftId);
-        project.draftId = newDraftId();
-      } else {
-        project.path = receipt.path; project.kind = receipt.kind; project.fingerprint = receipt.fingerprint;
-        project.savedAt = receipt.savedAtMs; project.dirty = true;
-        renderStatus();
-        void writeDraft();
-      }
+      if (project.draftId !== draftId) return false;
+      const changedDuringSave = project.revision !== revision;
+      adopt({ path: receipt.path, kind: receipt.kind, fingerprint: receipt.fingerprint, savedAt: receipt.savedAtMs });
+      project.draftId = newDraftId();
+      project.storedDraftId = null;
+      project.dirty = changedDuringSave;
       for (const warning of receipt.warnings || []) toast(warning, true);
-      if (!receipt.warnings?.length) toast(project.dirty ? `Saved the earlier snapshot. Newer edits are still unsaved.` : `Saved ${fileName(receipt.path)} and checked it on disk.`);
-      return !project.dirty;
+      if (!receipt.warnings?.length) {
+        toast(changedDuringSave ? 'Earlier edits saved. New changes are not saved yet.' : `Saved ${fileName(receipt.path)} and checked it on disk.`);
+      }
+      return !changedDuringSave;
     } catch (error) {
-      project.saving = false; renderStatus();
+      if (project.draftId !== draftId) return false;
       if (error?.kind === 'conflict') return resolveConflict(path, kind, error);
+      if (error?.kind === 'publication_conflict') return resolvePublicationConflict(error, draftId);
       toast(describeFailure(error), true);
-      void writeDraft();
       return false;
+    } finally {
+      project.saving = false;
+      renderStatus();
+      if (project.dirty) void writeDraft();
     }
   }
 
-  function resolveConflict(path, kind, error) {
+  function resolvePublicationConflict(error, draftId) {
     return new Promise((resolve) => {
-      choose('The file changed on disk', `${fileName(path)} was changed by another program or window after you opened it. Your edits are not saved yet, and the file on disk has not been touched.`, [
+      choose('Check the project file', `${errorMessage(error)}. Your edits are still open. Compare the files before you save to the same path again.`, [
+        ['cancel', 'Keep editing', 'secondary'],
+        ['copy', 'Save as a copy', 'primary'],
+      ], async (choice) => {
+        if (project.draftId !== draftId) { resolve(false); return; }
+        if (choice === 'copy') resolve(await saveAs());
+        else { void writeDraft(); resolve(false); }
+      });
+    });
+  }
+
+  function resolveConflict(path, kind, error) {
+    const draftId = project.draftId;
+    return new Promise((resolve) => {
+      choose('The project file changed', `${fileName(path)} changed, appeared, or moved before Save completed. Your edits are still open, and the file on disk has not been touched.`, [
         ['cancel', 'Cancel', 'secondary'],
         ['copy', 'Save as a copy…', 'secondary'],
-        ['overwrite', 'Overwrite the file', 'primary danger'],
+        ['overwrite', error.current ? 'Overwrite the file' : 'Save to the old path', 'primary danger'],
       ], async (choice) => {
-        if (choice === 'overwrite') resolve(await writeProject(path, kind, error.current, true));
+        if (project.draftId !== draftId) { resolve(false); return; }
+        if (choice === 'overwrite') resolve(await writeProject(path, kind, error.current));
         else if (choice === 'copy') resolve(await saveAs());
         else { void writeDraft(); resolve(false); }
       });
@@ -254,29 +273,41 @@
   async function confirmDiscardEdits() {
     if (project.saving) { toast('Wait for the current save to finish before replacing this project.'); return false; }
     if (!project.dirty) return true;
-    return new Promise((resolve) => choose('Unsaved changes', 'This project has edits that are not saved to a file. They are kept as a recovery copy, but opening another project replaces them in this window.', [
+    const revision = project.revision;
+    return new Promise((resolve) => choose('Unsaved changes', 'Opening another project replaces the edits in this window. Continue without saving keeps a recovery copy first.', [
       ['cancel', 'Cancel', 'secondary'], ['save', 'Save first', 'secondary'], ['continue', 'Continue without saving', 'primary'],
     ], async (choice) => {
-      if (choice === 'save') resolve(await save());
-      else {
-        const generation = project.editGeneration;
-        resolve(choice === 'continue' && await writeDraft() && project.editGeneration === generation);
-      }
+      if (project.revision !== revision || project.saving) return resolve(false);
+      if (choice === 'save') return resolve(await save());
+      if (choice !== 'continue') return resolve(false);
+      // A pending write can describe an older edit. Wait for it, then require
+      // confirmation of this exact revision before replacing the open document.
+      await writingDraft;
+      if (project.revision !== revision || project.saving) return resolve(false);
+      if (project.draftAt === null) await writeDraft();
+      const kept = project.revision === revision && !project.saving && Number.isFinite(project.draftAt);
+      if (!kept) toast('Could not keep the latest recovery copy. Save your edits before continuing.', true);
+      resolve(kept);
     }));
   }
 
   async function open() {
     if (!desktop()) { $('manifest-file').click(); return; }
-    if (!await confirmDiscardEdits()) return;
+    if (project.saving || !await confirmDiscardEdits()) return;
+    const revision = project.revision;
     const path = await invoke('choose_file', { filter: OPEN_FILTER });
-    if (path) await openPath(path);
+    if (path && revision === project.revision) await openPath(path);
   }
 
   async function openPath(path) {
+    if (project.saving) return false;
     try {
+      const revision = project.revision;
       const opened = await invoke('studio_open_project', { path });
-      await apply(opened.project);
+      if (project.saving || revision !== project.revision) return false;
+      apply(opened.project);
       project.draftId = newDraftId();
+      project.storedDraftId = null;
       adopt({ path: opened.path, kind: opened.kind, fingerprint: opened.fingerprint });
       toast(`Opened ${fileName(opened.path)}.`);
       return true;
@@ -286,9 +317,8 @@
   // Called when a manifest is loaded without a known file path (browser
   // preview) or a new definition replaces the editor.
   function startUnnamed() {
-    project.documentGeneration += 1;
-    project.editGeneration += 1;
     project.draftId = newDraftId();
+    project.storedDraftId = null;
     adopt({ path: null, kind: null, fingerprint: null });
   }
 
@@ -314,7 +344,7 @@
     try { status = await recoveryStatus(); } catch (error) { console.warn('Recovery check failed:', errorMessage(error)); return; }
     for (const build of status.interruptedBuilds || []) reportInterruptedBuild(build);
     for (const id of status.unreadableDrafts || []) {
-      toast('A recovery copy could not be read and was left in place. You can discard it from the recovery prompt next time.', true);
+      toast('AppWrap could not read a recovery copy. It did not remove the copy.', true);
       void id;
     }
     const candidate = status.drafts?.[0];
@@ -343,13 +373,16 @@
       }
       if (choice === 'copy') { await saveRecoveryCopy(draft); return; }
       if (!await confirmDiscardEdits()) { showRecovery(candidate, draftCount); return; }
-      await apply(draft.project);
+      apply(draft.project);
       if (choice === 'reopen' && draft.projectPath && candidate.state === 'newer_than_saved') {
         adopt({ path: draft.projectPath, kind: draft.kind || 'project', fingerprint: draft.base });
       } else {
         adopt({ path: null, kind: null, fingerprint: null });
       }
-      project.draftId = draft.projectPath ? project.draftId : draft.draftId;
+      // Use a new recovery identity, even when reopening another editor's
+      // draft. Saving our copy must never delete that original.
+      project.draftId = newDraftId();
+      project.storedDraftId = null;
       markDirty();
       toast('Recovered edits are open. Save to keep them in the project file.');
     });
@@ -430,7 +463,9 @@
         toast('Choose a new .awproj filename for the recovery copy. The saved project, editor, and draft are unchanged.', true);
         return false;
       }
-      const receipt = await invoke('studio_save_project', { path, kind: 'project', project: JSON.parse(JSON.stringify(draft.project)), expected: null, overwriteChanged: false });
+      const copy = clone(draft.project);
+      if (copy.studio?.portable) copy.studio.portable = portableProjectData(copy.studio.portable);
+      const receipt = await invoke('studio_save_project', { path, kind: 'project', project: copy, expected: null });
       for (const warning of receipt.warnings || []) toast(warning, true);
       toast(`Saved recovery copy ${fileName(receipt.path)} and checked it on disk. The editor is unchanged; the recovery draft is still kept.`);
       return true;
@@ -441,24 +476,26 @@
   }
 
   async function discardDraft(draft) {
-    await draftWrites;
-    if (project.dirty && project.draftId === draft.draftId) { toast('This recovery draft has open edits. Keep it or save those edits first.', true); return false; }
+    await writingDraft;
+    if (project.dirty && [project.draftId, project.storedDraftId].includes(draft.draftId)) { toast('This recovery draft has open edits. Keep it or save those edits first.', true); return false; }
     try {
       if (desktop()) await invoke('studio_discard_draft', { draftId: draft.draftId });
-      else localStorage.removeItem(BROWSER_DRAFT_KEY);
+      else {
+        const current = JSON.parse(localStorage.getItem(BROWSER_DRAFT_KEY) || 'null');
+        if (current?.draftId !== draft.draftId || current.updatedAtMs !== draft.updatedAtMs) {
+          toast('The recovery copy changed. Review the latest version before discarding.', true);
+          return false;
+        }
+        localStorage.removeItem(BROWSER_DRAFT_KEY);
+      }
       return true;
     } catch (error) { toast(`Recovery copy was kept: ${errorMessage(error)}`, true); return false; }
   }
 
   function reportInterruptedBuild(build) {
     const output = fileName(build.journal.output);
-    const parts = [`A build of ${output} stopped during "${build.journal.phase}" before it finished.`];
-    if (build.restoredPreviousOutput) parts.push('The previous installer was put back.');
-    else if (build.outputPresent) parts.push('An installer is present at that path, but publication state was not proven; verify its receipt before using it.');
-    else parts.push('No installer was published.');
-    if (build.removed?.length) parts.push(`${build.removed.length} temporary file${build.removed.length === 1 ? ' was' : 's were'} removed.`);
+    const parts = [`A build of ${output} last reported "${build.journal.phase}". Its result is unknown.`];
     for (const note of build.needsAttention || []) parts.push(note);
-    parts.push('Nothing was rebuilt automatically; choose Build when ready.');
     const log = $('log-output');
     if (log) log.textContent += `[recovery] ${parts.join(' ')}\n`;
     toast(parts.join(' '), true);
@@ -477,7 +514,7 @@
       const currentOutput = $('output-path').value.trim();
       const normalize = (value) => String(value || '').replaceAll('\\', '/').toLowerCase();
       const matches = normalize(currentOutput) === normalize(build.journal.output);
-      const details = [['Stopped phase', build.journal.phase], ['Interrupted output', build.journal.output], ['Current project output', currentOutput || 'Not selected'], ['Unresolved recovery items', String((build.needsAttention || []).length)]];
+      const details = [['Last reported phase', build.journal.phase], ['Interrupted output', build.journal.output], ['Current project output', currentOutput || 'Not selected'], ['Unresolved recovery items', String((build.needsAttention || []).length)]];
       choose('Review Interrupted Build', `${matches ? 'The current output path matches; this does not prove identical inputs.' : 'The current project is not bound to this interrupted build.'} Build journals do not contain complete source, signing or manifest inputs. Open the intended project and review it. Nothing is rebuilt, signed or published by this action.`, [['cancel', 'Keep Current Screen', 'secondary'], ['review', 'Review Current Project', 'primary']], (answer) => {
         if (answer !== 'review') return;
         window.AppWrapStudio?.go?.('review');

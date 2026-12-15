@@ -218,10 +218,7 @@ impl RunLog {
             }
         }
         let text = String::from_utf8_lossy(&bytes);
-        let mut lines = text
-            .lines()
-            .map(|line| redact_diagnostic(line))
-            .collect::<Vec<_>>();
+        let mut lines = text.lines().map(redact_diagnostic).collect::<Vec<_>>();
         if lines.len() > max_lines {
             lines = lines.split_off(lines.len() - max_lines);
         }

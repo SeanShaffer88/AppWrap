@@ -52,7 +52,7 @@ struct Converter {
     scope: InstallScope,
     architectures: Vec<Architecture>,
     min_windows: Option<Version>,
-    default_dir: Option<String>,
+    default_dir: Option<(String, SourceLocation)>,
     launch_after_install: bool,
     root: PathBuf,
     iss_dir: PathBuf,
@@ -232,7 +232,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 fn expand_wildcard(root: &Path, pattern: &str, recursive: bool) -> Result<Vec<PathBuf>, String> {
     let normalized = pattern.replace('\\', "/");
     let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.iter().any(|segment| *segment == "..") {
+    if segments.contains(&"..") {
         return Err("source patterns may not contain '..'".to_string());
     }
     let wildcard_at = segments
@@ -297,12 +297,15 @@ fn match_tail(tail: &[&str], parts: &[String], recursive: bool, ti: usize, pi: u
         return pi >= parts.len();
     }
     let current = tail[ti];
-    if recursive && is_wildcard(current) && ti + 1 == tail.len() {
-        // Trailing wildcard absorbs the remainder of the tree.
-        return true;
-    }
     if pi >= parts.len() {
         return false;
+    }
+    if recursive && is_wildcard(current) && ti + 1 == tail.len() {
+        // Search subfolders with the same filename filter. Inno's *.* also
+        // matches files without an extension.
+        return parts
+            .last()
+            .is_some_and(|name| current == "*.*" || glob_match(current, name));
     }
     if recursive && is_wildcard(current) && ti + 1 < tail.len() {
         for end in (pi + 1)..=parts.len() {
@@ -519,7 +522,7 @@ impl Converter {
                 }
             }
             "defaultdirname" => {
-                self.default_dir = Some(map_default_dir(&value, &mut self.findings));
+                self.default_dir = Some((value, location));
             }
             "defaultgroupname" => {
                 self.findings.push(Finding::info(
@@ -532,6 +535,15 @@ impl Converter {
                     "lowest" | "none" | "lowestprivileges" => InstallScope::PerUser,
                     _ => InstallScope::PerMachine,
                 };
+            }
+            "privilegesrequiredoverridesallowed" => {
+                if !value.is_empty() {
+                    self.findings.push(Finding::manual(
+                        "inno.scope-overrides",
+                        "This draft uses the declared install scope. Review any scope override and confirm the folder used by an existing install.",
+                        Some(location),
+                    ));
+                }
             }
             "architecturesallowed" | "architecturesinstallin64bitmode" => {
                 match parse_architecture_list(&value) {
@@ -654,27 +666,60 @@ impl Converter {
     }
 }
 
-fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
+fn map_default_dir(
+    raw: &str,
+    scope: InstallScope,
+    location: &SourceLocation,
+    findings: &mut Vec<Finding>,
+) -> String {
     let value = raw.trim().replace('/', "\\");
     let lower = value.to_ascii_lowercase();
+    const LOCAL_APP_DATA_PREFIX: &str = "{localappdata}\\";
+    if lower
+        .strip_prefix(LOCAL_APP_DATA_PREFIX)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains(['{', '}']))
+    {
+        // Inno and AppWrap use the same non-roaming per-user folder.
+        return format!(
+            "{}{}",
+            LOCAL_APP_DATA_PREFIX,
+            &value[LOCAL_APP_DATA_PREFIX.len()..]
+        );
+    }
+    const AUTO_PF_PREFIX: &str = "{autopf}\\";
+    if scope == InstallScope::PerUser
+        && lower
+            .strip_prefix(AUTO_PF_PREFIX)
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains(['{', '}']))
+    {
+        findings.push(Finding::manual(
+            "inno.autopf-user-folder",
+            "The draft uses LocalAppData\\Programs for Inno's per-user Programs folder. Confirm this folder if Windows redirected it or the previous install used a different folder.",
+            Some(location.clone()),
+        ));
+        return format!(
+            "{{localappdata}}\\Programs\\{}",
+            &value[AUTO_PF_PREFIX.len()..]
+        );
+    }
     let (token, rest) = if lower.contains("{autopf}")
         || lower.contains("{commonpf}")
         || lower.contains("{pf}")
         || lower.contains("{pf32}")
     {
-        let split = value.find('\\').map(|index| index).unwrap_or(value.len());
+        let split = value.find('\\').unwrap_or(value.len());
         (
             "{programfiles}",
             value[split..].trim_start_matches('\\').to_string(),
         )
-    } else if let Some(_) = lower.strip_prefix("{userappdata}") {
+    } else if lower.strip_prefix("{userappdata}").is_some() {
         (
             "{localappdata}",
             value["{userappdata}".len()..]
                 .trim_start_matches('\\')
                 .to_string(),
         )
-    } else if let Some(_) = lower.strip_prefix("{commonappdata}") {
+    } else if lower.strip_prefix("{commonappdata}").is_some() {
         (
             "{programdata}",
             value["{commonappdata}".len()..]
@@ -687,7 +732,7 @@ fn map_default_dir(raw: &str, findings: &mut Vec<Finding>) -> String {
             format!("DefaultDirName '{value}' uses an unsupported constant; defaulting to {{programfiles}} — edit install.default_dir"),
             None,
         ));
-        let split = value.find('\\').map(|index| index).unwrap_or(value.len());
+        let split = value.find('\\').unwrap_or(value.len());
         (
             "{programfiles}",
             value[split..].trim_start_matches('\\').to_string(),
@@ -1454,12 +1499,12 @@ fn strip_cm(raw: &str) -> String {
 
 fn split_icon_name(raw: &str) -> Option<(ShortcutLocation, String)> {
     let value = raw.trim().replace('/', "\\");
-    let (folder, name) = match value.rfind('\\') {
-        Some(index) => (
+    let (folder, name) = {
+        let index = value.rfind('\\')?;
+        (
             value[..index].to_ascii_lowercase(),
             value[index + 1..].to_string(),
-        ),
-        None => return None,
+        )
     };
     let location = match folder.trim_matches('{').trim_end_matches('}') {
         "autoprograms" | "userprograms" | "commonprograms" | "group" => ShortcutLocation::StartMenu,
@@ -1521,7 +1566,7 @@ fn registry_value(value_type: &str, data: &str) -> Result<RegistryValue, String>
                 .chars()
                 .filter(|c| !c.is_whitespace() && *c != ',')
                 .collect();
-            if cleaned.len() % 2 != 0 {
+            if !cleaned.len().is_multiple_of(2) {
                 return Err("binary ValueData must have an even number of hex digits".into());
             }
             let bytes: Result<Vec<u8>, _> = (0..cleaned.len())
@@ -1684,7 +1729,7 @@ impl Converter {
                 ));
             }
         }
-        for (section, _) in project.sections.iter() {
+        for section in project.sections.keys() {
             let known = [
                 "setup",
                 "files",
@@ -1694,8 +1739,7 @@ impl Converter {
                 "registry",
                 "run",
             ]
-            .iter()
-            .any(|candidate| *candidate == section.as_str())
+            .contains(&section.as_str())
                 || FATAL_SECTIONS
                     .iter()
                     .any(|(name, _)| *name == section.as_str())
@@ -1838,8 +1882,13 @@ impl Converter {
         } else {
             self.identity.publisher.clone()
         };
+        // Inno's automatic folder depends on scope, not directive order.
+        let default_dir = self
+            .default_dir
+            .as_ref()
+            .map(|(raw, location)| map_default_dir(raw, self.scope, location, &mut findings));
         if self.scope == InstallScope::PerUser {
-            if let Some(dir) = &self.default_dir {
+            if let Some(dir) = &default_dir {
                 if dir.to_ascii_lowercase().starts_with("{programfiles}")
                     || dir.to_ascii_lowercase().starts_with("{autopf}")
                 {
@@ -1854,7 +1903,7 @@ impl Converter {
 
         let install = InstallOptions {
             default_scope: self.scope,
-            default_dir: self.default_dir.clone().unwrap_or_else(|| {
+            default_dir: default_dir.unwrap_or_else(|| {
                 if self.scope == InstallScope::PerMachine {
                     "{programfiles}\\App".to_string() // placeholder, flagged below
                 } else {
@@ -1923,10 +1972,8 @@ impl Converter {
         };
 
         // Stamp the license file captured earlier if any: handled per finding.
-        let mut findings = findings;
         // Validation gate — the manifest must be valid or the import cannot
         // be considered ready.
-        let mut manifest = manifest;
         let mut manifest_valid = true;
         if let Err(error) = manifest.validate() {
             manifest_valid = false;
@@ -1970,6 +2017,10 @@ impl Converter {
             converted: self.summary,
             manifest_valid,
             manifest: manifest_text,
+            installforge_review: None,
+            nsis_review: None,
+            wix_review: None,
+            advanced_installer_review: None,
             findings,
         }
     }

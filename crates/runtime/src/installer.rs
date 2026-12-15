@@ -26,7 +26,6 @@ use appwrap_core::telemetry::TelemetryStore;
 use appwrap_core::update::{check_local_feed, scan_local_feed, UpdateCheckResult};
 use appwrap_core::{error::IoContext, Error, Result, Version};
 
-use crate::migration;
 use crate::model::{
     EventSink, InstallEvent, InstallRequest, InstallSummary, LoadedInstaller, RuntimeContext,
     DRY_RUN_BANNER,
@@ -35,6 +34,12 @@ use crate::platform;
 use crate::policy;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::{self, IntegrationSnapshot};
+use crate::{backup_metadata, install_journal, migration};
+
+mod interactive_uninstall;
+mod uninstall_progress;
+pub use interactive_uninstall::{registered_user_uninstall_target, InteractiveUninstallTarget};
+pub use uninstall_progress::UninstallProgress;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
@@ -68,7 +73,14 @@ pub fn load_installer_with_reader(
     path: impl AsRef<Path>,
     trusted_keys: &[[u8; 32]],
 ) -> Result<(LoadedInstaller, ArchiveReader)> {
-    let path = path.as_ref();
+    let (loaded, reader, _) = load_verified_installer(path.as_ref(), trusted_keys)?;
+    Ok((loaded, reader))
+}
+
+fn load_verified_installer(
+    path: &Path,
+    trusted_keys: &[[u8; 32]],
+) -> Result<(LoadedInstaller, ArchiveReader, OverlayInfo)> {
     let overlay = read_overlay(path)?;
     let reader = ArchiveReader::open_overlay(path, &overlay)?;
     let manifest = reader.manifest().clone();
@@ -82,10 +94,11 @@ pub fn load_installer_with_reader(
             path: path.to_path_buf(),
             manifest,
             trusted,
-            key_id: overlay.key_id,
+            key_id: overlay.key_id.clone(),
             public_key: hex::encode(overlay.public_key.to_bytes()),
         },
         reader,
+        overlay,
     ))
 }
 
@@ -267,136 +280,128 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     )?;
     validate_install_root(&paths.root, &loaded.manifest)?;
     request.install_root = Some(paths.root.clone());
+    // Lock down per-machine state before the journal or receipt in it is
+    // trusted: a standard user can pre-create folders under %ProgramData%.
+    executor.secure_state(&paths)?;
     let _mutex = platform::acquire_instance_mutex(
         &loaded.manifest.package.id,
         scope == InstallScope::PerMachine,
     )?;
     let mut health = HealthMonitor::default();
     health.start();
-    let existing_journal = InstallJournal::load(paths.journal())?
-        .filter(|journal| !terminal_journal_matches(journal, &loaded.manifest.package.id, &paths));
-    let mut journal = match existing_journal {
-        Some(journal) => {
-            if !request.resume {
-                return Err(Error::Validation("an interrupted installation exists; choose Resume or roll back before installing again".into()));
-            }
-            if journal.app_id != loaded.manifest.package.id
-                || journal.version != loaded.manifest.package.version
-            {
-                return Err(Error::Validation(
-                    "the interrupted installation belongs to a different package or version".into(),
-                ));
-            }
-            journal
-        }
-        None => {
-            if request.resume {
-                return Err(Error::Validation(
-                    "no interrupted installation was found".into(),
-                ));
-            }
-            InstallJournal::new(
-                &loaded.manifest.package.id,
-                loaded.manifest.package.version.clone(),
-                policy::load_validated_receipt(
-                    &paths.receipt(),
-                    &loaded.manifest.package.id,
-                    None,
-                )?
-                .map(|receipt| receipt.version),
-                paths.root.clone(),
-                paths.staging.clone(),
-                paths.state.join("integration-before.json"),
-            )
-        }
-    };
-    if journal.install_root != paths.root
-        || journal.staging_root != paths.staging
-        || journal.registry_backup != paths.state.join("integration-before.json")
-    {
-        return Err(Error::Validation(
-            "the interrupted journal points to different recovery paths".into(),
-        ));
-    }
-    if request.resume {
-        transaction::validate_no_links(&journal.registry_backup)?;
-    }
-    let resumed_snapshot = if request.resume && journal.registry_backup.exists() {
-        Some(IntegrationSnapshot::load(&journal.registry_backup)?)
-    } else {
-        if request.resume
-            && !matches!(
-                journal.stage,
-                JournalStage::Prepared | JournalStage::Extracting
-            )
-        {
-            return Err(Error::Validation("the original integration snapshot is missing; recovery must be completed before resuming".into()));
-        }
-        None
-    };
-    let previous_receipt = if let Some(snapshot) = &resumed_snapshot {
-        if snapshot.arp.as_ref().map(|receipt| &receipt.version)
-            != journal.previous_version.as_ref()
-            || snapshot.arp.as_ref().is_some_and(|receipt| {
-                receipt.app_id != journal.app_id || receipt.install_root != paths.root
-            })
-        {
+    install_journal::reject_linked_path(&paths.journal())?;
+    install_journal::reject_linked_path(&paths.receipt())?;
+    let (native_receipt, native_receipt_bytes) =
+        policy::load_validated_receipt_bytes(&paths.receipt(), &loaded.manifest.package.id, None)?
+            .map_or((None, None), |(receipt, bytes)| {
+                (Some(receipt), Some(bytes))
+            });
+    let previous_version = native_receipt
+        .as_ref()
+        .map(|receipt| receipt.version.clone());
+    let mut journal = install_journal::select_attempt(
+        InstallJournal::load(paths.journal())?,
+        &paths,
+        native_receipt.as_ref(),
+        &loaded.manifest.package.id,
+        &loaded.manifest.package.version,
+        scope,
+        request.resume,
+    )?
+    .unwrap_or_else(|| {
+        InstallJournal::new(
+            &loaded.manifest.package.id,
+            loaded.manifest.package.version.clone(),
+            previous_version,
+            paths.root.clone(),
+            paths.staging.clone(),
+            paths.state.join("integration-before.json"),
+        )
+    });
+    // Resume must not turn a partially installed root into its own backup.
+    // The original snapshot, receipt bytes and uninstaller identity travel
+    // together in the version sidecar, independently of the live receipt.
+    let mut resumed_snapshot = None;
+    let mut resumed_bytes = None;
+    let mut root_backup = None;
+    let previous_receipt = if request.resume {
+        if migration_adoption.is_some() {
             return Err(Error::Validation(
-                "the original integration snapshot does not match the interrupted installation"
-                    .into(),
+                "A migration cannot resume without verifying its original installation.".into(),
             ));
         }
-        snapshot.arp.clone()
+        if let Some(version) = &journal.previous_version {
+            let backup = paths.version_backup(version);
+            install_journal::reject_linked_path(&backup)?;
+            if !backup.is_dir() {
+                return Err(Error::Validation(
+                    "The original upgrade backup is missing. AppWrap did not resume.".into(),
+                ));
+            }
+            let snapshot = backup_metadata::load(&backup)?;
+            let (prior, bytes) = backup_metadata::load_predecessor(&backup)?;
+            if prior.app_id != loaded.manifest.package.id
+                || prior.scope != scope.label()
+                || prior.install_root != paths.root
+                || !install_journal::same_recorded_version(&prior.version, version)
+                || snapshot.arp.as_ref().is_none_or(|receipt| {
+                    receipt.app_id != prior.app_id
+                        || receipt.scope != prior.scope
+                        || receipt.install_root != prior.install_root
+                        || receipt.uninstaller != prior.uninstaller
+                        || !install_journal::same_recorded_version(&receipt.version, version)
+                })
+            {
+                return Err(Error::Validation(
+                    "The saved upgrade and interrupted transaction do not match. Recovery files were preserved.".into(),
+                ));
+            }
+            resumed_snapshot = Some(snapshot);
+            resumed_bytes = Some(bytes);
+            root_backup = Some(backup);
+            Some(prior)
+        } else {
+            // An unreceipted directory may now contain user files. A journal
+            // alone cannot authorize deleting it during a failed retry.
+            if paths.root.try_exists().context(&paths.root)? || native_receipt.is_some() {
+                return Err(Error::Validation(
+                    "A new installation appeared at the interrupted destination. Review it before retrying.".into(),
+                ));
+            }
+            if !matches!(
+                journal.stage,
+                JournalStage::Prepared | JournalStage::Extracting
+            ) {
+                install_journal::reject_linked_path(&journal.registry_backup)?;
+                let snapshot = IntegrationSnapshot::load(&journal.registry_backup)?;
+                if snapshot.arp.is_some() {
+                    return Err(Error::Validation(
+                        "The interrupted install has an unexpected predecessor.".into(),
+                    ));
+                }
+                resumed_snapshot = Some(snapshot);
+            }
+            None
+        }
     } else {
         match &migration_adoption {
             // A verified CrimsonInstall installation is the "previous
             // installation" to upgrade: the folder is backed up before any
             // payload is written, exactly like an AppWrap-to-AppWrap upgrade.
             Some(candidate) => Some(candidate.previous_receipt(&loaded.manifest.package.id)),
-            None => {
-                policy::load_validated_receipt(&paths.receipt(), &loaded.manifest.package.id, None)?
-            }
+            None => native_receipt,
         }
     };
-    let root_existed = if request.resume {
-        journal.previous_version.is_some()
-    } else {
-        paths.root.exists()
-    };
-    let mut root_backup = None;
-    if request.resume && journal.previous_version.is_some() {
-        let backup = paths.version_backup(
-            journal
-                .previous_version
-                .as_ref()
-                .expect("checked previous version"),
-        );
-        if let Some(recorded) = journal
-            .recovery
-            .as_ref()
-            .and_then(|recovery| recovery.backup_path.as_ref())
-        {
-            if recorded != &backup {
-                return Err(Error::Validation(
-                    "the recovery backup does not match the journal's previous version".into(),
-                ));
-            }
-        }
-        transaction::validate_no_links(&backup)?;
-        if !backup.is_dir() || resumed_snapshot.is_none() {
-            return Err(Error::Validation("the original installation backup or integration snapshot is unavailable; refusing to replace it with the interrupted installation".into()));
-        }
-        root_backup = Some(backup);
-        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
-    } else if root_existed {
+    let root_existed = root_backup.is_some() || paths.root.exists();
+    let backup_version = if root_existed && !request.resume {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
             Error::Validation(
                 "the installation folder has no AppWrap receipt; refusing to overwrite it".into(),
             )
         })?;
-        if receipt.install_root != paths.root {
+        if receipt.install_root != paths.root || receipt.scope != scope.label() {
             return Err(Error::Validation(
-                "the existing receipt points to a different installation folder".into(),
+                "the existing receipt points to a different installation folder or scope".into(),
             ));
         }
         if !request.update && receipt.version == loaded.manifest.package.version {
@@ -404,19 +409,29 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 "this version is already installed; use update mode or uninstall it first".into(),
             ));
         }
-        // Eligibility is established before a new Prepared journal is written.
-        write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
+        Some(&receipt.version)
+    } else {
+        None
+    };
+    if root_backup.is_some() {
         stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
-        let backup = paths.version_backup(&receipt.version);
+    } else if let Some(version) = backup_version {
+        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+        let backup = paths.version_backup(version);
+        install_journal::reject_linked_path(&backup)?;
         if backup.exists() {
             executor.remove_dir_all(&backup)?;
         }
+        // Mark the new layout before copying. An interrupted new backup
+        // must not interpret an app's integration.json as legacy metadata.
+        backup_metadata::mark_pending(executor.as_ref(), &backup)?;
         profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
         root_backup = Some(backup);
     }
-    if !root_existed && !request.resume {
-        write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
-    }
+    // Keep the completed predecessor's journal if the request is refused,
+    // the app cannot stop, or the backup cannot be prepared. The install
+    // folder and registration have not changed before this point.
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
 
     executor.set_step("extract");
     sink.emit(InstallEvent::StepStarted {
@@ -438,16 +453,21 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         });
     }
     if let Err(error) = extraction_result {
-        // A new run has only staged files. A resumed run may already have a
-        // partial root, so restore its original snapshot and backup instead.
+        if request.resume {
+            // Retain the existing recovery record and its original backup.
+            return Err(error);
+        }
+        // Extraction only stages payload files; the install root has not
+        // been modified. Keep the predecessor and recovery files intact.
         return Err(
             match rollback_after_failure(
                 &paths,
                 root_existed,
                 root_backup.as_deref(),
                 &mut journal,
-                resumed_snapshot.as_ref(),
-                request.resume,
+                None,
+                false,
+                None,
                 Vec::new(),
                 sink,
                 executor.as_ref(),
@@ -459,9 +479,6 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             },
         );
     }
-    journal.stage = JournalStage::Integrating;
-    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
-
     let shortcuts = selected_shortcuts(
         &loaded.manifest,
         &runtime_context.evaluation,
@@ -479,7 +496,6 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             executor.as_ref(),
             &loaded.manifest,
             &plan,
-            &paths.root,
             scope,
             &shortcuts,
             &paths.state.join("ShortcutBackup"),
@@ -491,7 +507,19 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 &paths.state.join("integration-before.json"),
             )?;
             if let Some(backup) = &root_backup {
-                snapshot.save(executor.as_ref(), &backup.join("integration.json"))?;
+                backup_metadata::save(executor.as_ref(), backup, &snapshot)?;
+                if let (None, Some(receipt), Some(bytes)) = (
+                    &migration_adoption,
+                    &previous_receipt,
+                    native_receipt_bytes.as_deref(),
+                ) {
+                    backup_metadata::save_predecessor(
+                        executor.as_ref(),
+                        backup,
+                        bytes,
+                        &receipt.uninstaller,
+                    )?;
+                }
             }
             Ok(snapshot)
         })
@@ -506,6 +534,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 &mut journal,
                 None,
                 false,
+                None,
                 Vec::new(),
                 sink,
                 executor.as_ref(),
@@ -519,7 +548,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         }
     };
 
+    // Never mark integrations in progress until the rollback state is durable.
+    journal.stage = JournalStage::Integrating;
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     let mut completed_actions = Vec::new();
+    let mut receipt_committed = false;
     let result = (|| -> Result<InstallSummary> {
         let installed = install_files(
             executor.as_ref(),
@@ -582,7 +615,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
-            uninstaller: ensure_uninstaller(executor.as_ref(), &paths.state, &loaded)?,
+            uninstaller: ensure_uninstaller(
+                executor.as_ref(),
+                &paths.state,
+                &loaded.path,
+                &overlay,
+            )?,
             estimated_size: installed.1,
             component_ids: plan.components.iter().cloned().collect(),
             previous_version: previous_receipt
@@ -594,6 +632,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         };
         executor.register_arp(&receipt)?;
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
+        receipt_committed = true;
         // The AppWrap entry is now registered and the receipt written. Only
         // now may the superseded CrimsonInstall entry be retired and the
         // stale Uninstall.exe be renamed aside. A failure
@@ -686,6 +725,13 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 }
             }
         }
+        let prior_receipt_bytes = if request.resume {
+            resumed_bytes.as_deref()
+        } else if receipt_committed && root_existed && migration_adoption.is_none() {
+            native_receipt_bytes.as_deref()
+        } else {
+            None
+        };
         rollback_after_failure(
             &paths,
             root_existed,
@@ -693,6 +739,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             &mut journal,
             Some(&snapshot),
             true,
+            prior_receipt_bytes,
             rollback_failures,
             sink,
             executor.as_ref(),
@@ -736,6 +783,9 @@ fn extract_payload(
     // animates identically for live installs and dry-runs.
     let extracted =
         executor.extract_archive(&paths.staging, reader, cipher, &selected, &callback)?;
+    // Staged scripts, executables, and plugins run next (elevated for
+    // per-machine installs); refuse anything swapped in since extraction began.
+    executor.verify_staging(paths)?;
     health.record(
         HealthLevel::Good,
         "extract",
@@ -823,6 +873,7 @@ fn relative_destination(destination: &str) -> Result<String> {
     Ok(normalized)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_integrations(
     executor: &dyn InstallerExecutor,
     manifest: &PackageManifest,
@@ -1166,6 +1217,8 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
 /// root was modified (payload extraction only touches staging), so a
 /// healthy previous installation is left alone rather than pointlessly
 /// deleted and re-renamed.
+/// The prior native receipt lives outside the backed up install root and
+/// needs its own restore step once the replacement has committed.
 #[allow(clippy::too_many_arguments)]
 fn rollback_after_failure(
     paths: &InstallPaths,
@@ -1174,6 +1227,7 @@ fn rollback_after_failure(
     journal: &mut InstallJournal,
     snapshot: Option<&IntegrationSnapshot>,
     restore_files: bool,
+    prior_receipt_bytes: Option<&[u8]>,
     mut failed_steps: Vec<String>,
     sink: &dyn EventSink,
     executor: &dyn InstallerExecutor,
@@ -1185,6 +1239,24 @@ fn rollback_after_failure(
     if let Some(snapshot) = snapshot {
         if let Err(error) = snapshot.restore(executor) {
             failed_steps.push(format!("restore Windows integrations: {error}"));
+        }
+    }
+    if let Some(bytes) = prior_receipt_bytes {
+        let receipt_path = paths.receipt();
+        let restore_receipt = || -> Result<()> {
+            install_journal::reject_linked_path(&receipt_path)?;
+            executor.write_bytes(&receipt_path, bytes)?;
+            if !executor.mode().is_dry_run()
+                && fs::read(&receipt_path).context(&receipt_path)? != bytes
+            {
+                return Err(Error::Integrity(
+                    "The receipt does not match the previous installation after recovery.".into(),
+                ));
+            }
+            Ok(())
+        };
+        if let Err(error) = restore_receipt() {
+            failed_steps.push(format!("restore the previous install receipt: {error}"));
         }
     }
     if restore_files {
@@ -1237,6 +1309,8 @@ fn rollback_after_failure(
             ),
         });
     }
+    // Preserve version backups even on early failures. A retry must never
+    // discard evidence left by an earlier attempt.
     // Verify the restoration before recording success.
     let verified = if restore_files {
         if root_existed {
@@ -1257,7 +1331,7 @@ fn rollback_after_failure(
     if failed_steps.is_empty() {
         journal.stage = JournalStage::RolledBack;
         journal.recovery = None;
-        let _ = write_json_atomic(executor, &paths.journal(), journal);
+        write_json_atomic(executor, &paths.journal(), journal)?;
         sink.emit(InstallEvent::Log {
             level: "info".into(),
             message: "Recovery complete: the previous installation was restored.".into(),
@@ -1304,6 +1378,39 @@ pub fn uninstall(
     dry_run: bool,
     sink: &dyn EventSink,
 ) -> Result<UninstallSummary> {
+    uninstall_inner(app_id, scope, silent, dry_run, sink, None)
+}
+
+/// Progress is used only by the explicit, confirmed desktop uninstaller.
+/// It never adds events to the CLI or grants a new scope or destination.
+pub fn uninstall_with_progress(
+    app_id: &str,
+    sink: &dyn EventSink,
+    observer: &dyn Fn(UninstallProgress),
+) -> Result<UninstallSummary> {
+    if ExecutionMode::for_request(false).is_dry_run() {
+        return Err(Error::Validation(
+            "The demo installer cannot remove files.".into(),
+        ));
+    }
+    uninstall_inner(
+        app_id,
+        InstallScope::PerUser,
+        false,
+        false,
+        sink,
+        Some(observer),
+    )
+}
+
+fn uninstall_inner(
+    app_id: &str,
+    scope: InstallScope,
+    _silent: bool,
+    dry_run: bool,
+    sink: &dyn EventSink,
+    observer: Option<&uninstall_progress::Observer<'_>>,
+) -> Result<UninstallSummary> {
     let mode = ExecutionMode::for_request(dry_run);
     let executor = from_mode(mode);
     executor.set_step("uninstall");
@@ -1317,90 +1424,103 @@ pub fn uninstall(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let (loaded, reader) = load_installer_with_reader(&installer, &[])?;
+    let (loaded, reader, overlay) = load_verified_installer(&installer, &[])?;
     if loaded.manifest.package.id != app_id {
         return Err(Error::Validation(
             "uninstall app id does not match this installer".into(),
         ));
     }
+    // This narrow prototype protects the verified per-user path first.
+    // Until state and ownership can both be authenticated read-only, do
+    // not read a per-machine receipt or change machine state here.
+    if scope == InstallScope::PerMachine {
+        return Err(Error::Validation(
+            "AppWrap cannot yet prove uninstall file ownership for an all-users install. No files were removed.".into(),
+        ));
+    }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
-    let mut paths = paths;
-    let receipt: InstallReceipt = policy::load_validated_receipt(
+    let _mutex = platform::acquire_instance_mutex(app_id, false)?;
+    install_journal::reject_linked_path(&paths.receipt())?;
+    let (receipt, receipt_bytes) = policy::load_validated_receipt_bytes(
         &paths.receipt(),
         app_id,
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    paths.root = receipt.install_root.clone();
-    validate_removal_root(&paths.root)?;
-    transaction::validate_no_links(&paths.root)?;
-    let receipt_identity = if dry_run {
-        None
-    } else {
-        Some(state_file_identity(&paths.receipt())?)
-    };
-    let journal_identity = if !dry_run {
-        transaction::validate_no_links(&paths.journal())?;
-        match InstallJournal::load(paths.journal())? {
-            Some(journal) if terminal_journal_matches(&journal, app_id, &paths) => {
-                Some(state_file_identity(&paths.journal())?)
-            }
-            Some(_) => {
-                return Err(Error::Validation(
-                    "unfinished recovery must be resolved before uninstalling".into(),
-                ))
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
-    if let Some(executable) = &loaded.manifest.package.main_executable {
-        executor.stop_application_processes(executable, &paths.root)?;
+    if receipt.scope != scope.label() || receipt.install_root != paths.root {
+        return Err(Error::Validation(
+            "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
+        ));
     }
-    let request = InstallRequest {
-        silent,
-        approved_actions: loaded
-            .manifest
-            .actions
-            .iter()
-            .map(|action| action.id.clone())
-            .collect(),
-        ..InstallRequest::default()
+    verify_registered_uninstaller(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
+    install_journal::reject_linked_path(&paths.root)?;
+    install_journal::reject_linked_path(&paths.staging)?;
+    let receipt_identity = (
+        receipt_bytes.len() as u64,
+        appwrap_core::integrity::sha256(&receipt_bytes),
+    );
+    install_journal::reject_linked_path(&paths.journal())?;
+    let journal_identity = match fs::read(paths.journal()) {
+        Ok(bytes) => {
+            let journal: InstallJournal = serde_json::from_slice(&bytes)?;
+            if !terminal_journal_matches(&journal, app_id, &paths) {
+                return Err(Error::Validation(
+                    "Resolve unfinished recovery before uninstalling. No files were removed."
+                        .into(),
+                ));
+            }
+            install_journal::select_attempt(
+                Some(journal),
+                &paths,
+                Some(&receipt),
+                app_id,
+                &receipt.version,
+                scope,
+                false,
+            )?;
+            Some((bytes.len() as u64, appwrap_core::integrity::sha256(&bytes)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context(paths.journal()),
     };
-    let mut context = runtime_context()?.evaluation;
-    context.per_machine = scope == InstallScope::PerMachine;
-    let selected = receipt.component_ids.iter().cloned().collect();
-    let plan = create_plan(&loaded.manifest, &context, Some(&selected))?;
-    let staging = paths.staging.clone();
-    let has_uninstall_actions = loaded
+    validate_removal_root(&paths.root)?;
+    if loaded
         .manifest
         .actions
         .iter()
-        .any(|action| matches!(action.phase, ActionPhase::Uninstall | ActionPhase::Both));
-    if !dry_run && has_uninstall_actions && !staging.exists() {
-        return Err(Error::message(
-            "uninstall assets are unavailable; restore the original installer before uninstalling",
+        .any(|action| matches!(action.phase, ActionPhase::Uninstall | ActionPhase::Both))
+    {
+        return Err(Error::Validation(
+            "This package uses uninstall actions that AppWrap cannot verify. No files were removed.".into(),
         ));
     }
-    let _ = run_actions(
-        executor.as_ref(),
+    let selected = receipt
+        .component_ids
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let plan = create_plan(
         &loaded.manifest,
-        &plan,
-        &staging,
-        ActionPhase::Uninstall,
-        &request,
-        sink,
+        &runtime_context()?.evaluation,
+        Some(&selected),
     )?;
+    let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory)?;
+    if let Some(executable) = &loaded.manifest.package.main_executable {
+        executor.stop_application_processes(executable, &paths.root)?;
+    }
+    // Unverified uninstall actions were refused above. No staging directory
+    // is needed to remove the verified inventory.
     for shortcut in &loaded.manifest.install.shortcuts {
-        let path = transaction::shortcut_path(
+        // Uninstall's existing proof of the selected target remains. Only
+        // install snapshot planning may proceed before that target exists.
+        platform::resolve_target(
             &paths.root,
-            shortcut,
-            scope,
+            &shortcut.target,
             &loaded.manifest.package.version,
             platform::architecture(),
         )?;
+        let path = platform::shortcut_path(shortcut, scope)?;
         executor.remove_shortcut(&path)?;
     }
     for entry in loaded
@@ -1434,23 +1554,31 @@ pub fn uninstall(
     {
         let _ = executor.remove_firewall(rule);
     }
-    let removed_files = remove_owned_install_files(
+    let removed_files = uninstall_progress::remove_owned_files(
         executor.as_ref(),
-        &loaded.manifest,
-        &plan,
-        &context,
         &paths.root,
-        &reader,
-        sink,
+        proof.files,
+        dry_run,
+        observer,
     )?;
+    for directory in proof.directories {
+        let metadata = fs::symlink_metadata(&directory).context(&directory)?;
+        if !metadata.is_dir() || crate::uninstall_ownership::is_reparse(&metadata) {
+            return Err(Error::Validation(
+                "An install folder changed since verification. AppWrap stopped before removing it."
+                    .into(),
+            ));
+        }
+        // A newly created file prevents removal. Do not recursively delete
+        // the target after a successful preflight.
+        executor.remove_empty_dir(&directory)?;
+    }
     executor.remove_arp(app_id, scope)?;
     let (retained_state, cleanup_warnings) = cleanup_uninstall_state(
         executor.as_ref(),
         &paths,
-        &receipt,
         &reader,
-        &loaded.path,
-        receipt_identity.as_ref(),
+        &receipt_identity,
         journal_identity.as_ref(),
     )?;
     for warning in &cleanup_warnings {
@@ -1532,18 +1660,52 @@ pub fn rollback_to(
         ));
     }
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
+    // Backups are copied back into the install root; secure them first.
+    executor.secure_state(&paths)?;
+    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     let source = paths.version_backup(target);
+    install_journal::reject_linked_path(&source)?;
     if !source.is_dir() {
         return Err(Error::message(
             "the requested rollback version is not available locally",
         ));
     }
     let mut paths = paths;
-    let mut receipt: InstallReceipt =
+    install_journal::reject_linked_path(&paths.receipt())?;
+    let receipt: InstallReceipt =
         policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
             .ok_or_else(|| Error::message("installation receipt not found"))?;
     paths.root = receipt.install_root.clone();
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    install_journal::reject_linked_path(&paths.root)?;
+    // Prove the metadata belongs to this backup before closing an app or
+    // touching its files. Pending or invalid new metadata cannot fall back.
+    let snapshot = backup_metadata::load(&source)?;
+    if receipt.scope != scope.label()
+        || !snapshot.arp.as_ref().is_some_and(|prior| {
+            prior.app_id == app_id
+                && prior.scope == scope.label()
+                && prior.install_root == paths.root
+                && install_journal::same_recorded_version(&prior.version, target)
+        })
+    {
+        return Err(Error::Validation(
+            "The version backup does not match this installation. AppWrap did not start rollback."
+                .into(),
+        ));
+    }
+    // Require the earlier receipt and uninstaller before changing anything, so
+    // a rollback never leaves the two versions' records mixed.
+    let (prior, prior_bytes) = backup_metadata::load_predecessor(&source)?;
+    if prior.app_id != app_id
+        || prior.scope != scope.label()
+        || prior.install_root != paths.root
+        || !install_journal::same_recorded_version(&prior.version, target)
+    {
+        return Err(Error::Validation(
+            "The saved receipt does not match this installation. AppWrap did not start rollback."
+                .into(),
+        ));
+    }
     let installer = std::env::current_exe().map_err(|source| Error::Io {
         path: PathBuf::from("current_exe"),
         source,
@@ -1566,13 +1728,20 @@ pub fn rollback_to(
         let _ = executor.rename(&failed, &paths.root);
         return Err(error);
     }
-    let snapshot = IntegrationSnapshot::load(&source.join("integration.json"))?;
+    executor.write_bytes(&paths.receipt(), &prior_bytes)?;
+    executor.register_arp(&prior)?;
+    // Last, so the earlier Installed Apps values win over the generic ones.
     snapshot.restore(executor.as_ref())?;
-    receipt.version = target.clone();
-    receipt.previous_version = Some(current.clone());
-    receipt.rollback_available = false;
-    write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
-    executor.register_arp(&receipt)?;
+    let mut journal = InstallJournal::new(
+        app_id,
+        prior.version.clone(),
+        Some(current.clone()),
+        paths.root.clone(),
+        paths.staging.clone(),
+        paths.state.join("integration-before.json"),
+    );
+    journal.stage = JournalStage::Complete;
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     if failed.exists() {
         let _ = executor.remove_dir_all(&failed);
     }
@@ -1951,66 +2120,120 @@ fn stop_for_update(
     Ok(())
 }
 
+fn registered_uninstaller_path(state: &Path, overlay: &OverlayInfo) -> PathBuf {
+    // A same-version rebuild is a different package, even with the same
+    // signing key. The signed message includes runtime, archive, and manifest.
+    let mut identity = overlay.signature_message();
+    identity.extend_from_slice(overlay.public_key.as_bytes());
+    identity.extend_from_slice(&overlay.signature.to_bytes());
+    identity.extend_from_slice(overlay.key_id.as_bytes());
+    let hash = appwrap_core::integrity::sha256(&identity);
+    state.join(format!("uninstall-{}.exe", hex::encode(&hash[..16])))
+}
+
+fn verify_registered_uninstaller(
+    running: &Path,
+    state: &Path,
+    recorded: &Path,
+    overlay: &OverlayInfo,
+) -> Result<()> {
+    let refuse = || {
+        Error::Validation(
+            "This is not the recorded uninstaller for this installation. Use Installed Apps to remove it. No files were removed."
+                .into(),
+        )
+    };
+    let expected = registered_uninstaller_path(state, overlay);
+    // Never resolve an arbitrary path supplied by a receipt. The expected
+    // image derives from the default state directory and the verified package.
+    if recorded != expected {
+        return Err(refuse());
+    }
+    let state_meta = fs::symlink_metadata(state).map_err(|_| refuse())?;
+    let entry = fs::symlink_metadata(&expected).map_err(|_| refuse())?;
+    if !state_meta.is_dir()
+        || crate::uninstall_ownership::is_reparse(&state_meta)
+        || !entry.is_file()
+        || crate::uninstall_ownership::is_reparse(&entry)
+        || fs::canonicalize(running).map_err(|_| refuse())?
+            != fs::canonicalize(&expected).map_err(|_| refuse())?
+    {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
 fn ensure_uninstaller(
     executor: &dyn InstallerExecutor,
     state: &Path,
-    loaded: &LoadedInstaller,
+    installer: &Path,
+    expected: &OverlayInfo,
 ) -> Result<PathBuf> {
-    let current = &loaded.path;
-    let source_hash = appwrap_core::integrity::sha256_file(current)?;
-    let destination = uninstaller_destination(state, &source_hash);
+    // Keep the prior receipt's image intact even for a same-version rebuild.
+    // Reuse only after checking the complete signed identity.
+    let destination = registered_uninstaller_path(state, expected);
     if executor.mode().is_dry_run() {
-        if current != &destination {
-            executor.copy_file(current, &destination)?;
-        }
+        executor.copy_file(installer, &destination)?;
         return Ok(destination);
     }
-    transaction::validate_no_links(current)?;
-    let verified = load_installer(current, &[parse_public_key(&loaded.public_key)?.to_bytes()])?;
-    if !verified.trusted
-        || verified.key_id != loaded.key_id
-        || serde_json::to_vec(&verified.manifest)? != serde_json::to_vec(&loaded.manifest)?
-    {
-        return Err(Error::Integrity(
-            "the verified source installer changed before uninstaller preparation".into(),
-        ));
-    }
-    if current != &destination {
+
+    let matches_package = |path: &Path| -> Result<()> {
+        let actual = read_overlay(path)?;
+        if actual.runtime_hash != expected.runtime_hash
+            || actual.archive_hash != expected.archive_hash
+            || actual.manifest_hash != expected.manifest_hash
+            || actual.public_key != expected.public_key
+            || actual.signature != expected.signature
+            || actual.key_id != expected.key_id
+        {
+            return Err(Error::Integrity(
+                "The uninstaller copy does not match the verified installer package.".into(),
+            ));
+        }
+        Ok(())
+    };
+    let verified_existing = || -> Result<bool> {
+        use std::os::windows::fs::MetadataExt;
+
         match fs::symlink_metadata(&destination) {
-            Ok(_) => {
-                transaction::validate_no_links(&destination)?;
-                if appwrap_core::integrity::sha256_file(&destination)? != source_hash {
-                    return Err(Error::Integrity(
-                        "an immutable uninstaller path contains different bytes".into(),
+            Ok(metadata) => {
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if !metadata.is_file()
+                    || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                {
+                    return Err(Error::Validation(
+                        "An existing uninstaller is not a regular file.".into(),
                     ));
                 }
+                matches_package(&destination)?;
+                Ok(true)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                executor.copy_file(current, &destination)?
-            }
-            Err(error) => {
-                return Err(Error::Io {
-                    path: destination,
-                    source: error,
-                })
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).context(&destination),
         }
+    };
+    if verified_existing()? {
+        return Ok(destination);
     }
-    if appwrap_core::integrity::sha256_file(current)? != source_hash
-        || appwrap_core::integrity::sha256_file(&destination)? != source_hash
-    {
-        return Err(Error::Integrity(
-            "uninstaller does not match the verified source installer".into(),
-        ));
+
+    // The install mutex remains held across the check and publish. A failed
+    // copy or verification cannot replace an image referenced by an old receipt.
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pending = state.join(format!(".uninstall-{}-{sequence}.exe", std::process::id()));
+    executor.copy_file(installer, &pending)?;
+    let publish = matches_package(&pending).and_then(|()| {
+        if verified_existing()? {
+            executor.remove_file(&pending)
+        } else {
+            executor.rename(&pending, &destination)
+        }
+    });
+    if let Err(error) = publish {
+        let _ = executor.remove_file(&pending);
+        return Err(error);
     }
     Ok(destination)
-}
-
-fn uninstaller_destination(state: &Path, source_hash: &[u8; 32]) -> PathBuf {
-    state
-        .join("Uninstallers")
-        .join(hex::encode(source_hash))
-        .join("uninstall.exe")
 }
 
 type StateFileIdentity = (u64, [u8; 32]);
@@ -2049,14 +2272,11 @@ fn remove_verified_state_file(
     executor.remove_file(path)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn cleanup_uninstall_state(
     executor: &dyn InstallerExecutor,
     paths: &InstallPaths,
-    receipt: &InstallReceipt,
     reader: &ArchiveReader,
-    running_installer: &Path,
-    receipt_identity: Option<&StateFileIdentity>,
+    receipt_identity: &StateFileIdentity,
     journal_identity: Option<&StateFileIdentity>,
 ) -> Result<(Vec<PathBuf>, Vec<String>)> {
     if executor.mode().is_dry_run() {
@@ -2128,31 +2348,11 @@ fn cleanup_uninstall_state(
     if let Err(error) = attempt {
         failures.push(error.to_string());
     }
-    let uninstaller = &receipt.uninstaller;
-    if !uninstaller.starts_with(&paths.state)
-        || uninstaller
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
-    {
-        failures.push("uninstaller state path is outside its owned state directory".into());
-    } else if platform::normalize_image_path(uninstaller)
-        == platform::normalize_image_path(running_installer)
-    {
-        warnings.push(format!(
-            "Running uninstaller retained until a separate reviewed cleanup: {}",
-            uninstaller.display()
-        ));
-    } else {
-        match state_file_identity(running_installer)
-            .and_then(|identity| remove_verified_state_file(executor, uninstaller, &identity))
-        {
-            Ok(()) => {}
-            Err(error) => failures.push(error.to_string()),
-        }
-    }
+    // The earlier identity check requires the registered uninstaller to
+    // be this running image. Never delete it or a receipt-provided path.
     if failures.is_empty() {
         for (path, identity) in [
-            (paths.receipt(), receipt_identity),
+            (paths.receipt(), Some(receipt_identity)),
             (paths.journal(), journal_identity),
         ] {
             if let Some(identity) = identity {
@@ -2167,14 +2367,8 @@ fn cleanup_uninstall_state(
         paths.state.join("ShortcutBackup"),
         paths.logs.clone(),
         paths.rollback.clone(),
-        paths.state.join("Uninstallers"),
         paths.state.clone(),
     ]);
-    if uninstaller.starts_with(&paths.state) {
-        if let Some(parent) = uninstaller.parent() {
-            directories.insert(parent.to_path_buf());
-        }
-    }
     let mut directories: Vec<_> = directories.into_iter().collect();
     directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     for directory in directories {
@@ -2249,93 +2443,6 @@ fn terminal_journal_matches(journal: &InstallJournal, app_id: &str, paths: &Inst
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn remove_owned_install_files(
-    executor: &dyn InstallerExecutor,
-    manifest: &PackageManifest,
-    plan: &InstallPlan,
-    context: &appwrap_core::EvaluationContext,
-    root: &Path,
-    reader: &ArchiveReader,
-    sink: &dyn EventSink,
-) -> Result<usize> {
-    let mut count = 0usize;
-    let mut directories = BTreeSet::new();
-    let archive: BTreeMap<_, _> = reader
-        .entries()
-        .iter()
-        .map(|entry| (entry.path.as_str(), entry))
-        .collect();
-    for file in &plan.files {
-        if !manifest.file_is_selected(file, &plan.components, context) {
-            continue;
-        }
-        let destination = destination_root(root, &file.destination)?;
-        // External data roots are not part of uninstall's program-file scope.
-        if destination != root {
-            continue;
-        }
-        let target =
-            appwrap_core::archive::safe_join(root, &relative_destination(&file.destination)?)?;
-        transaction::validate_no_links(&target)?;
-        let archive_path = payload_archive_path(&file.destination)?;
-        let entry = archive.get(archive_path.as_str()).ok_or_else(|| {
-            Error::Integrity("installed file has no matching archive entry".into())
-        })?;
-        if executor.mode().is_dry_run() {
-            executor.remove_file(&target)?;
-            continue;
-        }
-        let metadata = match fs::symlink_metadata(&target) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(Error::Io {
-                    path: target,
-                    source: error,
-                })
-            }
-        };
-        if !metadata.is_file()
-            || metadata.len() != entry.full_size
-            || appwrap_core::integrity::sha256_file(&target)? != entry.file_hash
-        {
-            sink.emit(InstallEvent::Log {
-                level: "warning".into(),
-                message: format!("Preserved changed installed file: {}", target.display()),
-            });
-            continue;
-        }
-        executor.remove_file(&target)?;
-        count += 1;
-        for directory in target.parent().into_iter().flat_map(Path::ancestors) {
-            if !directory.starts_with(root) {
-                break;
-            }
-            directories.insert(directory.to_path_buf());
-        }
-    }
-    // Non-recursive removal cannot consume a newly created user file.
-    let mut directories: Vec<_> = directories.into_iter().collect();
-    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    for directory in directories {
-        transaction::validate_no_links(&directory)?;
-        match fs::remove_dir(&directory) {
-            Ok(()) => {}
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
-            Err(error) => {
-                return Err(Error::Io {
-                    path: directory,
-                    source: error,
-                })
-            }
-        }
-    }
-    Ok(count)
-}
-
 fn read_overlay(path: &Path) -> Result<OverlayInfo> {
     appwrap_core::archive::read_overlay(path)
 }
@@ -2354,25 +2461,6 @@ mod recovery_eligibility_tests {
         ));
         fs::create_dir(&path).unwrap();
         path
-    }
-    #[test]
-    fn different_installer_versions_never_share_uninstaller_bytes() {
-        let root = owned_fixture_directory("uninstaller-identities");
-        let old = uninstaller_destination(&root, &appwrap_core::integrity::sha256(b"v1"));
-        let new = uninstaller_destination(&root, &appwrap_core::integrity::sha256(b"v2"));
-        assert_ne!(old, new);
-        fs::create_dir_all(old.parent().unwrap()).unwrap();
-        fs::create_dir_all(new.parent().unwrap()).unwrap();
-        fs::write(&old, b"v1").unwrap();
-        fs::write(&new, b"v2").unwrap();
-        // Even when v2 fails later, its preparation cannot alter v1's ARP target.
-        assert_eq!(fs::read(&old).unwrap(), b"v1");
-        fs::remove_file(&old).unwrap();
-        fs::remove_file(&new).unwrap();
-        fs::remove_dir(old.parent().unwrap()).unwrap();
-        fs::remove_dir(new.parent().unwrap()).unwrap();
-        fs::remove_dir(root.join("Uninstallers")).unwrap();
-        fs::remove_dir(root).unwrap();
     }
     #[test]
     fn state_cleanup_refuses_modified_bytes_and_leaves_unknown_content() {

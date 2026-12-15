@@ -683,7 +683,7 @@
     studio.workspace?.resetTimeline();
     state.fileBodies = {}; state.manifest = null; state.virtualPreview = null;
     for (const id of ['source-root', 'output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
-    $('key-id').value = 'appwrap'; $('overwrite-output').checked = false;
+    $('key-id').value = 'release'; $('overwrite-output').checked = false;
     $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
     $('build-stage').textContent = 'Ready when you are.';
     $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
@@ -692,14 +692,16 @@
     $('build-progress').value = 0;
     renderSourceTree(); updateFileOptions();
   }
-  const portableFields = { sourceRoot: 'paf-folder', appIcon: 'paf-icon', pngIcons: 'paf-png-icons', leftPane: 'paf-banner', installerIcon: 'paf-installer-icon', toolchainRoot: 'paf-tools', toolPins: 'paf-tool-pins', output: 'paf-output', launcherIni: 'paf-launcher-ini', installerIni: 'paf-installer-ini' };
+  const portableFields = { sourceRoot: 'paf-folder', appIcon: 'paf-icon', pngIcons: 'paf-png-icons', leftPane: 'paf-banner', installerIcon: 'paf-installer-icon', output: 'paf-output', launcherIni: 'paf-launcher-ini', installerIni: 'paf-installer-ini' };
+  const localTools = { toolchainRoot: 'paf-tools', toolPins: 'paf-tool-pins' };
   function portableConfiguration() {
-    return { ...Object.fromEntries(Object.entries(portableFields).map(([key, id]) => [key, $(id)?.value || ''])), outputMode: studio.portableMode || 'setup' };
+    return { ...Object.fromEntries(Object.entries({ ...portableFields, ...localTools }).map(([key, id]) => [key, $(id)?.value || ''])), outputMode: studio.portableMode || 'setup' };
   }
   function setPortableConfiguration(value) {
+    for (const id of Object.values(localTools)) $(id).value = '';
     for (const [key, id] of Object.entries(portableFields)) if ($(id)) $(id).value = typeof value?.[key] === 'string' ? value[key] : '';
     setOutputMode(['setup', 'paf', 'both'].includes(value?.outputMode) ? value.outputMode : 'setup', false);
-    if ($('paf-readiness-status')) $('paf-readiness-status').textContent = 'Configuration saved; readiness has not been checked.';
+    if ($('paf-readiness-status')) $('paf-readiness-status').textContent = 'Readiness has not been checked. Set trusted tools and pins locally before building.';
   }
   function setOutputMode(mode, navigate = true) {
     studio.portableMode = mode;
@@ -748,7 +750,11 @@
     try {
       await validateManifest(true);
       if (!unchanged() || !state.manifest) throw new Error('Project settings changed or validation failed. Review the build again.');
+      if (config.toolPins.length > 1024 * 1024 || config.pngIcons.length > 1024 * 1024) throw new Error('Build JSON exceeds the 1 MiB editor limit.');
       const pins = config.toolPins.trim() ? JSON.parse(config.toolPins) : {};
+      if (!pins?.installerToolchain?.root || (config.launcherIni && !pins.launcherToolchain?.root)) {
+        throw new Error('Supply trusted local Installer pins and, for Launcher.ini, Launcher pins. Projects cannot authorize tools.');
+      }
       const pngIcons = config.pngIcons.trim() ? JSON.parse(config.pngIcons) : [];
       const outputs = [config.output, ...(mode === 'both' ? [setupDraft.output] : [])];
       if (outputs.some((path) => typeof path !== 'string' || !path.trim())) throw new Error('Choose every output destination first.');
@@ -2093,9 +2099,9 @@
     studio.initialized = true;
     $('start-from-folder')?.addEventListener('click', startFromFolder);
     for (const mode of ['setup', 'paf', 'both']) $(`output-mode-${mode}`)?.addEventListener('click', () => setOutputMode(mode));
-    for (const id of Object.values(portableFields)) $(id)?.addEventListener('input', () => {
+    for (const id of Object.values({ ...portableFields, ...localTools })) $(id)?.addEventListener('input', () => {
       $('paf-readiness-status').textContent = 'Settings changed. Check offline readiness again.';
-      markUnsaved();
+      if (!Object.values(localTools).includes(id)) markUnsaved();
       updateGuidance();
     });
     $('paf-readiness')?.addEventListener('click', checkPortableReadiness);

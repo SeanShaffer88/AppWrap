@@ -12,6 +12,8 @@ Download the Windows setup or portable edition of **AppWrap itself**. In 1.13.0,
 
 **First installer:** Open a starter project, add your app files, and choose **Build installer**. Test the result before distributing it.
 
+**Studio needs Microsoft Edge WebView2 Runtime.** If Studio cannot open, install or repair the runtime, then open AppWrap again. For an offline PC, get the x64 [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) on a PC with internet access. The AppWrap CLI and MCP server do not need WebView2.
+
 ## Screenshots
 
 ![AppWrap showing Basic and Expert modes over the setup editor](docs/screenshots/appwrap-1.13.0-first-launch.png)

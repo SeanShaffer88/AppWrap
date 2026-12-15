@@ -1,0 +1,164 @@
+/* AppWrap house palette: painted metal, clear edges, and recessed fields.
+   Studio and generated Setup use the existing token API. The opt-in
+   Uninstaller takes the same tokens without importing the Studio layout. */
+:root {
+  color-scheme: light;
+  --bg: #e8eef4;
+  --bg-2: #d5e1eb;
+  --face: #e0e9f1;
+  --face-2: #edf3f8;
+  --panel: #f9fbfd;
+  --panel-2: #edf3f8;
+  --panel-3: #dce7f0;
+  --sunken: #ffffff;
+  --sunken-2: #eff5fa;
+  --border: #b4c5d4;
+  --border-strong: #637f97;
+  --border-input: #657f94;
+  --text: #162c3f;
+  --text-muted: #40596d;
+  --text-faint: #506477;
+  --amber: #005a94;
+  --amber-hover: #135681;
+  --amber-active: #08456e;
+  --amber-soft: #deedf8;
+  --amber-faint: #eaf3fa;
+  --amber-text: #ffffff;
+  --teal: #12602e;
+  --teal-hover: #0d4b23;
+  --teal-soft: #e7f4e9;
+  --danger: #a12232;
+  --danger-soft: #fae9ec;
+  --warning: #725002;
+  --warning-soft: #fff1ca;
+  --info: #005a94;
+  --info-soft: #e4eff9;
+  --terminal: #fbfdff;
+  --terminal-text: #162c3f;
+  --row-selected: #d2e6f6;
+  --row-selected-strong: #104f79;
+  --selection-text: #152f46;
+  --stage-active-bg: #d8eafa;
+  --stage-active-border: #719abc;
+  --stage-active-text: #123f63;
+  --stage-active-desc: #30516d;
+  --focus: #005894;
+  --shadow: 0 8px 28px #24384d40;
+  --elevation: inset 0 1px 0 #ffffff, 0 2px 5px #2d455122;
+  --edge-glint: #ffffff;
+  --recess: inset 0 1px 3px #253d5433;
+  --control-top: #fbfdff;
+  --control-bottom: #dbe8f3;
+  --primary-top: #19689c;
+  --primary-bottom: #0b4e7b;
+  --primary-edge: #073350;
+  --success-fill: #176334;
+  --danger-fill: #a32638;
+  --warning-fill: #8a5a00;
+  --scrim: #172d46;
+  --scroll-thumb: #9eb1c2;
+  --scroll-thumb-hover: #7d99b0;
+  --seam: #a9becd;
+  --chrome-gradient: linear-gradient(#f8fbfe, var(--face));
+  --control-gradient: linear-gradient(var(--control-top), var(--control-bottom));
+  --primary-gradient: linear-gradient(var(--primary-top), var(--primary-bottom));
+  --mono: 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace;
+  --radius: 3px;
+  --radius-sm: 2px;
+
+  /* Public JSON/CSS token names remain available. */
+  --surface: var(--panel);
+  --surface-raised: var(--panel-2);
+  --surface-sunken: var(--sunken);
+  --accent: var(--system-accent, var(--amber));
+  --accent-hover: var(--amber-hover);
+  --accent-text: var(--amber-text);
+  --accent-button: var(--amber);
+  --success: var(--teal);
+  --selection: var(--row-selected);
+  --highlight: transparent;
+  --shadow-legacy: #24384d40;
+}
+
+:root[data-color-mode="dark"] {
+  color-scheme: dark;
+  --bg: #18232d;
+  --bg-2: #293b4a;
+  --face: #202e3a;
+  --face-2: #293b4a;
+  --panel: #253644;
+  --panel-2: #2d4252;
+  --panel-3: #344c5e;
+  --sunken: #16222d;
+  --sunken-2: #1d2c38;
+  --border: #526a7e;
+  --border-strong: #839db1;
+  --border-input: #7e9cb4;
+  --text: #edf5fc;
+  --text-muted: #c4d7e7;
+  --text-faint: #b5cadc;
+  --amber: #a1d7ff;
+  --amber-hover: #b9e4ff;
+  --amber-active: #ceecff;
+  --amber-soft: #334e64;
+  --amber-faint: #2c465c;
+  --amber-text: #ffffff;
+  --teal: #9bddae;
+  --teal-hover: #adf1c0;
+  --teal-soft: #233e32;
+  --danger: #ffb3bf;
+  --danger-soft: #4a2630;
+  --warning: #ffdb91;
+  --warning-soft: #483a23;
+  --info: #a1d7ff;
+  --info-soft: #2b465e;
+  --terminal: #16222d;
+  --terminal-text: #edf5fc;
+  --row-selected: #355572;
+  --row-selected-strong: #1e587f;
+  --selection-text: #f1f8ff;
+  --stage-active-bg: #304b62;
+  --stage-active-border: #86aecb;
+  --stage-active-text: #e6f4ff;
+  --stage-active-desc: #c7dff1;
+  --focus: #a1d7ff;
+  --shadow: 0 8px 28px #00000070;
+  --elevation: inset 0 1px 0 #567184, 0 2px 5px #00000065;
+  --edge-glint: #567184;
+  --recess: inset 0 1px 3px #00000080;
+  --control-top: #405b70;
+  --control-bottom: #2c4356;
+  --primary-top: #235e86;
+  --primary-bottom: #174465;
+  --primary-edge: #8ab7d6;
+  --success-fill: #176334;
+  --danger-fill: #a32638;
+  --warning-fill: #8a5a00;
+  --scrim: #101a23;
+  --scroll-thumb: #617e94;
+  --scroll-thumb-hover: #90acc1;
+  --seam: #526a7e;
+  --chrome-gradient: linear-gradient(#344b5d, var(--face));
+  --shadow-legacy: #00000070;
+}
+
+/* The tokens supplied by a Studio JSON theme feed both the legacy names
+   and the house surfaces. A session CSS import may still layer over them. */
+:root[data-theme="custom-json"] {
+  --bg: var(--surface);
+  --face: var(--surface-sunken);
+  --face-2: var(--surface-raised);
+  --panel: var(--surface-raised);
+  --panel-2: var(--surface);
+  --sunken: var(--surface-sunken);
+  --amber: var(--accent);
+  --amber-text: var(--accent-text);
+  --primary-top: var(--accent);
+  --primary-bottom: var(--accent);
+  --teal: var(--success);
+}
+
+@media (forced-colors: active) {
+  :root, :root[data-color-mode="dark"] { --focus: Highlight; }
+  :focus-visible { outline: 2px solid Highlight; }
+}

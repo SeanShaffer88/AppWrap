@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod installed_status;
 mod mcp;
 
 use appwrap_compiler::{compile, keygen, sign_authenticode, SigningToolOptions};
@@ -40,6 +41,8 @@ Commands:
           [--hardware-id <id>] [--overwrite] [--json]
   scan <folder> [--json]
   environment [--json]
+  paf-review <portable-folder> [--previous <older-portable-folder>] [--json]
+          Review metadata and file presence only. Does not run or build it.
   compile <package.toml|package.json> --root <folder> --output <Setup.exe>
           --signing-key <private-key> [--runtime <AppWrap.exe>] [--key-id <id>]
           [--hardware-id <id>] [--hardware-secret-env <variable>] [--overwrite]
@@ -56,6 +59,8 @@ Commands:
           [--dry-run] (alias: --simulate)
           [--approve-action <id>] [--approve-plugin <id>] [-- <app arguments>]
   uninstall --app-id <id> [--scope user|machine] [--silent] [--dry-run]
+  installed-status --app-id <id> [--scope user|machine] [--json]
+          Read only AppWrap's records. Does not verify files or registration.
   check-update <installer.exe> [--json]
   update <installer.exe> [--silent] [--dry-run]
   self-update <installer.exe> [--silent] [--dry-run]
@@ -66,11 +71,12 @@ Commands:
           verified same-app CrimsonInstall installation; prints whether
           an install through this package would adopt it in place.
           Changes nothing.
-  import <project.iss> [--from inno] [--root <folder>] [--output <manifest.toml>]
-          [--report <report.json>] [--json]
-          Read-only Migration Assistant for an existing installer project.
-          Converts identity, destination, file, shortcut, component and task
-          settings into an AppWrap manifest. Never executes project code.
+  import <project.iss|project.ifp|project.nsi|project.wxs|project.aip>
+          [--from inno|installforge|nsis|wix|advanced-installer] [--root <folder>]
+          [--output <new-manifest.toml>] [--report <new-report.json>] [--json]
+          Review an existing installer project without running it.
+          Inno .iss can produce a draft. InstallForge, NSIS, WiX, and Advanced Installer are review only.
+          Use two different paths for output and report. Neither can exist.
           Exit codes: 0 ready, 6 manual work required, 7 blocked.
   delta create <base> <target> <patch.awdelta>
   delta apply <base> <patch.awdelta> <output>
@@ -177,6 +183,83 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
         print!("{}", help());
         return Ok(0);
     }
+    // Do not create a log or touch application state for this detection
+    // command. In particular, it can run without elevation.
+    if parsed.command == "installed-status" {
+        if !parsed.positionals.is_empty()
+            || !parsed.passthrough.is_empty()
+            || parsed.flags.iter().any(|name| name != "json")
+            || !parsed.repeated.is_empty()
+            || parsed
+                .options
+                .keys()
+                .any(|name| !matches!(name.as_str(), "app-id" | "scope"))
+        {
+            return Err(Error::Validation(
+                "installed-status accepts --app-id, --scope, and --json only".into(),
+            ));
+        }
+        let scope = parsed
+            .options
+            .get("scope")
+            .map(|value| parse_scope(Some(value)))
+            .transpose()?;
+        let report = installed_status::read(required(&parsed, "app-id")?, scope)?;
+        print_output(&parsed, &report, &report.summary());
+        return Ok(0);
+    }
+    if parsed.options.contains_key("previous") && parsed.command != "paf-review" {
+        return Err(Error::Validation(
+            "--previous is only for paf-review".into(),
+        ));
+    }
+    if parsed.command == "paf-review" {
+        if parsed.positionals.len() != 1
+            || !parsed.passthrough.is_empty()
+            || parsed.flags.iter().any(|name| name != "json")
+            || !parsed.repeated.is_empty()
+            || parsed.options.keys().any(|name| name != "previous")
+        {
+            return Err(Error::Validation(
+                "paf-review needs one folder and accepts --previous and --json only".into(),
+            ));
+        }
+        let report = appwrap_importer::portable::review_portable_folders(
+            Path::new(&parsed.positionals[0]),
+            parsed.options.get("previous").map(Path::new),
+        );
+        let mut summary =
+            String::from("PortableApps folder review. No files were changed or run.\n");
+        for (label, folder) in std::iter::once(("Selected folder", &report.current)).chain(
+            report
+                .previous
+                .iter()
+                .map(|folder| ("Earlier folder", folder)),
+        ) {
+            summary.push_str(&format!(
+                "{label}: {}\n  App ID: {}\n  Package version: {}\n  Launcher: {}\n  App icon file: {}\n",
+                folder.name.as_deref().unwrap_or("not confirmed"),
+                folder.app_id.as_deref().unwrap_or("not confirmed"),
+                folder.package_version.as_deref().unwrap_or("not confirmed"),
+                folder.launcher.replace('_', " "),
+                folder.app_icon.replace('_', " "),
+            ));
+            if !folder.findings.is_empty() {
+                summary.push_str(&format!(
+                    "  Review: {}\n",
+                    folder.findings.join(", ").replace('_', " ")
+                ));
+            }
+        }
+        if let Some(comparison) = report.comparison {
+            summary.push_str(&format!("Comparison: {}\n", comparison.replace('_', " ")));
+        }
+        summary.push_str(
+            "This review does not verify user data, installer or launcher icons, or an upgrade.\n",
+        );
+        print_output(&parsed, &report, &summary);
+        return Ok(0);
+    }
     let logger = Logger::new(
         parsed.options.get("log").map(PathBuf::from),
         parsed.flags.contains("verbose"),
@@ -250,16 +333,27 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
         }
         "scan" => {
             let result = appwrap_service::scan_source_folder(positional(parsed, 0)?.into())?;
-            print_output(
-                parsed,
-                &result,
-                &format!(
-                    "Scanned {}: {} files, {} bytes.\n",
-                    result["root"].as_str().unwrap_or_default(),
-                    result["files"].as_array().map(Vec::len).unwrap_or(0),
-                    result["totalBytes"].as_u64().unwrap_or(0)
-                ),
+            let mut summary = format!(
+                "Scanned {}: {} files, {} bytes.\n",
+                format_preview_field(result["root"].as_str().unwrap_or_default()),
+                result["files"].as_array().map(Vec::len).unwrap_or(0),
+                result["totalBytes"].as_u64().unwrap_or(0)
             );
+            let skipped = result["skippedLinks"].as_u64().unwrap_or(0);
+            if skipped > 0 {
+                summary.push_str(&format!(
+                    "Skipped {skipped} links or Windows placeholder entries. Their files are not included.\n"
+                ));
+            }
+            if let Some(candidate) = result["suggestedMainExecutable"].as_str() {
+                summary.push_str(&format!(
+                    "Suggested launch file: {}. Confirm before using it.\n",
+                    format_preview_field(candidate)
+                ));
+            } else {
+                summary.push_str("No launch file selected. Review the top-level .exe files.\n");
+            }
+            print_output(parsed, &result, &summary);
         }
         "environment" => {
             let result = appwrap_service::studio_environment();
@@ -716,8 +810,10 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                     .to_string_lossy()
                     .into_owned(),
             };
-            let mut options = appwrap_core::manifest::TelemetryOptions::default();
-            options.opt_in = matches!(action, "enable");
+            let options = appwrap_core::manifest::TelemetryOptions {
+                opt_in: matches!(action, "enable"),
+                ..Default::default()
+            };
             let store = TelemetryStore::new(&directory, &options)?;
             match action {
                 "enable" | "disable" => {
@@ -782,46 +878,53 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
             );
         }
         "import" => {
-            // Migration Assistant (read-only): convert an existing installer
-            // project into an AppWrap manifest. Nothing in the project is
-            // executed; compatibility blockers are reported, never dropped.
-            let path = positional(parsed, 0)?;
-            let from = parsed
+            let path = PathBuf::from(positional(parsed, 0)?);
+            let default_format = match path.extension() {
+                Some(ext) if ext.eq_ignore_ascii_case("ifp") => "installforge",
+                Some(ext) if ext.eq_ignore_ascii_case("nsi") => "nsis",
+                Some(ext) if ext.eq_ignore_ascii_case("wxs") => "wix",
+                Some(ext) if ext.eq_ignore_ascii_case("aip") => "advanced-installer",
+                _ => "inno",
+            };
+            let format = parsed
                 .options
                 .get("from")
-                .cloned()
-                .unwrap_or_else(|| "inno".to_string());
-            if from != "inno" {
-                return Err(Error::message(format!(
-                    "importer '{from}' is not implemented yet; supported importers: inno"
-                )));
-            }
-            let report = appwrap_importer::import_inno_project(&appwrap_importer::ImportOptions {
-                source: PathBuf::from(path),
+                .map_or(default_format, String::as_str);
+            let options = appwrap_importer::ImportOptions {
+                source: path,
                 root: parsed.options.get("root").map(PathBuf::from),
-            })
+            };
+            let mut report = match format {
+                "inno" => appwrap_importer::import_inno_project(&options),
+                "installforge" => appwrap_importer::preview_installforge_project(&options),
+                "nsis" => appwrap_importer::preview_nsis_project(&options),
+                "wix" => appwrap_importer::preview_wix_project(&options),
+                "advanced-installer" => appwrap_importer::preview_advanced_installer_project(&options),
+                _ => {
+                    return Err(Error::message(format!(
+                    "importer '{format}' is not available; choose inno, installforge, nsis, wix, or advanced-installer"
+                )))
+                }
+            }
             .map_err(Error::message)?;
-            if let Some(output) = parsed.options.get("output") {
-                match &report.manifest {
-                    Some(manifest) => {
-                        fs::write(output, manifest).map_err(|source| Error::Io {
-                            path: PathBuf::from(output),
-                            source,
-                        })?;
-                    }
-                    None => {
-                        return Err(Error::message(
-                            "no manifest was produced (the import is blocked); fix the blockers in the report and re-run",
-                        ));
-                    }
+            if report.outcome == appwrap_importer::ImportOutcome::Blocked {
+                if let Some(manifest) = report.manifest.as_mut() {
+                    manifest.insert_str(
+                        0,
+                        "# Review only. Do not build or ship this draft. Fix the blocked items in the import report.\n",
+                    );
                 }
             }
             if let Some(report_path) = parsed.options.get("report") {
                 let text = serde_json::to_string_pretty(&report)?;
-                fs::write(report_path, text).map_err(|source| Error::Io {
-                    path: PathBuf::from(report_path),
-                    source,
-                })?;
+                write_new_import_file(Path::new(report_path), &text)?;
+            }
+            if let Some(output) = parsed.options.get("output") {
+                if let Some(manifest) = &report.manifest {
+                    write_new_import_file(Path::new(output), manifest)?;
+                } else {
+                    eprintln!("No manifest was written. See the import report for the next step.");
+                }
             }
             let exit_code = report.outcome.exit_code();
             if parsed.flags.contains("json") {
@@ -861,6 +964,38 @@ fn format_analysis(value: &serde_json::Value) -> String {
     )
 }
 
+fn write_new_import_file(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+    // An alternate stream could add data to the source file under a seemingly
+    // new name. Import outputs must be ordinary Windows files.
+    if path.components().any(|part| matches!(part, std::path::Component::Normal(name) if name.to_string_lossy().contains(':'))) {
+        return Err(Error::message("Choose a new file, not an alternate data stream"));
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|source| Error::Io {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+// Keep source text on one line and do not let a project send terminal control
+// sequences or change the displayed reading order of later report text.
+fn format_preview_field(value: &str) -> String {
+    let mut plain = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            plain.extend(ch.escape_default());
+        } else {
+            plain.push(ch);
+        }
+    }
+    plain
+}
+
 fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -869,14 +1004,167 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
         appwrap_importer::ImportOutcome::ManualWork => "MANUAL WORK REQUIRED",
         appwrap_importer::ImportOutcome::Blocked => "BLOCKED",
     };
-    let _ = writeln!(out, "AppWrap import report — {}", report.source);
+    let preview_only = matches!(
+        report.tool.as_str(),
+        "installforge" | "nsis" | "wix" | "advanced-installer"
+    );
+    let _ = writeln!(
+        out,
+        "AppWrap import report — {}",
+        format_preview_field(&report.source)
+    );
     let _ = writeln!(out, "Outcome: {outcome}");
     if let Some(identity) = &report.identity {
+        if report.tool == "nsis" {
+            let _ = writeln!(
+                out,
+                "Declared product: {}",
+                format_preview_field(&identity.name)
+            );
+        } else if preview_only {
+            let _ = writeln!(
+                out,
+                "Declared product: {} / {} / {}",
+                format_preview_field(&identity.name),
+                format_preview_field(&identity.version),
+                format_preview_field(&identity.publisher),
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "Identity: {} {} · {} (package.id '{}')",
+                identity.name, identity.version, identity.publisher, identity.id
+            );
+        }
+    }
+    if let Some(review) = &report.installforge_review {
+        if let Some(path) = &review.default_install_path {
+            let _ = writeln!(out, "Declared install path: {}", format_preview_field(path));
+        }
+        if let Some(editable) = review.allow_path_edit {
+            let answer = if editable { "yes" } else { "no" };
+            let _ = writeln!(out, "Installation folder can be changed: {answer}");
+        }
         let _ = writeln!(
             out,
-            "Identity: {} {} · {} (package.id '{}')",
-            identity.name, identity.version, identity.publisher, identity.id
+            "Declared file and folder entries: {} (not opened)",
+            review.files.len()
         );
+        for item in &review.files {
+            let kind = if item.directory { "folder" } else { "file" };
+            let _ = writeln!(
+                out,
+                "  line {} ({kind}): {}",
+                item.line,
+                format_preview_field(&item.path)
+            );
+        }
+    }
+    if let Some(review) = &report.nsis_review {
+        for (caption, value) in [
+            ("Declared install folder", &review.declared_install_dir),
+            ("Declared installer file", &review.declared_out_file),
+            (
+                "Requested execution level",
+                &review.requested_execution_level,
+            ),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{caption}: {}", format_preview_field(value));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "Direct file references: {} (not opened)",
+            review.files.len()
+        );
+        for item in &review.files {
+            let preceding = item
+                .preceding_out_path
+                .as_deref()
+                .map_or_else(|| "not identified".into(), format_preview_field);
+            let _ = writeln!(
+                out,
+                "  line {}: {} (preceding SetOutPath: {preceding})",
+                item.line,
+                format_preview_field(&item.path),
+            );
+        }
+    }
+    if let Some(review) = &report.wix_review {
+        for (caption, value) in [
+            ("Declared package ID", &review.declared_package_id),
+            ("Declared scope", &review.declared_scope),
+            ("Declared upgrade code", &review.declared_upgrade_code),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{caption}: {}", format_preview_field(value));
+            }
+        }
+        let _ = writeln!(out, "Declared directories: {}", review.directories.len());
+        for directory in &review.directories {
+            let id = format_preview_field(&directory.id);
+            let name = directory.name.as_deref().map(format_preview_field);
+            let detail = name.map_or_else(|| id.clone(), |name| format!("{id} ({name})"));
+            let _ = writeln!(out, "  line {}: {detail}", directory.line);
+        }
+        let _ = writeln!(out, "Declared features: {}", review.features.len());
+        for feature in &review.features {
+            let id = format_preview_field(&feature.id);
+            let title = feature.title.as_deref().map(format_preview_field);
+            let detail = title.map_or_else(|| id.clone(), |title| format!("{id} ({title})"));
+            let _ = writeln!(out, "  line {}: {detail}", feature.line);
+        }
+        let _ = writeln!(
+            out,
+            "Direct file references: {} (not opened)",
+            review.files.len()
+        );
+        for file in &review.files {
+            let directory = file
+                .directory_id
+                .as_deref()
+                .map_or_else(|| "not identified".into(), format_preview_field);
+            let _ = writeln!(
+                out,
+                "  line {}: {} (directory ID: {directory})",
+                file.line,
+                format_preview_field(&file.source)
+            );
+        }
+    }
+    if let Some(review) = &report.advanced_installer_review {
+        let _ = writeln!(
+            out,
+            "Declared project version: {}; module: {}",
+            format_preview_field(&review.format_version),
+            format_preview_field(&review.declared_module)
+        );
+        if let Some(code) = &review.declared_upgrade_code {
+            let _ = writeln!(out, "Declared upgrade code: {}", format_preview_field(code));
+        }
+        let _ = writeln!(out, "Declared directory rows: {}", review.directories.len());
+        for item in &review.directories {
+            let _ = writeln!(
+                out,
+                "  line {}: {}",
+                item.line,
+                format_preview_field(&item.id)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "Direct file references: {} (not opened)",
+            review.files.len()
+        );
+        for item in &review.files {
+            let _ = writeln!(
+                out,
+                "  line {}: {}",
+                item.line,
+                format_preview_field(&item.source)
+            );
+        }
     }
     let converted = &report.converted;
     let _ = writeln!(
@@ -889,7 +1177,9 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
         converted.environment,
         converted.finish_actions
     );
-    if report.manifest_valid {
+    if preview_only {
+        let _ = writeln!(out, "Manifest: not created (review only)");
+    } else if report.manifest_valid {
         let _ = writeln!(out, "Manifest: valid");
     } else {
         let _ = writeln!(out, "Manifest: NOT valid (see findings)");
@@ -909,10 +1199,19 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
             .location
             .as_ref()
             .map(|location| {
-                format!(
-                    " at {}:{} [{}]",
-                    location.file, location.line, location.section
-                )
+                if preview_only {
+                    format!(
+                        " at {}:{} [{}]",
+                        format_preview_field(&location.file),
+                        location.line,
+                        format_preview_field(&location.section),
+                    )
+                } else {
+                    format!(
+                        " at {}:{} [{}]",
+                        location.file, location.line, location.section
+                    )
+                }
             })
             .unwrap_or_default();
         let _ = writeln!(
@@ -920,6 +1219,10 @@ fn format_import_report(report: &appwrap_importer::ImportReport) -> String {
             "  [{severity}] {}{where_} — {}",
             finding.code, finding.message
         );
+    }
+    if preview_only {
+        let _ = writeln!(out, "Next: use the app folder to make a new AppWrap project. Use this report to review the old settings.");
+        return out;
     }
     match report.outcome {
         appwrap_importer::ImportOutcome::Ready => {
@@ -1163,6 +1466,7 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                     "lines",
                     "name",
                     "template-version",
+                    "previous",
                 ]
                 .contains(&name)
                 {
@@ -1439,6 +1743,239 @@ impl EventSink for Logger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const INNO_PROJECT: &str = r#"[Setup]
+AppId={{11111111-2222-3333-4444-555555555555}
+AppName=ExampleApp
+AppVersion=1.0.0
+AppPublisher=ExamplePublisher
+DefaultDirName={autopf}\ExampleApp
+[Files]
+Source: "app.exe"; DestDir: "{app}"
+"#;
+
+    fn run_project_import(
+        source: &Path,
+        output: &Path,
+        report: &Path,
+        extra: &[&str],
+    ) -> Result<i32> {
+        let mut args = vec![
+            "import".to_owned(),
+            source.to_string_lossy().into_owned(),
+            "--output".to_owned(),
+            output.to_string_lossy().into_owned(),
+            "--report".to_owned(),
+            report.to_string_lossy().into_owned(),
+            "--json".to_owned(),
+        ];
+        args.extend(extra.iter().map(|s| (*s).to_owned()));
+        run_inner(&args)
+    }
+
+    fn read_project_import_report(path: &Path) -> appwrap_importer::ImportReport {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn inno_import_writes_new_report_and_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.iss");
+        let output = root.path().join("review.toml");
+        let report = root.path().join("review.json");
+        fs::write(&source, INNO_PROJECT).unwrap();
+        fs::write(root.path().join("app.exe"), "inert test data").unwrap();
+
+        let exit = run_project_import(&source, &output, &report, &[]).unwrap();
+        let data = read_project_import_report(&report);
+        assert_eq!(exit, 0);
+        assert_eq!(data.outcome, appwrap_importer::ImportOutcome::Ready);
+        assert!(data.manifest_valid);
+        assert!(data.installforge_review.is_none());
+        assert_eq!(fs::read_to_string(&output).unwrap(), data.manifest.unwrap());
+        assert_eq!(fs::read_to_string(&source).unwrap(), INNO_PROJECT);
+    }
+
+    #[test]
+    fn blocked_inno_import_saves_report_and_flags_the_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.iss");
+        let output = root.path().join("review.toml");
+        let report = root.path().join("review.json");
+        // The unsupported expression must be reported, not evaluated. An
+        // existing Inno draft may still be written, but must not appear ready.
+        let blocked = INNO_PROJECT.replace("AppVersion=1.0.0", "AppVersion={code:GetVersion}");
+        fs::write(&source, &blocked).unwrap();
+        fs::write(root.path().join("app.exe"), "inert test data").unwrap();
+
+        assert_eq!(
+            run_project_import(&source, &output, &report, &[]).unwrap(),
+            7
+        );
+        let data = read_project_import_report(&report);
+        assert_eq!(data.outcome, appwrap_importer::ImportOutcome::Blocked);
+        assert!(data
+            .findings
+            .iter()
+            .any(|finding| finding.code == "inno.identity-version"));
+        let draft = fs::read_to_string(&output).unwrap();
+        assert!(draft.starts_with("# Review only."));
+        assert_eq!(draft, data.manifest.unwrap());
+        assert_eq!(fs::read_to_string(&source).unwrap(), blocked);
+    }
+
+    #[test]
+    fn import_does_not_replace_existing_files_or_source() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.iss");
+        let existing = root.path().join("old.toml");
+        let report = root.path().join("review.json");
+        fs::write(&source, INNO_PROJECT).unwrap();
+        fs::write(&existing, "keep me").unwrap();
+        fs::write(root.path().join("app.exe"), "inert test data").unwrap();
+
+        assert!(run_project_import(&source, &existing, &source, &[]).is_err());
+        assert!(run_project_import(&source, &existing, &existing, &[]).is_err());
+        let source_stream = root.path().join("sample.iss:report");
+        assert!(run_project_import(&source, &existing, &source_stream, &[]).is_err());
+        assert!(!source_stream.exists());
+        assert!(run_project_import(&source, &source, &report, &[]).is_err());
+        assert!(report.is_file());
+        let alternate = root.path().join("alternate.json");
+        assert!(run_project_import(&source, &existing, &alternate, &[]).is_err());
+        let same = root.path().join("same.new");
+        assert!(run_project_import(&source, &same, &same, &[]).is_err());
+        assert!(read_project_import_report(&same).manifest_valid);
+        assert_eq!(fs::read_to_string(&source).unwrap(), INNO_PROJECT);
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "keep me");
+    }
+
+    #[test]
+    fn cli_installforge_review_infers_format_and_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.IFP");
+        let output = root.path().join("review.toml");
+        let project = br#"<InstallForgeProject>
+<Metadata productVersion="1.6.1" projectFileVersion="2.0"/>
+<ProductInformation><Name>Example</Name><Version>1.2</Version><CompanyName>Company</CompanyName></ProductInformation>
+</InstallForgeProject>"#;
+        fs::write(&source, project).unwrap();
+
+        for (i, extra) in [&[][..], &["--from", "installforge"][..]]
+            .into_iter()
+            .enumerate()
+        {
+            let report = root.path().join(format!("review-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "installforge");
+            assert_eq!(data.identity.unwrap().name, "Example");
+            assert_eq!(data.installforge_review.unwrap().format_version, "2.0");
+            assert!(!output.exists());
+        }
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
+    fn cli_nsis_review_infers_format_and_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.NSI");
+        let output = root.path().join("must-not-exist.toml");
+        let project =
+            b"Name \"Desk Note\"\nSection\nSetOutPath $INSTDIR\nFile \"app.exe\"\nSectionEnd\n";
+        fs::write(&source, project).unwrap();
+
+        for (i, extra) in [&[][..], &["--from", "nsis"][..]].into_iter().enumerate() {
+            let report = root.path().join(format!("nsis-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "nsis");
+            assert_eq!(data.nsis_review.as_ref().unwrap().files.len(), 1);
+            assert!(!data.manifest_valid);
+            assert!(data.manifest.is_none());
+            let formatted = format_import_report(&data);
+            assert!(formatted.contains("Direct file references: 1 (not opened)"));
+            assert!(formatted.contains("Manifest: not created (review only)"));
+            assert!(!output.exists());
+        }
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
+    fn cli_wix_review_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.WXS");
+        let output = root.path().join("must-not-exist.toml");
+        let project = br#"<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+          <Package Name="Desk Note" Manufacturer="Example" Version="1.0.0">
+            <File Source="app.exe"/>
+          </Package>
+        </Wix>"#;
+        fs::write(&source, project).unwrap();
+
+        for (i, extra) in [&[][..], &["--from", "wix"][..]].into_iter().enumerate() {
+            let report = root.path().join(format!("wix-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "wix");
+            assert_eq!(data.wix_review.as_ref().unwrap().files.len(), 1);
+            assert!(format_import_report(&data).contains("Direct file references: 1 (not opened)"));
+            assert!(!output.exists());
+        }
+
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
+    fn cli_advanced_installer_review_does_not_emit_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("sample.AIP");
+        let output = root.path().join("must-not-exist.toml");
+        let project = br#"<DOCUMENT Type="Advanced Installer" version="18.9.1" Modules="simple">
+ <COMPONENT cid="caphyon.advinst.msicomp.MsiFilesComponent">
+  <ROW File="app.txt" SourcePath="absent.txt"/>
+ </COMPONENT>
+</DOCUMENT>"#;
+        fs::write(&source, project).unwrap();
+        for (i, extra) in [&[][..], &["--from", "advanced-installer"][..]]
+            .into_iter()
+            .enumerate()
+        {
+            let report = root.path().join(format!("aip-{i}.json"));
+            assert_eq!(
+                run_project_import(&source, &output, &report, extra).unwrap(),
+                6
+            );
+            let data = read_project_import_report(&report);
+            assert_eq!(data.tool, "advanced-installer");
+            assert_eq!(
+                data.advanced_installer_review.as_ref().unwrap().files.len(),
+                1
+            );
+            let printed = format_import_report(&data);
+            assert!(printed.contains("Direct file references: 1 (not opened)"));
+            assert!(printed.contains("Manifest: not created (review only)"));
+            assert!(!output.exists());
+        }
+        assert_eq!(fs::read(&source).unwrap(), project);
+    }
+
+    #[test]
+    fn installforge_text_keeps_paths_visible_without_terminal_controls() {
+        assert_eq!(
+            format_preview_field("payload\\app.exe\n\u{1b}\u{202e}"),
+            r"payload\app.exe\n\u{1b}\u{202e}"
+        );
+    }
 
     #[test]
     fn parser_accepts_repeated_components_and_passthrough() {

@@ -52,7 +52,6 @@ impl IntegrationSnapshot {
         executor: &dyn InstallerExecutor,
         manifest: &PackageManifest,
         plan: &InstallPlan,
-        root: &Path,
         scope: InstallScope,
         shortcuts: &[ShortcutDefinition],
         backup_directory: &Path,
@@ -118,13 +117,7 @@ impl IntegrationSnapshot {
         }
         let mut shortcut_snapshots = Vec::new();
         for (index, definition) in shortcuts.iter().enumerate() {
-            let path = shortcut_path(
-                root,
-                definition,
-                scope,
-                &manifest.package.version,
-                appwrap_core::Architecture::current(),
-            )?;
+            let path = platform::shortcut_path(definition, scope)?;
             let backup = if path.exists() {
                 let backup = backup_directory.join(format!("shortcut-{index}.lnk"));
                 executor.copy_file(&path, &backup)?;
@@ -241,9 +234,8 @@ impl IntegrationSnapshot {
                 );
             }
         }
-        match &self.arp {
-            Some(receipt) => attempt("restore uninstall entry", executor.register_arp(receipt)),
-            None => {}
+        if let Some(receipt) = &self.arp {
+            attempt("restore uninstall entry", executor.register_arp(receipt));
         }
         if failures.is_empty() {
             Ok(())
@@ -295,28 +287,6 @@ fn parse_registry_key(key: &str) -> Result<(RegistryHive, &str, &str)> {
         _ => return Err(Error::Format("invalid registry hive".into())),
     };
     Ok((hive, path, name))
-}
-
-pub fn shortcut_path(
-    root: &Path,
-    definition: &ShortcutDefinition,
-    scope: InstallScope,
-    version: &appwrap_core::Version,
-    arch: appwrap_core::Architecture,
-) -> Result<PathBuf> {
-    let target = platform::resolve_target(root, &definition.target, version, arch)?;
-    let _ = target;
-    // The platform helper owns the shell-specific location resolution. Creating
-    // and immediately removing a shortcut would mutate the host, so resolve the
-    // same well-known directories here for snapshotting.
-    let directory = match definition.location {
-        appwrap_core::manifest::ShortcutLocation::Desktop => platform::desktop_directory(scope),
-        appwrap_core::manifest::ShortcutLocation::StartMenu => {
-            platform::start_menu_directory(scope)
-        }
-        appwrap_core::manifest::ShortcutLocation::Startup => platform::startup_directory(scope),
-    }?;
-    Ok(directory.join(format!("{}.lnk", definition.name)))
 }
 
 pub fn copy_file(source: &Path, destination: &Path) -> Result<()> {
@@ -462,6 +432,16 @@ pub(crate) fn validate_no_links(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn component_selected(
+    component: &Option<String>,
+    selected: &std::collections::BTreeSet<String>,
+) -> bool {
+    component
+        .as_ref()
+        .map(|id| selected.contains(id))
+        .unwrap_or(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,14 +454,4 @@ mod tests {
             (RegistryHive::Hkcu, "Software\\Demo", "Value")
         );
     }
-}
-
-fn component_selected(
-    component: &Option<String>,
-    selected: &std::collections::BTreeSet<String>,
-) -> bool {
-    component
-        .as_ref()
-        .map(|id| selected.contains(id))
-        .unwrap_or(true)
 }

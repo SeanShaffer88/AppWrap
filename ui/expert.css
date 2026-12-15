@@ -5,13 +5,12 @@ body[data-mode="compiler"][data-mode-level="expert"] {
   --desk-rule: color-mix(in srgb, var(--border) 65%, #87acd6);
   --desk-title: color-mix(in srgb, var(--surface-raised) 94%, var(--accent));
   --desk-hover: color-mix(in srgb, var(--surface) 90%, var(--accent));
-  --desk-blue: color-mix(in srgb, var(--accent) 80%, #195aff);
-  --desk-teal: color-mix(in srgb, #00777c 84%, var(--text));
+  --desk-blue: var(--amber);
+  --desk-teal: var(--teal);
   --desk-foot: color-mix(in srgb, #122d4a 90%, var(--accent));
   --desk-head: clamp(34px, 5.25vh, 42px);
   --desk-pad: clamp(8px, 1vw, 16px);
   --desk-grip: 5px;
-  --focus: var(--accent);
 
   /* Share the caption with the menu and put package selection next to the toolbar. */
   .app-shell {
@@ -71,9 +70,9 @@ body[data-mode="compiler"][data-mode-level="expert"] {
   .segmented { border-radius: 5px; border-color: var(--desk-rule); }
   .segmented-button { color: var(--desk-ink); background: var(--surface); padding: 5px 12px; }
   .segmented-button.active, .build-button, #ide-build {
-    background: var(--desk-blue);
+    background: var(--primary-gradient);
     border-color: transparent;
-    color: var(--accent-text);
+    color: var(--amber-text);
     box-shadow: none;
   }
   .segmented-button:not(.active):hover { background: var(--desk-hover); color: var(--desk-ink); }

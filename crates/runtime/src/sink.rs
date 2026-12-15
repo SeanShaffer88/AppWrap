@@ -34,6 +34,7 @@ use appwrap_core::manifest::{
     EnvironmentOperation, EnvironmentScope, FileAssociation, FirewallRule, InstallScope,
     PluginDefinition, RegistryValue, ServiceDefinition, ShortcutDefinition,
 };
+use appwrap_core::paths::InstallPaths;
 use appwrap_core::{Architecture, Error, Result, Version};
 use serde::Serialize;
 
@@ -146,8 +147,22 @@ pub trait InstallerExecutor {
     fn copy_file(&self, source: &Path, destination: &Path) -> Result<()>;
     fn copy_tree(&self, source: &Path, destination: &Path) -> Result<()>;
     fn rename(&self, from: &Path, to: &Path) -> Result<()>;
+    fn remove_empty_dir(&self, path: &Path) -> Result<()>;
     fn remove_dir_all(&self, path: &Path) -> Result<()>;
     fn remove_file(&self, path: &Path) -> Result<()>;
+    /// Reports whether a live delete actually happened. Simulation records
+    /// the existing action and reports false.
+    fn remove_file_with_status(&self, path: &Path) -> Result<bool> {
+        self.remove_file(path).map(|()| false)
+    }
+    /// Creates or locks down per-machine state (`%ProgramData%\AppWrap\State\<id>`)
+    /// so only SYSTEM and Administrators can write it, and refuses state that
+    /// another user could have planted. Must run before any journal, receipt,
+    /// backup, or staged file is read. A no-op for per-user installs.
+    fn secure_state(&self, paths: &InstallPaths) -> Result<()>;
+    /// Re-verifies per-machine staging right before staged scripts,
+    /// executables, or plugins can run. A no-op for per-user installs.
+    fn verify_staging(&self, paths: &InstallPaths) -> Result<()>;
     /// Extracts the payload archive. `on_progress` is invoked with
     /// `(completed_entries, total_entries)` so both backends drive the same
     /// progress UI.
@@ -356,6 +371,14 @@ impl InstallerExecutor for SystemExecutor {
         Ok(())
     }
 
+    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context(path),
+        }
+    }
+
     fn remove_dir_all(&self, path: &Path) -> Result<()> {
         if path.exists() {
             fs::remove_dir_all(path).context(path)?;
@@ -364,10 +387,35 @@ impl InstallerExecutor for SystemExecutor {
     }
 
     fn remove_file(&self, path: &Path) -> Result<()> {
+        self.remove_file_with_status(path).map(|_| ())
+    }
+
+    fn remove_file_with_status(&self, path: &Path) -> Result<bool> {
         if path.exists() {
             fs::remove_file(path).context(path)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
+    }
+
+    fn secure_state(&self, paths: &InstallPaths) -> Result<()> {
+        if !paths.per_machine {
+            return Ok(());
+        }
+        // Only an administrator may write per-machine state; fail with the
+        // structured elevation error instead of an access-denied I/O error.
+        if !crate::platform::is_elevated() {
+            return Err(Error::ElevationRequired);
+        }
+        let anchor = appwrap_core::paths::program_data()?.join("AppWrap");
+        crate::platform::secure_machine_state(&anchor, &paths.state)
+    }
+
+    fn verify_staging(&self, paths: &InstallPaths) -> Result<()> {
+        if !paths.per_machine {
+            return Ok(());
+        }
+        crate::platform::verify_machine_tree(&paths.staging)
     }
 
     fn extract_archive(
@@ -824,6 +872,17 @@ impl InstallerExecutor for DryRunExecutor {
         )
     }
 
+    fn remove_empty_dir(&self, path: &Path) -> Result<()> {
+        let target = plan_path(path)?;
+        self.record(
+            "remove_empty_dir",
+            display(&target),
+            None,
+            None,
+            PACING_PER_ACTION,
+        )
+    }
+
     fn remove_dir_all(&self, path: &Path) -> Result<()> {
         let target = plan_path(path)?;
         self.record(
@@ -833,6 +892,25 @@ impl InstallerExecutor for DryRunExecutor {
             None,
             PACING_PER_ACTION,
         )
+    }
+
+    fn secure_state(&self, paths: &InstallPaths) -> Result<()> {
+        if !paths.per_machine {
+            return Ok(());
+        }
+        let target = plan_path(&paths.state)?;
+        self.record(
+            "secure_state_dir",
+            display(&target),
+            Some("restrict to SYSTEM and Administrators; refuse planted entries".into()),
+            None,
+            PACING_PER_ACTION,
+        )
+    }
+
+    fn verify_staging(&self, _paths: &InstallPaths) -> Result<()> {
+        // Nothing was staged, so there is nothing to verify.
+        Ok(())
     }
 
     fn remove_file(&self, path: &Path) -> Result<()> {

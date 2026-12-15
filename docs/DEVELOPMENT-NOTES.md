@@ -9,6 +9,103 @@ Companion reading: `AGENTS.md` (how to use AppWrap), `docs/VERIFICATION.md`
 (release evidence per version), `docs/RELEASE-SIGNING.md`, `docs/MCP.md`,
 `docs/DRY-RUN.md`, `packaging/README.md`.
 
+## Optional ribbon window for the Studio MSI
+
+Keep the [standard MSI](../packaging/STANDARD-MSI.md) available separately.
+On Windows 11 x64, open `AppWrap-v<version>-x64-Ribbon-Setup.exe` as the
+current user with WebView2 installed. Close Studio, review the desktop shortcut
+choice and select **Install**. Setup checks its embedded MSI before handing it
+to Windows Installer. It never starts Studio automatically. To remove that
+exact installation, open the same EXE again and select **Uninstall**. The bow
+travels in reverse. Removal keeps projects, preferences and recovery data.
+Windows Settings still uses Windows Installer directly, without the ribbon.
+Use the standard MSI for unattended deployment. The wrapper accepts no arguments.
+
+Cancel before confirmation closes the window. During a change, cancellation
+asks Windows Installer to stop. Wait for its final result. Exit code 1602
+means cancelled, 0 means success, 3010 requires a restart and 1641 indicates
+that Windows Installer initiated one. Setup stages its own MSI in a unique
+folder under `%LOCALAPPDATA%\Temp` and reports cleanup problems.
+
+### Build offline
+
+Use Python 3.11+, the locked Rust MSVC toolchain and cached dependencies.
+Supply the full reviewed MSI source commit, the verified MSI and WiX executable
+digests, and a new output folder outside the checkout. The MSI directory must
+contain the matching `build-receipt.json`. For an abbreviated staging receipt
+also supply the matching `stage-receipt.json` in that directory.
+
+~~~powershell
+python scripts/build_ribbon_setup.py --msi-dir $msiDir --msi-sha256 $msiSha `
+  --source $msiCommit --wix $wix --wix-sha256 $wixSha --out-dir $newOutput
+~~~
+
+The script verifies MSI tables, product identity and payload hashes, then
+builds the wrapper with Cargo offline. Add `--profile dev` for local checks
+or `--target-dir $cache` to select the Cargo output directory.
+`ribbon-receipt.json` records the source revision, worktree state, tool and
+package identities, profile and wrapper hash. Review that hash separately.
+The builder does not sign, install, publish or qualify the executable.
+Run `node --test scripts/test-ribbon-setup.mjs` for UI contracts and use a
+disposable Windows account to verify real install, cancellation and removal.
+
+## Draft: Classic Desktop House Style
+
+- Studio, Setup, and Uninstall use the same surface and control tokens in `ui/house-theme.css`. Raised buttons have visible edges. Fields have a recessed edge. The built-in style follows the Windows light or dark setting. Setup also accepts an explicit light or dark mode from the package manifest.
+- Studio can still read local JSON themes and local CSS. JSON preferences stay in Studio. CSS lasts for the current session. Neither can change a generated Setup or Uninstall window. A Windows accent can add a decorative line. It does not set action text, trust text, or focus colors.
+- Run `node scripts/test-house-theme-browser.mjs` with Chromium and Playwright Core. If they are not on their usual paths, set `APPWRAP_CHROMIUM` to the browser executable and `APPWRAP_PLAYWRIGHT` to the Playwright Core package. Set `APPWRAP_THEME_EVIDENCE` to a new folder to save screenshots. The test opens only the shipped UI files and uses test responses, not a real package.
+- Browser checks cover light, dark, forced colors, focus, the native progress fallback, and custom themes. Before release, also check the actual Windows 11 WebView2 windows at normal and increased display scale. Test a Windows contrast theme, keyboard navigation, and assistive technology. Browser screenshots do not prove those native checks.
+
+## Draft: Interactive Uninstall Window
+
+- Both Windows Settings entries still use the silent uninstall command. The opt-in `--uninstall-ui` mode accepts only the exact registered, signed uninstaller for the default per-user installation. It does not install WebView2 or request elevation.
+- The window has a separate command handler. It displays the target, but cannot choose an app, path, or scope. The existing uninstall controller checks ownership again after the user confirms. Cancel before confirmation does not start a removal. Close is blocked while removal runs.
+- Progress is indeterminate until the runtime verifies the file list. The reverse ribbon uses the count of files removed from that list. It stops before the end while Windows cleanup runs. Only a successful uninstall result can show completion. The progress channel sends no file paths and does not change the silent command's output.
+- Qualify the window on Windows 11 with a signed disposable installation. Check cancel, success, refusal, and the window close button during removal. Check that uninstall from Settings and the quiet command still open no AppWrap window. Test the missing WebView2 fallback and the refusal of copied, stale, or mismatched uninstallers. Synthetic tests do not replace these checks.
+
+## Draft: Studio save and build recovery
+
+- The original #73 branch cleared the dirty flag when a save completed, even if the author typed after the save started. Another blank project could also inherit the previous project's output and signing paths. The headless UI tests use controlled command completion to verify the earlier save and later draft separately.
+- Recovery IDs belong to editing sessions, not paths. Do not clear all drafts for a project on Save. In particular, two Studio windows can make independent edits from the same saved version. A moved project is a conflict, not a silent recreation.
+- On Windows, Save keeps the file displaced during replacement until AppWrap checks both files. If a check fails, keep the draft and the file in its unique `.appwrap-recovery-*` folder beside the project. Show the path in Studio. After an interruption, check this folder manually; the recovery screen does not list these copies. Do not restore a file over the project path because another file can be there. This is not compare-and-swap.
+- Before release, use the desktop app to repeat the save on Windows 11. Check restart after an interrupted save, a full disk, and a drive that disconnects. Check that redirected or removable project folders either keep the original and the draft or fail without changing a file outside the selected project path. A synthetic process exit does not prove these conditions.
+- Treat a journal from another process as an unknown outcome, not proof of a crash. Do not delete files based on a process ID and a filename prefix. The launch report is read-only.
+- The compiler previously replaced its EXE before it tried to publish the matching record. A blocked record path could report a failed build after changing the EXE. Now it prepares and backs up the record first, serializes the commit per output, and restores the earlier record if the EXE cannot be replaced. Do not clear the publication lock on an incomplete restore. Verification of interrupted builds on a real Windows guest, including full disk, disconnected drive, and sudden power loss, is still required.
+
+- The compiler test `interrupted_publication_retains_evidence_and_refuses_to_guess_on_retry` stops a child after the old record backup, after the new record replacement, and after the new installer replacement. It uses only generated, signed fixtures and stops without Rust cleanup. The live pair is old and valid at the first stop, mismatched at the second, and new and valid at the third. Untouched backups and staged files explain each state; a retry must preserve them and refuse to publish while the lock remains. Never use a live record as proof without comparing its installer hash. This is compiler process-exit evidence, not Studio UI recovery, full-disk, drive removal, or power-loss evidence.
+
+## Unreleased: read-only install-record check
+
+- `installed-status` reports completed version and scope only when the expected receipt and journal agree. Report dual scope separately. A missing, invalid, interrupted, mismatched or linked record must not become a confirmed install. Never open the app path or absolute filenames found inside a record.
+- This branch does not verify signatures, files, Windows registration, permissions, update eligibility, or completeness of the installer cache. Do not make it accept uninstalls or hand it to the MCP command handler.
+- Keep the command ahead of the normal logger: check-only must not create a local diagnostics folder, start an app, or require elevation. Native subprocess tests redirect both AppWrap state roots into their own synthetic folders and compare the output and unchanged files.
+
+## Unreleased: PortableApps folder review
+
+- The PortableApps command reads only the selected folder's bounded AppInfo declaration and uses file metadata for launcher and project-file presence. Do not open launcher or installer settings to guess how custom scripts work. Never read the Data tree during this check. Supported encodings here are UTF-8 and UTF-16 LE with BOM; duplicate reviewed keys block interpretation.
+- Compare the four numeric package-version fields, not the display version. A different app ID may install alongside the old copy; a case-only change also needs review. Command success means a report exists. It does not verify a launcher binary, embedded icon, compatible upgrade, or installed data.
+
+## Unreleased: NSIS script review
+
+- [PR #75](https://github.com/SeanShaffer88/AppWrap/pull/75) adds a bounded static reader in `crates/importer/src/nsis.rs` and a new optional `nsis_review` field in the version-1 import report. Normal NSIS preview exits with 6 (manual work). If the script uses unsupported behavior, it exits with 7 (blocked) and still returns the review. Neither state produces a manifest. Do not treat either as a shell failure without reading the report.
+- Read only the source text the developer selects. Do not compile it, open file references, expand variables, read includes, or interpret macros. `preceding_out_path` is a script declaration, not a resolved destination. Clear it on unknown instructions, since a jump or function call may change the effective folder. Reports omit command arguments and bound file size, line length, nesting, and inventory size.
+- Keep `docs/MIGRATION-ASSISTANT.md` aligned with the CLI. The command line supplies JSON. At the initial NSIS merge the generic MCP command did not allow `import`; #78 now returns read-only import reviews. Do not advertise Studio import or a full conversion.
+- Verification: 104 local Windows library tests, strict Clippy for both changed crates, format, and both GitHub Linux and Windows Rust check runs passed for `d9e6e9b`. The Windows command reviewed two unchanged [NSIS examples](https://github.com/NSIS-Dev/nsis/tree/a96303eae3115221471bb127fa916a13d8bf9ecd/Examples) as text. Both identified one direct file reference, blocked automatic conversion, and left the original SHA-256 unchanged. No installer or script was run in these tests. This does not qualify installed-app migration, the native Windows lifecycle, or the PortableApps builder.
+
+## Unreleased: WiX, MCP, and source-folder scans
+
+- [#77](https://github.com/SeanShaffer88/AppWrap/pull/77) adds review of one UTF-8 WiX source file with the v4 XML namespace. Directory IDs are declarations, not resolved install paths. Do not link fragments, expand variables, load extensions, or run installer actions in the reader. Omit the inventory when conditional branches would mix alternatives. The pinned WiX UI sample exposed two directories, one feature, and one direct file reference without changing its bytes.
+- [#78](https://github.com/SeanShaffer88/AppWrap/pull/78) returns the JSON report through MCP for outcomes 0, 6, and 7. On this route accept only the selected source and optional `--from` and `--root`. Do not discard valid findings on a nonzero review exit. Keep writing reports or drafts an explicit separate CLI action. A native Windows stdio check passed, including the blocked report and refusal to save a file through MCP.
+- [#79](https://github.com/SeanShaffer88/AppWrap/pull/79) counts each entry and stops rather than returning a partial result at the file, entry, or depth limit. Windows reparse entries are not visited. The launch file is a suggestion only. A disposable NTFS test confirmed the junction count, unchanged input bytes, and no automatic choice with two launch candidates.
+- All four GitHub checks for each of #77, #78, and #79 passed on the reviewed trees. The merged trees match those trees. This is not qualification for an installed-app upgrade, rollback, or general-purpose PortableApps build.
+- Do not merge [#80](https://github.com/SeanShaffer88/AppWrap/pull/80) until uninstall protects files that are not part of the package. The fresh signed fixture does not cover user files inside the install folder. A successful fresh test must not override this hold. Exact ownership evidence and conservative cleanup are needed for current and older installations. Keep AppWrap's native all-users and published-predecessor checks separate.
+
+## Unreleased: Setup review and install controls
+
+- In a Windows 11 test without the separate C++ runtime, the signed Setup opened and reached Ready to install. Install did not change the fixture. The same UI read controls from the Location screen after it had removed them. Simulate on Welcome failed for the same reason.
+- Save the location and launch choice before leaving Location, and collect review approvals only where the controls exist. Check that Ready displays the same location sent to Rust. Retain an explicit custom location on scope change; recompute an untouched default. Simulate uses defaults and does not carry over approvals.
+- The JavaScript test checks what reaches the desktop command. It does not verify a native lifecycle or make the exact public 1.13.0 package safe to upgrade.
+
 ## 1. Repository & workflow basics
 
 - The session/development branch is fixed for the session
@@ -705,3 +802,27 @@ IDE view (re-themed light, logic untouched), the generated-installer preview.
 - Assets: AppWrap-v1.13.0-x64-Portable.paf.exe 95e218705c41b620a127e747dd803c3fa93c64cb55c1a0f60ac7c785d3d8d3d5
 - Assets: AppWrap-v1.13.0-x64-Sample-Setup.exe 06b038d7f8e4ef0c096ccfe019e617c27f5c9cd3279be86ce3216eea195d940c
 - Full evidence: docs/VERIFICATION.md (v1.13.0), packaging/RELEASE-NOTES.md.
+
+
+## InstallForge 2.0 project review
+
+- A current XML project is not an installer or an AppWrap manifest. Use the
+  source format version, not the InstallForge product version, to select the
+  reader. The inspected 1.5.0 and 1.6.1 samples both declare format 2.0.
+  The file list can include a trailing backslash and a [Folder] type. Display
+  these entries and InstallForge variables as written rather than treating
+  them as resolved paths or copying project payloads.
+- The CLI writes reports and any Inno draft by exclusive creation. The report
+  is written first so a failed second write cannot erase it. An Inno draft
+  may still be present with exit 7, so check the result before building.
+- Reference links and commands are in [Migration Assistant](MIGRATION-ASSISTANT.md).
+  The Windows CLI read three entries from each public sample without changing
+  either source or writing a manifest. The 1.5.0 sample returned manual work;
+  the 1.6.1 sample flagged an enabled license and returned blocked. These are
+  project review checks, not upgrade tests.
+
+## Windows installer state safeguards
+
+- Reconciled #70 with main without dropping the archive containment check or the current path separator handling. Treat only an absent path as absent. Refuse a path that Windows cannot inspect.
+- The exact checked source was 882f44fefee2ed154851d2ed82c61ef42794571a. The merge 3706f8e50d1c67c05751b59e7807b8568509dc93 has the same tree. The Windows core and runtime tests passed locally (71 tests), and both Windows and both Linux GitHub checks passed on the refreshed candidate.
+- The tests check app-owned staging, installed state, and safe archive paths. They do not replace an elevated installer upgrade, rollback, or uninstall in a disposable Windows guest. No release was made.

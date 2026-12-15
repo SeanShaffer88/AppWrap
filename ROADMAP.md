@@ -52,6 +52,16 @@ Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls
 - **Expert can show more.** Put tools such as PortableApps, migration, and the Workflow Library in **Tools** or in panels users can pin or hide. Reuse the existing layouts and offer a reset to the default. Do not add a new step for every feature.
 - **One project behind both modes.** Basic and Expert use the same settings, checks, and build output. Switching views or hiding a panel never changes what gets packaged. Add optional tools as AppWrap modules; defer an external plug-in system until a real workflow needs it.
 
+#### Studio design quality
+
+Give AppWrap a premium, precise Windows interface that feels calm and quick. Keep the recognizable classic wizard in Basic and use one visual system across Studio and the AppWrap-generated Setup screens. This is a design target, not a claim that the current release meets it.
+
+- **Polished by design.** Use a shared type scale, spacing grid, aligned form rows, and consistent icons and control sizes. Give each screen one clear primary action. Use plain, consistent labels for the same action and pair status colors with words and symbols. Test empty, loading, warning, error, and success states as carefully as the default view.
+- **Adaptive without surprises.** Basic keeps the first-build path and shows details on request. Expert adds panels that users can pin, resize, or hide. Both modes use the same project, checks, and build settings. Switching a mode or layout preserves edits and does not change what gets built. Preserve focus and safe window placement when panes change or a display is disconnected.
+- **Fast feedback, not fake progress.** Keep navigation responsive during scans, comparisons, and builds. Target visible input feedback within 100 ms for routine controls on the documented Windows test machine; measure before claiming it. For longer work, show the current step, real progress where measurable, and Cancel where cancellation is safe. Use short transitions only when they clarify a change. Respect Windows reduced-motion settings; motion must never delay an action.
+- **Readable and reachable.** Check the existing [760 × 560 minimum](docs/ui-layout.md) and wider layouts at 100%, 125%, 150%, and 200% Windows scaling. Keep Back, Next, Build, and blocking errors reachable without horizontal scrolling at the supported minimum when the display has room for that viewport. Stack optional panels before shrinking text. Check long labels, larger text, all supported themes, Windows high contrast, keyboard-only use, and Narrator. Preserve a visible focus indicator and return focus after closing a dialog.
+- **Check the real experience before shipping it.** Review project-specific mockups before visual implementation. Verify the first build, upgrade review, narrow-window reflow, mode switching, focus, and safe recovery in the real Windows WebView2 app. Compare reference screenshots for alignment and clipping; separately record keyboard, Narrator, and mixed-DPI results. A mockup, automated contrast check, or browser preview is not native verification. Test the Basic first-build path with someone who has not used AppWrap; it must still be clear without opening Expert or searching for instructions.
+
 #### First build and next release
 
 - Add **Start from a folder** to the existing starter flow. Suggest the app name and launch file when there is a clear match. Ask when there are several candidates. Show the destination and shortcut choices before building.
@@ -60,22 +70,52 @@ Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls
 
 #### Switch from an existing compiler
 
-Make it easy to switch from any installer compiler, even when AppWrap cannot open its project files. Keep one migration review with two ways to start:
+Make it easy to switch from any installer compiler, even when AppWrap cannot open its project files. See the [migration source map](docs/MIGRATION-SOURCES.md) for planned paths and limits. Keep one migration review with two ways to start:
 
-- **Import a supported project.** Build on the current importer. Show what came across, what needs a decision, and the original setting or line that caused the warning. Prioritize a safe CrimsonInstall migration, then common Inno Setup and NSIS projects and a guided InstallForge path.
+- **Import a supported project.** Build on the current importer. Show what came across, what needs a decision, and the original setting or line that caused the warning. In development builds, the command line can review InstallForge XML, NSIS, WiX, and Advanced Installer project declarations without running them. These reviews do not make a project. Qualify same-app CrimsonInstall upgrades separately, and expand direct conversion only where fixtures support it.
 - **Start with what you have.** If AppWrap cannot import the project, guide the developer from their app folder, build output, or file list. If they have only the old installer, show what AppWrap can inspect without running it. Say what it cannot recover, and ask the developer to supply anything essential. Never run imported scripts or guess missing settings.
+- **Clickteam Install Creator and Pro.** Start with the [guided rebuild](docs/MIGRATION-CLICKTEAM.md). It reuses the source folder and shows which settings to check. Add a direct project reader only after real files from both editions prove what it can recover.
 
 Before building, compare the old and new install location, app identity, shortcuts, settings to keep, and silent install commands. Call out anything that will work differently, including actions that need to be rebuilt by hand. Before recommending a switch, test an upgrade from the exact previously shipped installer on disposable Windows. Verify that settings survive, there is one valid Installed Apps entry, and uninstall works. If that test has not passed, label the migration unverified.
 
 First check: someone new to AppWrap can build the sample installer from a folder with the keyboard and never enter Expert. Then have a returning author build an update, understand the changes, and verify the same output in either view.
 
+### Signature Review tools
+
+Put these planned tools in the existing **Review** and **Build & Test** flow, not in four new wizard pages. Begin by reusing the install plan, build receipts, and disposable Windows checks. Keep **Planned**, **Not tested**, **Passed**, **Failed**, and **Unknown** distinct. An observed result applies only to the exact build and Windows scenario tested. None of these tools is a substitute for the existing install, upgrade, uninstall, or recovery gates.
+
+#### Protect This
+
+In Review, select a file, shortcut, or Installed Apps entry and choose a promise such as **Keep this file unchanged**, **This shortcut opens the app**, or **Keep one Installed Apps entry**. Add a keyboard-accessible action beside the selected item. Save the promise as part of the project so it survives the next build and is available in expert automation. Of these added promises, only ones the author marks required can block a release handoff. The built-in release gates stay in force. Show the affected item and the condition that failed.
+
+- **First slice:** With an inert fixture on disposable Windows, seed one synthetic settings file, then upgrade the exact previous per-user build. A good update passes. An update that replaces the file must fail the promise and identify the file without requiring the author to read a log.
+- **Next:** Match results to the package hash and scenario, including scope and predecessor. When the promise, package, or scenario changes, or the real test cannot run, show **Not tested**. Never read or send real personal file contents to prove a preservation promise. Add shortcut and registration promises after the file case is reliable.
+
+#### Follow This File
+
+Select a file in Review and follow it from the source rule to the component and installed path, then to its upgrade and removal behavior. Show why it was included, excluded, retained, replaced, or removed. Link each known step to the relevant project setting. Keep imported or custom script effects **Unknown** when AppWrap cannot interpret them; do not run a script to explain a preview.
+
+- **First slice:** Trace a file matched by an inclusion rule and then excluded or replaced by another rule. The trace identifies the deciding rule and the destination, and it changes when the author edits that rule. Keep planned behavior separate from any observation from a disposable test.
+
+#### Change One Thing
+
+In Review, compare two copies of the same plan with exactly one author choice changed: for example **Just me → All users**. Dim unchanged rows and explain what moves, what needs permission, and what happens to settings. At narrow widths, use a stacked change list instead of shrinking the two previews. A comparison does not change the project until the author chooses a result.
+
+- **First slice:** Compare per-user and all-users plans for the same payload while holding everything else fixed. Show changed folders and shortcuts and an unchanged file list. Label both sides as plans. Add Setup versus PAF once both outputs can be planned comparably; do not imply an ordinary install and a portable launch act identically.
+
+#### Failure Postcard
+
+Add **Copy what went wrong** to AppWrap-generated Setup errors. Let users inspect a small, read-only report before sharing it. Include the exact build identifier, last recorded step, and known result codes. Do not include personal paths, account names, file contents, or keys. Open it in Studio against its matching build record and jump to the relevant step. Never execute or replay an imported report, and say when the build record is missing.
+
+- **First slice:** Use a synthetic Setup failure between the Install click and file copy. The postcard shows that Setup received the click but did not record a copy start. Verify the exported data contains no private fields and that corrupt or mismatched reports cannot produce a false result.
+
 ### PortableApps Builder
 
-AppWrap 1.13.0 uses the official compiler to package AppWrap itself. Studio now has a generic pinned-tool PAF compiler and a shared Setup+PAF path. See the [current packaging notes](packaging/README.md).
+AppWrap uses the official compiler to package AppWrap itself. Studio now has a generic pinned-tool PAF compiler and a shared Setup+PAF path. See the [current packaging notes](packaging/README.md).
 
 Current implementation status: PAF/Both configuration, artwork/Launcher.ini validation, complete offline tool-closure inspection, real PAL/Installer compilation, and identity-bound paired publication are present. Installation, upgrade, relocation, and runtime portability qualification remain separate gates.
 
-1. **Import and review existing projects.** Open a PortableApps folder and check the app ID, version, guide, launch target, and package files. Show proposed fixes before saving. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection. Preview the app icon and supported banner options.
+1. **Import and review existing projects.** A development build can [review a folder and compare two declared versions](docs/CLI.md#review-a-portableapps-folder) without running an installer. Studio import, full file review, proposed fixes, and artwork preview remain open. Preserve custom settings and code that the editor cannot interpret. Do not run imported code during inspection.
 2. **Preview upgrades before building.** Compare with the previous package. Show what will be added, replaced, removed, or kept. Preserve user settings and files in `Data` by default. Warn when an app ID change would create a separate install instead of upgrading the old one.
 3. **Test portability with the real packages.** Use a disposable Windows environment and sample data. Check a fresh install, an upgrade over the published predecessor, and a move to another drive letter. Check for leftover files or settings after normal exit and an interruption. Save a report that distinguishes what passed, what failed, and what was not tested.
 4. **Build PAF on its own or alongside Setup.** Accept an existing PortableApps folder without making the user set up a normal installer project. In a shared project, build **Setup**, **PAF**, or **Both** from the same file list and version. Preview what differs. Use the official PAF compiler and share checks between Studio and the command line.
@@ -115,14 +155,11 @@ Protect the author’s work separately from installer rollback. A power outage m
 - **Offer recovery on the next launch.** Show the recovered draft and the last saved version. Let the user review changes, reopen the draft, or save it as a copy. Never overwrite a newer project file without asking. Do not copy private signing keys or secret inputs into drafts.
 - **Keep unfinished builds separate.** Build in a temporary location and replace an output only after its checks pass. Keep the last verified package and its build record. When a build was interrupted, show the failed step and offer a safe retry. Never automatically rerun scripts, sign artifacts, or publish.
 
-**Status (in progress):** Implemented in `appwrap_core::studio_project`, the compiler, and `ui/project.js`:
+**Status (draft):** The current change separates Save from Build. Save checks the bytes before it reports success. Edits made during Save stay unsaved and get a separate recovery copy. Each Studio window keeps its own copy. Save does not replace a project that moved or changed on disk unless the author confirms it.
 
-- Ctrl+S, Ctrl+Shift+S (Save As), File → Save/Save As, and the toolbar save the project and never build. The status line shows **Saved at …** only after the desktop runtime has written the file, read it back and checked it. A `.toml`/`.json` definition stays plain text; `.awproj` projects also keep build settings and Studio file edits.
-- Every save goes to a temporary file beside the target, is flushed and verified, and then atomically replaces the previous file. A save is refused (with **Overwrite / Save as a copy / Cancel**) when the file changed on disk after it was opened. Five known-good copies are kept per project under `%LOCALAPPDATA%\AppWrap\Recovery`. Disk-full, read-only, and disconnected-drive failures say whether the previous file is intact.
-- Recovery drafts are written after a 1.5 s pause, and at least every 30 s during continuous editing. They are kept apart from the project, and secret-shaped Studio fields are removed. At launch, Studio offers **Reopen / Save as a copy / Discard / Not now**. It never offers to reopen a draft over a saved file that changed after the draft began.
-- Builds are written to `.appwrap-<pid>-*` work files. The signed installer is re-verified before publishing: the signature matches the selected key, the embedded archive is the one just written, and every chunk hash checks out. Work files are removed on every failure. A build journal lets the next launch report the interrupted step, remove leftovers, and restore a half-replaced installer. Nothing is rebuilt, signed or published automatically.
+The compiler checks the installer before it publishes it. If it cannot save the new build record, it leaves the previous installer in place. If it cannot replace the installer, it tries to put back the previous record. If that does not work, it keeps the backup and stops another build from using the same output. Studio reports a build with an unknown result without changing its files.
 
-Implemented in this slice: bounded side-by-side draft-versus-saved comparison, dirty-edit protection before recovery apply, retained recovery evidence for unresolved restores, and explicit review navigation for interrupted builds. Qualification remains pending for power-loss, full-disk, disconnected-drive, and interrupted-publish scenarios; recovery never replays a journal without complete build inputs.
+Studio compares a draft with the saved version before recovery. It protects unsaved edits, asks before discarding a draft and offers a review of interrupted builds. Discovery leaves the installer and its build record untouched. Native Windows qualification for interrupted publication, power loss, a full disk and drive disconnection remains open.
 
 **Release check:** Confirm that Ctrl+S saves from both the code editor and a normal field without starting a build. Then stop Studio during an edit, a save, and a build. Start it again and confirm the last good project and installer are intact, the latest completed draft can be recovered, and no unfinished work is shown as saved or published. Repeat with a full disk or disconnected project drive.
 

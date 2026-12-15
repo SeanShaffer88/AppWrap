@@ -8,7 +8,7 @@ pub mod portable;
 mod signing;
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -154,9 +154,9 @@ pub fn compile_text_with_progress(
     let payload_path = output_parent.join(format!(".appwrap-{work_id}.payload"));
     let temporary_output = output_parent.join(format!(".appwrap-{work_id}.exe"));
     let temporary_record = output_parent.join(format!(".appwrap-{work_id}.build.tmp"));
-    // Removed on every exit path, so a failed or rejected build leaves only
-    // the previous installer behind. A crash leaves them for Studio's
-    // interrupted-build recovery, which matches the `.appwrap-<pid>-` prefix.
+    // Remove this build's staging files when it returns. An abrupt exit
+    // leaves them for inspection; a path prefix or PID is not permission
+    // for a later process to remove them.
     let _work_files = WorkFiles(vec![
         archive_path.clone(),
         payload_path.clone(),
@@ -278,17 +278,24 @@ pub fn compile_text_with_progress(
         payload_bytes: manifest.files.iter().filter_map(|file| file.size).sum(),
         inputs: input_records.clone(),
     };
-    // Keep both prior members until both new members are published. A receipt
-    // rename failure rolls the installer back instead of leaving a mismatched pair.
     let record_json = serde_json::to_vec_pretty(&record)?;
-    fs::write(&temporary_record, record_json).context(&temporary_record)?;
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_record)
+            .context(&temporary_record)?;
+        file.write_all(&record_json).context(&temporary_record)?;
+        file.sync_all().context(&temporary_record)?;
+    }
     progress("writing-receipt");
-    publish_pair(
+    publish_verified_pair(
         &temporary_output,
         &options.output,
         &temporary_record,
         &build_record_path,
         options.overwrite,
+        &work_id,
     )?;
     let _ = fs::remove_file(&archive_path);
     progress("complete");
@@ -346,22 +353,15 @@ fn validate_options(
             "installer output must use an .exe extension".into(),
         ));
     }
-    if same_path(&options.output, &options.runtime_template)
-        || same_path(&options.output, &options.manifest_path)
-    {
-        return Err(Error::Validation(
-            "output must not replace the runtime template or manifest".into(),
-        ));
-    }
     let receipt = options.output.with_extension("build.json");
     for protected in [
         &options.manifest_path,
         &options.runtime_template,
         &options.signing_key,
     ] {
-        if same_path(&receipt, protected) {
+        if same_path(&receipt, protected) || same_path(&options.output, protected) {
             return Err(Error::Validation(
-                "build receipt must not replace the manifest, runtime template or signing key"
+                "installer or build receipt must not replace the manifest, runtime template or signing key"
                     .into(),
             ));
         }
@@ -373,6 +373,11 @@ fn validate_options(
         .chain(manifest.all_relative_assets())
     {
         let input = safe_source(source_root, &source)?;
+        if same_path(&options.signing_key, &input) {
+            return Err(Error::Validation(
+                "a signing key must not be included as a payload file or manifest asset".into(),
+            ));
+        }
         if same_path(&options.output, &input) {
             return Err(Error::Validation(
                 "output must not replace a payload file or manifest asset".into(),
@@ -380,7 +385,8 @@ fn validate_options(
         }
         if same_path(&receipt, &input) {
             return Err(Error::Validation(
-                "build receipt must not replace a payload file or manifest asset".into(),
+                "installer or build receipt must not replace a payload file or manifest asset"
+                    .into(),
             ));
         }
     }
@@ -472,150 +478,184 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn publish_pair(
-    source: &Path,
-    destination: &Path,
-    receipt: &Path,
-    receipt_destination: &Path,
-    overwrite: bool,
-) -> Result<()> {
-    publish_pair_with(
-        source,
-        destination,
-        receipt,
-        receipt_destination,
-        overwrite,
-        &mut |from, to| fs::rename(from, to),
-    )
+// Serializes publication between current AppWrap processes using this destination.
+// Leave this file in place on a hard interruption or an incomplete restore.
+struct PublicationLock {
+    path: PathBuf,
+    keep: bool,
 }
 
-fn publish_pair_with(
-    source: &Path,
-    destination: &Path,
-    receipt: &Path,
-    receipt_destination: &Path,
-    overwrite: bool,
-    rename: &mut impl FnMut(&Path, &Path) -> std::io::Result<()>,
-) -> Result<()> {
-    let members = [(source, destination), (receipt, receipt_destination)];
-    let backups: Vec<PathBuf> = members
-        .iter()
-        .map(|(_, target)| {
-            target.with_file_name(format!(
-                ".{}.appwrap-backup-{}",
-                target
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("output"),
-                std::process::id()
-            ))
-        })
-        .collect();
-    let hashes = [sha256_file(source)?, sha256_file(receipt)?];
-    let mut existed = [false; 2];
-    for (index, (_, target)) in members.iter().enumerate() {
-        match fs::symlink_metadata(target) {
-            Ok(metadata) if metadata.file_type().is_file() => {
-                if !overwrite {
-                    return Err(Error::Validation(
-                        "output or receipt already exists; review replacement first".into(),
-                    ));
-                }
-                existed[index] = true;
-            }
-            Ok(_) => {
-                return Err(Error::Validation(
-                    "output and receipt must be regular files".into(),
-                ))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
         }
-        if backups[index].try_exists().context(&backups[index])? {
+    }
+}
+
+fn regular_destination(path: &Path) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context(path),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Do not replace links, junctions or other reparse entries.
+        if metadata.file_attributes() & 0x400 != 0 {
             return Err(Error::Validation(format!(
-                "retained publication backup requires review: {}",
-                backups[index].display()
+                "choose a normal output file instead of '{}'",
+                path.display()
             )));
         }
     }
-    let mut backed_up = [false; 2];
-    let mut published = [false; 2];
-    let attempt: std::io::Result<()> = (|| {
-        for (index, (_, target)) in members.iter().enumerate() {
-            if existed[index] {
-                rename(target, &backups[index])?;
-                backed_up[index] = true;
-            }
+    if !metadata.file_type().is_file() {
+        return Err(Error::Validation(format!(
+            "choose a normal output file instead of '{}'",
+            path.display()
+        )));
+    }
+    Ok(true)
+}
+
+fn publish_verified_pair(
+    staged_installer: &Path,
+    installer: &Path,
+    staged_record: &Path,
+    record: &Path,
+    overwrite: bool,
+    work_id: &str,
+) -> Result<()> {
+    let lock_path = installer.with_extension("appwrap-publish.lock");
+    let lock_handle = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path);
+    match lock_handle {
+        Ok(handle) => drop(handle),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Error::Validation(format!(
+                "this output has another or unfinished build; choose a new output or review '{}'",
+                lock_path.display()
+            )));
         }
-        for (index, (temporary, target)) in members.iter().enumerate() {
-            if target.try_exists()? {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "publication target appeared",
-                ));
-            }
-            rename(temporary, target)?;
-            published[index] = true;
+        Err(error) => return Err(error).context(&lock_path),
+    }
+    let mut lock = PublicationLock {
+        path: lock_path,
+        keep: false,
+    };
+    let has_installer = regular_destination(installer)?;
+    let has_record = regular_destination(record)?;
+    if !overwrite && (has_installer || has_record) {
+        return Err(Error::Validation(
+            "an installer or build record already exists; review both before permitting replacement".into(),
+        ));
+    }
+
+    let candidate_record_hash = sha256_file(staged_record)?;
+    let backup = record.with_file_name(format!(".appwrap-{work_id}.previous-build.json"));
+    if has_record {
+        // Keep the old receipt beside the new files. The old installer is
+        // left in place until the final same-folder replace.
+        let mut old = File::open(record).context(record)?;
+        let mut saved = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .context(&backup)?;
+        let copied = std::io::copy(&mut old, &mut saved).and_then(|_| saved.sync_all());
+        drop(saved);
+        if let Err(error) = copied {
+            let _ = fs::remove_file(&backup);
+            return Err(error).context(&backup);
         }
-        Ok(())
-    })();
-    if let Err(error) = attempt {
-        let mut retained = Vec::new();
-        for index in (0..members.len()).rev() {
-            let target = members[index].1;
-            if published[index] {
-                let unchanged = fs::symlink_metadata(target)
-                    .map(|m| m.file_type().is_file())
-                    .unwrap_or(false)
-                    && sha256_file(target)
-                        .map(|hash| hash == hashes[index])
-                        .unwrap_or(false);
-                if !unchanged || fs::remove_file(target).is_err() {
-                    retained.push(format!(
-                        "changed or unavailable new member: {}",
-                        target.display()
-                    ));
-                    continue;
-                }
-            }
-            if backed_up[index] {
-                match target.try_exists() {
-                    Ok(false) => {
-                        if let Err(restore) = rename(&backups[index], target) {
-                            retained.push(format!("{} ({restore})", backups[index].display()));
-                        }
-                    }
-                    _ => retained.push(format!(
-                        "{} (destination occupied or unknown)",
-                        backups[index].display()
-                    )),
-                }
-            }
+    }
+
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-backup");
+
+    let receipt_result = move_output(staged_record, record, has_record);
+    if let Err(error) = receipt_result {
+        if has_record {
+            let _ = fs::remove_file(&backup);
         }
-        return Err(Error::message(format!(
-            "installer/receipt publication failed: {error}. {}",
-            if retained.is_empty() {
-                "Previous output/receipt pair restored.".into()
+        return Err(error).context(record);
+    }
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-record");
+
+    if let Err(error) = move_output(staged_installer, installer, has_installer) {
+        // If a different program changed the new receipt, never overwrite or
+        // delete its unknown bytes. Retain the earlier copy and block retry.
+        let restored = sha256_file(record).ok() == Some(candidate_record_hash)
+            && if has_record {
+                fs::rename(&backup, record).is_ok()
             } else {
-                format!(
-                    "Recovery paths retained; review before rebuilding: {}",
-                    retained.join("; ")
-                )
-            }
-        )));
-    }
-    let mut retained = Vec::new();
-    for (index, backup) in backups.iter().enumerate() {
-        if backed_up[index] && fs::remove_file(backup).is_err() {
-            retained.push(backup.display().to_string());
+                fs::remove_file(record).is_ok()
+            };
+        if !restored {
+            lock.keep = true;
+            let prior = if has_record {
+                format!(" Earlier build record retained at '{}'.", backup.display())
+            } else {
+                String::new()
+            };
+            return Err(Error::message(format!(
+                "Installer could not be published ({error}). The build record could not be restored.{prior} Review '{}' before retrying.",
+                lock.path.display()
+            )));
         }
+        return Err(error).context(installer);
     }
-    if !retained.is_empty() {
-        return Err(Error::message(format!(
-            "New installer and receipt published together, but prior backups require review: {}",
-            retained.join("; ")
-        )));
+    #[cfg(test)]
+    tests::stop_at_publication_boundary("after-installer");
+
+    if has_record {
+        // An otherwise verified build is still usable if backup cleanup fails.
+        let _ = fs::remove_file(&backup);
     }
+    Ok(())
+}
+
+fn move_output(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return fs::rename(from, to);
+    }
+    move_without_replacement(from, to)
+}
+
+#[cfg(windows)]
+fn move_without_replacement(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let source = fs::canonicalize(from)?;
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let destination = fs::canonicalize(parent)?.join(to.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "output has no file name")
+    })?);
+    let from: Vec<u16> = source.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: both buffers hold nul-terminated UTF-16 file names and are
+    // alive for the duration of the synchronous call. No replace flag.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_without_replacement(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Same-filesystem files only. An unsupported filesystem must fail
+    // rather than turn a no-overwrite request into a replacing move.
+    fs::hard_link(from, to)?;
+    // The build's work-file guard can retry cleanup without changing output.
+    let _ = fs::remove_file(from);
     Ok(())
 }
 
@@ -635,72 +675,9 @@ fn _file_open_check(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn receipt_publication_failure_restores_both_prior_members() {
-        let root = tempfile::tempdir().unwrap();
-        let output = root.path().join("Setup.exe");
-        let receipt = root.path().join("Setup.build.json");
-        let new_output = root.path().join("new.exe");
-        let new_receipt = root.path().join("new.json");
-        std::fs::write(&output, b"old installer").unwrap();
-        std::fs::write(&receipt, b"old receipt").unwrap();
-        std::fs::write(&new_output, b"new installer").unwrap();
-        std::fs::write(&new_receipt, b"new receipt").unwrap();
-        let error = super::publish_pair_with(
-            &new_output,
-            &output,
-            &new_receipt,
-            &receipt,
-            true,
-            &mut |from, to| {
-                if from == new_receipt {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "owned receipt rename fixture",
-                    ));
-                }
-                std::fs::rename(from, to)
-            },
-        )
-        .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Previous output/receipt pair restored"));
-        assert_eq!(std::fs::read(&output).unwrap(), b"old installer");
-        assert_eq!(std::fs::read(&receipt).unwrap(), b"old receipt");
-    }
-
-    #[test]
-    fn receipt_failure_without_predecessor_removes_only_new_output() {
-        let root = tempfile::tempdir().unwrap();
-        let output = root.path().join("Setup.exe");
-        let receipt = root.path().join("Setup.build.json");
-        let new_output = root.path().join("new.exe");
-        let new_receipt = root.path().join("new.json");
-        std::fs::write(&new_output, b"new installer").unwrap();
-        std::fs::write(&new_receipt, b"new receipt").unwrap();
-        assert!(super::publish_pair_with(
-            &new_output,
-            &output,
-            &new_receipt,
-            &receipt,
-            false,
-            &mut |from, to| {
-                if from == new_receipt {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "owned receipt rename fixture",
-                    ));
-                }
-                std::fs::rename(from, to)
-            }
-        )
-        .is_err());
-        assert!(!output.exists());
-        assert!(!receipt.exists());
-    }
     use super::*;
     use appwrap_core::archive::ArchiveReader;
+    use std::collections::BTreeMap;
 
     #[test]
     fn compiles_a_signed_offline_installer() {
@@ -748,12 +725,16 @@ mod tests {
         fs::write(&manifest_path, include_str!("../../../tests/minimal.toml")).unwrap();
         let key_path = temp.join("signing.key");
         keygen(&key_path, false).unwrap();
+        fixture_options(temp)
+    }
+
+    fn fixture_options(temp: &Path) -> CompileOptions {
         CompileOptions {
-            manifest_path,
-            source_root: source,
+            manifest_path: temp.join("package.toml"),
+            source_root: temp.join("source"),
             output: temp.join("out").join("Demo-Setup.exe"),
             runtime_template: temp.join("runtime.exe"),
-            signing_key: key_path,
+            signing_key: temp.join("signing.key"),
             key_id: "test".into(),
             hardware_id: None,
             hardware_secret: None,
@@ -808,6 +789,285 @@ mod tests {
         assert_eq!(fs::read(&output).unwrap(), installer);
         assert_eq!(fs::read(&first.build_record).unwrap(), record);
         assert!(work_files(output.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn unsuitable_record_destination_keeps_the_verified_installer() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&first.output).unwrap();
+        let original_record = fs::read(&first.build_record).unwrap();
+        let moved_record = first.build_record.with_extension("held");
+        fs::rename(&first.build_record, &moved_record).unwrap();
+        fs::create_dir(&first.build_record).unwrap();
+        fs::write(
+            first.build_record.join("keep"),
+            b"unrelated directory contents",
+        )
+        .unwrap();
+        fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+
+        assert!(compile(options).is_err());
+        assert_eq!(fs::read(&first.output).unwrap(), installer);
+        assert_eq!(fs::read(moved_record).unwrap(), original_record);
+        assert_eq!(
+            fs::read(first.build_record.join("keep")).unwrap(),
+            b"unrelated directory contents"
+        );
+        assert!(work_files(first.output.parent().unwrap()).is_empty());
+        assert!(!first.output.with_extension("appwrap-publish.lock").exists());
+    }
+
+    #[test]
+    fn no_replace_move_preserves_the_existing_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("candidate");
+        let destination = temp.path().join("original");
+        fs::write(&source, b"candidate").unwrap();
+        fs::write(&destination, b"original").unwrap();
+        assert!(move_without_replacement(&source, &destination).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"candidate");
+        assert_eq!(fs::read(&destination).unwrap(), b"original");
+    }
+
+    #[test]
+    fn previous_or_active_publish_blocks_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&first.output).unwrap();
+        let record = fs::read(&first.build_record).unwrap();
+        let lock = first.output.with_extension("appwrap-publish.lock");
+        fs::write(&lock, b"previous marker").unwrap();
+        let error = compile(options).unwrap_err();
+
+        assert!(error.to_string().contains("another or unfinished build"));
+        assert_eq!(fs::read(&first.output).unwrap(), installer);
+        assert_eq!(fs::read(&first.build_record).unwrap(), record);
+        assert_eq!(fs::read(lock).unwrap(), b"previous marker");
+    }
+
+    // Only the test binary can request a stop. Normal builds have no
+    // stop hook, and unrelated tests cannot set this thread-local value.
+    thread_local! {
+        static PUBLICATION_STOP: std::cell::Cell<Option<&'static str>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn stop_at_publication_boundary(boundary: &str) {
+        PUBLICATION_STOP.with(|stop| {
+            if stop.get() == Some(boundary) {
+                // No Rust unwinding or Drop handlers run.
+                std::process::exit(73);
+            }
+        });
+    }
+
+    #[test]
+    fn publication_interruption_worker() {
+        let Ok(stop) = std::env::var("APPWRAP_TEST_PUBLICATION_STOP") else {
+            return;
+        };
+        let stop = match stop.as_str() {
+            "after-backup" => "after-backup",
+            "after-record" => "after-record",
+            "after-installer" => "after-installer",
+            other => panic!("unknown test stop {other}"),
+        };
+        let folder = std::env::current_dir().unwrap();
+        assert!(folder
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("appwrap-publication-test-"));
+        assert_eq!(
+            fs::read(folder.join("fixture-marker")).unwrap(),
+            b"appwrap synthetic signed test fixture"
+        );
+        PUBLICATION_STOP.with(|point| point.set(Some(stop)));
+        let result = compile(fixture_options(&folder));
+        panic!("compiler did not reach stop '{stop}': {result:?}");
+    }
+
+    fn output_snapshot(folder: &Path) -> BTreeMap<String, [u8; 32]> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                (name, sha256_file(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    fn record_output_hash(record: &[u8]) -> String {
+        let record: serde_json::Value = serde_json::from_slice(record).unwrap();
+        record["output_sha256"].as_str().unwrap().to_owned()
+    }
+
+    fn assert_signed_payload(image: &Path, options: &CompileOptions, expected: &[u8]) {
+        let overlay = read_overlay(image).unwrap();
+        let key = parse_signing_key(&options.signing_key).unwrap();
+        assert!(overlay
+            .verify_signature(&[key.verifying_key().to_bytes()])
+            .unwrap());
+        let mut archive = ArchiveReader::open_overlay(image, &overlay).unwrap();
+        archive.verify(None, None).unwrap();
+        assert_eq!(
+            archive.read_file("payload/app/App.exe", None).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn interrupted_publication_retains_evidence_and_refuses_to_guess_on_retry() {
+        for (case, live_is_old, record_is_old) in [
+            ("after-backup", true, true),
+            ("after-record", true, false),
+            ("after-installer", false, false),
+        ] {
+            let temp = tempfile::Builder::new()
+                .prefix("appwrap-publication-test-")
+                .tempdir()
+                .unwrap();
+            let options = fixture(temp.path());
+            let first = compile(options.clone()).unwrap();
+            let output_folder = first.output.parent().unwrap();
+            let prior_record = fs::read(&first.build_record).unwrap();
+            fs::write(
+                temp.path().join("fixture-marker"),
+                b"appwrap synthetic signed test fixture",
+            )
+            .unwrap();
+            fs::write(
+                output_folder.join("owner-note.txt"),
+                b"not part of the build",
+            )
+            .unwrap();
+            fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::publication_interruption_worker",
+                    "--nocapture",
+                ])
+                .current_dir(temp.path())
+                .env("APPWRAP_TEST_PUBLICATION_STOP", case)
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("interruption worker timed out: {case}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            };
+            assert_eq!(status.code(), Some(73), "{case}: {status}");
+            let files = output_snapshot(output_folder);
+            let backups = files
+                .keys()
+                .filter(|name| name.ends_with(".previous-build.json"))
+                .collect::<Vec<_>>();
+            assert_eq!(backups.len(), 1, "{case}");
+            assert_eq!(
+                fs::read(output_folder.join(backups[0])).unwrap(),
+                prior_record,
+                "{case}"
+            );
+            let work = backups[0].strip_suffix(".previous-build.json").unwrap();
+            let live_hash = hex::encode(sha256_file(&first.output).unwrap());
+            let live_record = fs::read(&first.build_record).unwrap();
+            assert_eq!(live_hash == first.sha256, live_is_old, "{case}");
+            assert_eq!(live_record == prior_record, record_is_old, "{case}");
+            assert_eq!(
+                record_output_hash(&live_record) == live_hash,
+                live_is_old == record_is_old,
+                "{case}"
+            );
+            assert_signed_payload(
+                &first.output,
+                &options,
+                if live_is_old {
+                    b"demo payload"
+                } else {
+                    b"next payload"
+                },
+            );
+
+            let next_image = if live_is_old {
+                output_folder.join(format!("{work}.exe"))
+            } else {
+                first.output.clone()
+            };
+            let next_record = if record_is_old {
+                fs::read(output_folder.join(format!("{work}.build.tmp"))).unwrap()
+            } else {
+                live_record
+            };
+            assert_signed_payload(&next_image, &options, b"next payload");
+            let next_hash = hex::encode(sha256_file(&next_image).unwrap());
+            assert_eq!(record_output_hash(&next_record), next_hash, "{case}");
+            assert_ne!(next_hash, first.sha256, "{case}");
+            assert!(
+                first
+                    .output
+                    .with_extension("appwrap-publish.lock")
+                    .is_file(),
+                "{case}"
+            );
+
+            // A fresh compiler call may stage a new signed build, but it
+            // must refuse to publish over this unknown prior result. It
+            // must neither change a live pair nor discard the evidence.
+            let retry = compile(options).unwrap_err();
+            assert!(
+                retry.to_string().contains("another or unfinished build"),
+                "{case}: {retry}"
+            );
+            assert_eq!(output_snapshot(output_folder), files, "{case}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_previous_installer_restores_its_exact_receipt() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let first = compile(options.clone()).unwrap();
+        let installer = fs::read(&first.output).unwrap();
+        let record = fs::read(&first.build_record).unwrap();
+        // Allow other readers, but disallow replacing this fixture while the
+        // old installer is being read. This is a real Windows sharing error.
+        let guard = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&first.output)
+            .unwrap();
+        fs::write(options.source_root.join("App.exe"), b"next payload").unwrap();
+        let error = compile(options.clone()).unwrap_err();
+        assert!(error.to_string().contains("Demo-Setup.exe"), "{error}");
+        assert_eq!(fs::read(&first.output).unwrap(), installer);
+        assert_eq!(fs::read(&first.build_record).unwrap(), record);
+        assert!(work_files(first.output.parent().unwrap()).is_empty());
+        assert!(!first.output.with_extension("appwrap-publish.lock").exists());
+        drop(guard);
+        let retry = compile(options).unwrap();
+        assert_ne!(retry.sha256, first.sha256);
+        assert_eq!(
+            hex::encode(sha256_file(&retry.output).unwrap()),
+            retry.sha256
+        );
+        let final_record: serde_json::Value =
+            serde_json::from_slice(&fs::read(retry.build_record).unwrap()).unwrap();
+        assert_eq!(final_record["output_sha256"], retry.sha256);
     }
 
     #[test]

@@ -1,0 +1,4 @@
+# Clean Windows has no VCRUNTIME140.dll. Without this, Setup.exe cannot start
+# there (STATUS_DLL_NOT_FOUND, 0xC0000135).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

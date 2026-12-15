@@ -8,6 +8,7 @@ description = "Read-only importers that convert existing installer projects into
 
 [dependencies]
 appwrap-core.workspace = true
+quick-xml = "0.42"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

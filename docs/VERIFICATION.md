@@ -2,6 +2,25 @@
 
 Last updated: 2026-12-09.
 
+## Unreleased: static VC++ runtime, Windows 11 VM run (2026-12-13)
+
+VirtualBox VM, Windows 11 Pro build 26200, x64, no network.
+
+- Without the VC++ redistributable, the published 1.13.0 Setup did not start (`VCRUNTIME140_1.dll` not found) and the earlier candidate exited `0xC0000135`.
+- With the redistributable 14.44.35211 installed, six upgrade scenarios passed on the 26ee9cb build: preview, 1.13.0 refusal reproduced, 1.12.0 upgrade keeping synthetic settings, failed-launch rollback, manual rollback, registered uninstall.
+- Static-runtime build (86df66e), no redistributable: test Setup installed and the registered uninstall removed it.
+- Not tested: interactive Setup, Windows Settings uninstall, all-users scope, app window launch, upgrade with the static build.
+
+## Unreleased: 1.12.0 per-user upgrade candidate (2026-12-13)
+
+Hosted Windows Server 2025 x64, not Windows 11. Published 1.12.0 and 1.13.0 Setups, test-only candidate key,
+synthetic settings. `scripts/test-released-predecessor.ps1`, run 49141227666.
+
+- Passed: clean preview; 1.13.0 refusal reproduced; candidate upgrade keeps settings; automatic rollback after a
+  failed launch; manual `rollback to 1.12.0` followed by a second upgrade; registered uninstall (refuses while an
+  unknown file is present, then removes the app).
+- Not tested: Windows 11, interactive Setup, Windows Settings uninstall, all-users, app launch.
+
 ## v1.13.0 release (classic wizard, branch `arena/325b62c6-appwrap`)
 
 Static verification of the v1.13.0 classic-wizard rework on the release branch;

@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use appwrap_core::condition::RegistryHive;
@@ -290,7 +291,7 @@ pub fn detect_prerequisite(prerequisite: &Prerequisite) -> Result<(bool, String)
             "Microsoft Edge WebView2 Runtime is required".into(),
         ),
         PrerequisiteKind::DotNetDesktop { version } => {
-            let found = registry_root_exists(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx\\Microsoft.WindowsDesktop.App"));
+            let found = registry_root_exists(HKEY_LOCAL_MACHINE, "SOFTWARE\\dotnet\\Setup\\InstalledVersions\\x64\\sharedfx\\Microsoft.WindowsDesktop.App");
             (
                 found,
                 format!(".NET Desktop Runtime {version} or newer is required"),
@@ -426,7 +427,9 @@ pub fn read_registry_value(
         REG_SZ | REG_EXPAND_SZ => {
             let units = raw
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                 .collect::<Vec<_>>();
             let text = String::from_utf16_lossy(&units)
@@ -448,7 +451,9 @@ pub fn read_registry_value(
         REG_MULTI_SZ => {
             let units = raw
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                 .collect::<Vec<_>>();
             RegistryValue::MultiString(
@@ -500,8 +505,7 @@ pub fn write_registry(
             key.set_raw_value(name, &raw).map_err(registry_error)?;
         }
         RegistryValue::DWord(value) => {
-            key.set_value(name, &(*value as u32))
-                .map_err(registry_error)?;
+            key.set_value(name, value).map_err(registry_error)?;
         }
         RegistryValue::QWord(value) => {
             key.set_value(name, value).map_err(registry_error)?;
@@ -650,15 +654,15 @@ pub fn apply_association(
 
 pub fn remove_association(association: &FileAssociation) -> Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let _ = hkcu.delete_subkey(&format!(
+    let _ = hkcu.delete_subkey(format!(
         "Software\\Classes\\{}\\shell\\open\\command",
         association.prog_id
     ));
-    let _ = hkcu.delete_subkey(&format!(
+    let _ = hkcu.delete_subkey(format!(
         "Software\\Classes\\{}\\DefaultIcon",
         association.prog_id
     ));
-    let _ = hkcu.delete_subkey(&format!("Software\\Classes\\{}", association.prog_id));
+    let _ = hkcu.delete_subkey(format!("Software\\Classes\\{}", association.prog_id));
     Ok(())
 }
 
@@ -669,30 +673,202 @@ pub fn create_shortcut(
     version: &Version,
     arch: Architecture,
 ) -> Result<PathBuf> {
+    // Only the live writer resolves the executable. Before extraction and
+    // during preview it is normal for its file to be absent.
     let target = resolve_target(root, &shortcut.target, version, arch)?;
-    let directory = match shortcut.location {
-        ShortcutLocation::Desktop => desktop_directory(scope)?,
-        ShortcutLocation::StartMenu => start_menu_directory(scope)?,
-        ShortcutLocation::Startup => startup_directory(scope)?,
-    };
-    fs::create_dir_all(&directory).context(&directory)?;
-    let path = directory.join(format!("{}.lnk", shortcut.name));
+    if !fs::metadata(&target).context(&target)?.is_file() {
+        return Err(Error::Validation("shortcut target must be a file".into()));
+    }
     let working_dir = shortcut
         .working_dir
         .as_ref()
         .map(|value| resolve_target(root, value, version, arch))
         .transpose()?
         .unwrap_or_else(|| target.parent().unwrap_or(root).to_path_buf());
-    let script = format!(
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='{}';$s.WorkingDirectory='{}';$s.IconLocation='{}';$s.Save()",
-        powershell_literal(&path.to_string_lossy()),
-        powershell_literal(&target.to_string_lossy()),
-        powershell_literal(&shortcut.arguments),
-        powershell_literal(&working_dir.to_string_lossy()),
-        powershell_literal(&shortcut.icon.as_ref().map(|value| resolve_target(root, value, version, arch).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| target.to_string_lossy().into_owned())).unwrap_or_else(|| target.to_string_lossy().into_owned())),
-    );
-    run_powershell_text(&script, &[], Duration::from_secs(30))?;
+    if !fs::metadata(&working_dir).context(&working_dir)?.is_dir() {
+        return Err(Error::Validation(
+            "shortcut working directory must be a directory".into(),
+        ));
+    }
+    let icon = shortcut
+        .icon
+        .as_ref()
+        .and_then(|value| resolve_target(root, value, version, arch).ok())
+        .filter(|value| value.is_file())
+        .unwrap_or_else(|| target.clone());
+    let target = shortcut_local_path(&target)?;
+    let working_dir = shortcut_local_path(&working_dir)?;
+    let icon = shortcut_local_path(&icon)?;
+    let path = shortcut_path(shortcut, scope)?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| Error::Validation("shortcut folder is unavailable".into()))?;
+    fs::create_dir_all(directory).context(directory)?;
+    let previous = shortcut_metadata(&path)?;
+
+    // COM writes and verifies a staged link first. No existing shortcut is
+    // opened for writing; a collision with a different target fails closed.
+    static NEXT_SHORTCUT: AtomicU64 = AtomicU64::new(0);
+    let staging = directory.join(format!(
+        ".appwrap-shortcut-{}-{}",
+        std::process::id(),
+        NEXT_SHORTCUT.fetch_add(1, Ordering::Relaxed),
+    ));
+    fs::create_dir(&staging).context(&staging)?;
+    let pending = staging.join("Pending.lnk");
+    let result = (|| {
+        let request = serde_json::json!({
+            "existing": previous.as_ref().map(|_| path.as_path()),
+            "pending": &pending,
+            "target": &target,
+            "arguments": &shortcut.arguments,
+            "working_dir": &working_dir,
+            "icon": &icon,
+        });
+        // e.g., an apostrophe or a PowerShell expression in Arguments must
+        // stay data. The fixed script receives only encoded JSON, never code.
+        let request = hex::encode(serde_json::to_vec(&request)?);
+        let result = run_powershell_text(
+            include_str!("write-shortcut.ps1"),
+            &[request],
+            Duration::from_secs(30),
+        )?;
+        if !result.status.success() {
+            return Err(Error::message(format!(
+                "Could not create shortcut '{}': {}",
+                shortcut.name,
+                result.stderr.trim()
+            )));
+        }
+        if !shortcut_metadata(&pending)?.is_some_and(|file| file.len() > 0) {
+            return Err(Error::message(
+                "Windows did not create the expected shortcut",
+            ));
+        }
+        let current = shortcut_metadata(&path)?;
+        let fingerprint = |file: &fs::Metadata| (file.len(), file.modified().ok());
+        if previous.as_ref().map(fingerprint) != current.as_ref().map(fingerprint) {
+            return Err(Error::message(
+                "The shortcut changed while it was being prepared",
+            ));
+        }
+        fs::rename(&pending, &path).context(&path)?;
+        if !shortcut_metadata(&path)?.is_some_and(|file| file.len() > 0) {
+            return Err(Error::message("The installed shortcut is missing"));
+        }
+        Ok(path)
+    })();
+    let _ = fs::remove_file(&pending);
+    let _ = fs::remove_dir(&staging);
+    result
+}
+
+/// Locate a shortcut before its target is installed. Only an ordinary leaf
+/// name inside the selected Windows folder may be snapshotted or written.
+pub(crate) fn shortcut_path(shortcut: &ShortcutDefinition, scope: InstallScope) -> Result<PathBuf> {
+    if !valid_shortcut_name(&shortcut.name) {
+        return Err(Error::Validation("invalid Windows shortcut name".into()));
+    }
+    let directory = match shortcut.location {
+        ShortcutLocation::Desktop => desktop_directory(scope)?,
+        ShortcutLocation::StartMenu => start_menu_directory(scope)?,
+        ShortcutLocation::Startup => startup_directory(scope)?,
+    };
+    let path = shortcut_local_path(&directory)?.join(format!("{}.lnk", shortcut.name));
+    shortcut_metadata(&path)?;
     Ok(path)
+}
+
+fn valid_shortcut_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with([' ', '.'])
+        || name
+            .chars()
+            .any(|ch| ch.is_control() || r#"\/:*?"<>|"#.contains(ch))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return false;
+    }
+    !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+fn shortcut_local_path(path: &Path) -> Result<PathBuf> {
+    let mut parts = path.components();
+    let drive = match parts.next() {
+        Some(Component::Prefix(prefix)) => prefix.kind(),
+        _ => {
+            return Err(Error::Validation(
+                "shortcut path must use a local drive".into(),
+            ))
+        }
+    };
+    if !matches!(parts.next(), Some(Component::RootDir))
+        || !parts.all(|part| matches!(part, Component::Normal(name) if name.to_str().is_some_and(|name| !name.ends_with([' ', '.']) && !name.contains(':'))))
+    {
+        return Err(Error::Validation("invalid local shortcut path".into()));
+    }
+    match drive {
+        Prefix::Disk(_) => Ok(path.into()),
+        // A valid verbatim drive path is the output of canonicalize on
+        // Windows. WScript rejects its prefix even for a normal local file.
+        Prefix::VerbatimDisk(_) => path
+            .to_str()
+            .and_then(|path| path.strip_prefix("\\\\?\\"))
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::Validation("invalid verbatim shortcut path".into())),
+        _ => Err(Error::Validation(
+            "shortcut path must use a local drive".into(),
+        )),
+    }
+}
+
+fn shortcut_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let parents: Vec<_> = path.ancestors().skip(1).collect();
+    for parent in parents.iter().rev().filter(|parent| parent.has_root()) {
+        match fs::symlink_metadata(parent) {
+            Ok(meta)
+                if meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context(*parent),
+            Ok(_) => {
+                return Err(Error::Validation(
+                    "shortcut folder is linked or is not a directory".into(),
+                ))
+            }
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta)
+            if meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 =>
+        {
+            Ok(Some(meta))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context(path),
+        Ok(_) => Err(Error::Validation(
+            "shortcut is linked or is not a regular file".into(),
+        )),
+    }
 }
 
 pub fn remove_shortcut(path: &Path) -> Result<()> {
@@ -761,7 +937,7 @@ pub fn apply_service(
         ServiceStartType::System => "system",
     };
     let result = run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &[
             "create".into(),
             service.name.clone(),
@@ -777,7 +953,7 @@ pub fn apply_service(
     }
     if service.start_type == ServiceStartType::Automatic {
         run_process(
-            &system_exe("sc.exe"),
+            system_exe("sc.exe"),
             &["start".into(), service.name.clone()],
             Path::new("."),
             Duration::from_secs(30),
@@ -788,7 +964,7 @@ pub fn apply_service(
 
 pub fn service_exists(service: &ServiceDefinition) -> bool {
     run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &["query".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(15),
@@ -799,13 +975,13 @@ pub fn service_exists(service: &ServiceDefinition) -> bool {
 
 pub fn remove_service(service: &ServiceDefinition) -> Result<()> {
     let _ = run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &["stop".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(30),
     );
     let result = run_process(
-        &system_exe("sc.exe"),
+        system_exe("sc.exe"),
         &["delete".into(), service.name.clone()],
         Path::new("."),
         Duration::from_secs(30),
@@ -855,7 +1031,7 @@ pub fn apply_firewall(
         args.push(format!("remoteip={}", rule.remote_addresses.join(",")));
     }
     let result = run_process(
-        &system_exe("netsh.exe"),
+        system_exe("netsh.exe"),
         &args,
         Path::new("."),
         Duration::from_secs(30),
@@ -868,7 +1044,7 @@ pub fn apply_firewall(
 
 pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
     run_process(
-        &system_exe("netsh.exe"),
+        system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
             "firewall".into(),
@@ -885,7 +1061,7 @@ pub fn firewall_rule_exists(rule: &FirewallRule) -> bool {
 
 pub fn remove_firewall(rule: &FirewallRule) -> Result<()> {
     let result = run_process(
-        &system_exe("netsh.exe"),
+        system_exe("netsh.exe"),
         &[
             "advfirewall".into(),
             "firewall".into(),
@@ -942,36 +1118,21 @@ pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<(
         "InstallLocation",
         &RegistryValue::String(receipt.install_root.to_string_lossy().into_owned()),
     )?;
-    write_registry(
-        scope,
-        &path,
-        "UninstallString",
-        &RegistryValue::String(format!(
-            "\"{}\" --cli uninstall --app-id {} --scope {} --silent",
-            receipt.uninstaller.display(),
-            receipt.app_id,
-            if scope == RegistryHive::Hklm {
-                "machine"
-            } else {
-                "user"
-            }
-        )),
-    )?;
-    write_registry(
-        scope,
-        &path,
-        "QuietUninstallString",
-        &RegistryValue::String(format!(
-            "\"{}\" --cli uninstall --app-id {} --scope {} --silent",
-            receipt.uninstaller.display(),
-            receipt.app_id,
-            if scope == RegistryHive::Hklm {
-                "machine"
-            } else {
-                "user"
-            }
-        )),
-    )?;
+    // Keep the existing per-user command. The CLI defaults to user, so
+    // a machine entry must name its scope explicitly to avoid removing a
+    // current-user installation of the same app.
+    let scope_flag = if scope == RegistryHive::Hklm {
+        " --scope machine"
+    } else {
+        ""
+    };
+    let command = RegistryValue::String(format!(
+        "\"{}\" --cli uninstall --app-id {}{scope_flag} --silent",
+        receipt.uninstaller.display(),
+        receipt.app_id
+    ));
+    write_registry(scope, &path, "UninstallString", &command)?;
+    write_registry(scope, &path, "QuietUninstallString", &command)?;
     write_registry(
         scope,
         &path,
@@ -999,7 +1160,7 @@ pub fn remove_arp(app_id: &str, scope: InstallScope) -> Result<()> {
     } else {
         RegKey::predef(HKEY_CURRENT_USER)
     };
-    root.delete_subkey(&format!("{base}\\{app_id}"))
+    root.delete_subkey(format!("{base}\\{app_id}"))
         .map_err(registry_error)?;
     let _ = hive;
     Ok(())
@@ -1290,7 +1451,7 @@ pub fn run_powershell(
     ];
     args.extend(arguments.iter().cloned());
     run_process(
-        &system_exe("powershell.exe"),
+        system_exe("powershell.exe"),
         &args,
         script.parent().unwrap_or(Path::new(".")),
         timeout,
@@ -1311,6 +1472,9 @@ pub fn run_powershell_text(
     let path = directory.join(format!("appwrap-{}-{unique}.ps1", std::process::id()));
     let mut file = fs::File::create(&path).context(&path)?;
     file.write_all(script.as_bytes()).context(&path)?;
+    // Windows PowerShell opens the script for reading without sharing
+    // writes. Close our writer before starting the child.
+    drop(file);
     let result = run_powershell(&path, arguments, timeout);
     let _ = fs::remove_file(&path);
     result
@@ -1542,10 +1706,6 @@ fn join_windows_arguments(arguments: &[String]) -> String {
     quote_windows_arguments(arguments)
 }
 
-fn powershell_literal(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
 pub fn wide_null(value: &str) -> Vec<u16> {
     OsStr::new(value)
         .encode_wide()
@@ -1601,20 +1761,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shortcut_names_are_single_ordinary_windows_leaves() {
+        assert!(valid_shortcut_name("AppWrap"));
+        assert!(valid_shortcut_name("Sean's App 2"));
+        for name in [
+            "",
+            "Bad/Name",
+            r"..\Outside",
+            "A:B",
+            "NUL.txt",
+            "LPT¹",
+            "Name.",
+            "Name ",
+        ] {
+            assert!(!valid_shortcut_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn shortcut_shell_paths_strip_only_a_safe_verbatim_local_drive() {
+        let ordinary = Path::new(r"C:\Program Files\Example\Example.exe");
+        assert_eq!(shortcut_local_path(ordinary).unwrap(), ordinary);
+        assert_eq!(
+            shortcut_local_path(Path::new(r"\\?\C:\Program Files\Example\Example.exe")).unwrap(),
+            ordinary
+        );
+        for value in [
+            r"C:Relative.exe",
+            r"\\server\share\Example.exe",
+            r"\\?\UNC\server\share\Example.exe",
+            r"\\?\C:\Terminal dot.\Example.exe",
+            r"C:\Folder\Example.exe:stream",
+            r"C:\Folder\..\Example.exe",
+        ] {
+            assert!(shortcut_local_path(Path::new(value)).is_err(), "{value}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn run_process_times_out_and_reaps_child() {
         // A direct child that would run for roughly a minute if the timeout
         // path failed to kill it. The timeout contract is: return an error
         // promptly instead of waiting for natural exit.
+        // `ping` is addressed by its full System32 path so the test does not
+        // depend on PATH (an empty or trimmed PATH made cmd fail to find it,
+        // exit at once, and the test report a missing timeout). %SystemRoot%
+        // never contains spaces, so the command line needs no quoting.
+        let ping = system_exe("PING.EXE");
+        assert!(ping.is_file(), "missing {}", ping.display());
         let started = std::time::Instant::now();
         let result = run_process(
-            system_exe("powershell.exe"),
+            system_exe("cmd.exe"),
             &[
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                "Start-Sleep -Seconds 60".into(),
+                "/d".into(),
+                "/c".into(),
+                format!("{} -n 60 127.0.0.1 >nul", ping.display()),
             ],
             std::env::temp_dir().as_path(),
             Duration::from_secs(2),

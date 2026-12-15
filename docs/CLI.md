@@ -12,14 +12,40 @@ The complete public command set is:
 
 ```text
 keygen validate analyze scan environment compile inspect verify preview sandbox
-install uninstall check-update update self-update rollback delta sign recommend
-plugins receipt template open-output log telemetry finish
+install uninstall installed-status check-update update self-update rollback delta sign recommend
+plugins receipt template open-output log telemetry finish paf-review
 ```
 
 All operations default to offline/local behavior. `analyze`, `scan`,
 `environment`, `receipt`, `template`, `log`, and `open-output` expose the same
 services used by Studio Review and automation. For AI-client access through MCP,
 see [MCP server reference](MCP.md).
+
+## Review a PortableApps folder
+
+Run this command from a development build. Select an already unpacked
+PortableApps folder, not a .paf.exe installer.
+
+    appwrap.exe --cli paf-review "E:\Packages\ExamplePortable" --json
+    appwrap.exe --cli paf-review "E:\Packages\New\ExamplePortable" --previous "E:\Packages\Old\ExamplePortable" --json
+
+The report reads the fixed `App/AppInfo/appinfo.ini` file. It shows the app
+ID, package version, main launcher path, and whether standard project files
+are present. With two folders, it compares the declared IDs and the four
+parts of the package version. An ID change or case change needs review.
+Use existing project folders that no other process is editing.
+
+A successful command means AppWrap produced a report, not that the project
+is ready to ship. Check `current.findings` and, if present,
+`previous.findings` and `comparison`. On Windows, this reader rejects explicit
+network paths and linked project entries. It accepts UTF-8 and UTF-16 LE
+with a byte order mark. For other encodings, review a copy saved in UTF-8.
+
+AppWrap does not open the launcher, read user settings, read scripts,
+change project files, write a log, or run Setup. It does not compare
+payload contents, verify embedded icons, or qualify an upgrade. This
+command is not exposed through MCP. See the
+[PortableApps.com format](https://portableapps.com/development/portableapps.com_format).
 
 ## Keys and manifests
 
@@ -62,6 +88,24 @@ and install/reversibility plans using the Studio Review service. It does not
 build or change Windows. `scan` skips symlinks and rejects folders above 10,000
 files rather than silently producing an incomplete selection. `environment`
 reports local tool/runtime availability; it does not download prerequisites.
+
+## Scan an app folder
+
+```powershell
+AppWrap.exe --cli scan .\MyApp --json
+```
+
+The scan lists regular files without opening or changing them. It shows
+top-level `.exe` names in `launchCandidates`. Check
+`suggestedMainExecutable` before choosing it. AppWrap does not choose
+automatically if there is more than one candidate or the name looks like
+an installer, updater, or uninstaller.
+
+AppWrap skips links, junctions, and other Windows reparse entries. The
+`skippedLinks` count tells you when they were not included. If needed,
+copy the actual files into the source folder. The scan stops and returns
+an error instead of a partial list if it exceeds 10,000 files, 30,000
+entries, or 48 folder levels.
 
 ## Team templates and diagnostics
 
@@ -108,6 +152,31 @@ Uninstall uses the original installer or its retained staging assets:
 appwrap --cli uninstall --app-id sample --scope user [--silent]
 ```
 
+## Check AppWrap install records
+
+```powershell
+appwrap --cli installed-status --app-id sample --json
+appwrap --cli installed-status --app-id sample --scope user --json
+```
+
+Use the package ID from its manifest. Without `--scope`, AppWrap checks both
+the current user and all-users records. With `--scope user` or `--scope machine`,
+it checks only that scope. It does not ask for administrator permission or
+write a log, and it does not start or remove an app.
+
+Exit code 0 means the check ran. Read `result` in the JSON:
+
+| Result | What it means |
+| --- | --- |
+| `recorded` | One completed record matches the package ID, version, and scope. |
+| `multiple` | Both scopes have completed records. AppWrap does not choose one. |
+| `no_record` | AppWrap found no records in the requested scope or scopes. Other installers may still have installed the app. |
+| `unconfirmed` | A record is missing, incomplete, unreadable, or does not agree with the other record. AppWrap does not report a version for that scope. |
+
+The command checks records, not installed files, Windows registration, or
+package signatures. A completed record alone is not a repair or uninstall
+check. The command is not available through MCP.
+
 ## Updates and rollback
 
 ```powershell
@@ -118,7 +187,17 @@ appwrap --cli rollback list Sample-Setup.exe [--json]
 appwrap --cli rollback to Sample-Setup.exe 1.0.0
 ```
 
+Manual rollback needs the receipt and uninstaller saved by the upgrade. If either
+is missing or changed, AppWrap refuses before it touches the install.
+
 Updates are discovered from signed local feeds. Rollback never selects a version newer than the installed version.
+
+## Review an installer project
+
+Use [Migration Assistant](MIGRATION-ASSISTANT.md) to inspect a project without
+running the old installer. Inno Setup can produce a draft. InstallForge XML
+format 2.0, NSIS scripts, and WiX source files produce a review only in current development builds.
+Use different new paths for the report and manifest. AppWrap saves the report first.
 
 ## Same-app migration from CrimsonInstall
 
