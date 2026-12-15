@@ -1,4 +1,41 @@
-# AppWrap v1.13.0
+# AppWrap v1.15.0
+
+## Release summary
+
+AppWrap 1.15.0 is the Basic/Expert studio release. Basic mode provides a guided
+path for common packaging tasks; Expert mode exposes the complete installer and
+PortableApps configuration surface without discarding edits when switching modes.
+
+The public release contains exactly three assets:
+
+- `AppWrap-v1.15.0-x64-Setup.msi` — per-user Windows MSI setup.
+- `AppWrap-v1.15.0-x64-Portable.paf.exe` — PortableApps.com installer.
+- `AppWrap-v1.15.0-x64-Sample-Setup.exe` — inert generated-installer demonstration.
+
+The build is offline from AppWrap's perspective, uses local/pinned inputs in the
+release workflow, and does not require an Authenticode certificate. Payload
+integrity uses AppWrap's embedded Ed25519 verification and recorded SHA-256 hashes.
+
+## Notable changes
+
+- Basic and Expert workflows with clear output selection and transparent limits.
+- PortableApps metadata, custom icon, left-pane image, launcher rules, and data
+  handling configuration are retained in the package authoring workflow.
+- Recovery evidence distinguishes the last saved project, recoverable draft, and
+  interrupted build; an interrupted build never restarts automatically.
+- The standard MSI, PortableApps installer, and sample installer are built and
+  verified as separate artifacts under the exact three-file release contract.
+
+## Verification limits
+
+The current qualification evidence covers Windows 11 MSI upgrade, removal, and
+Basic/Expert switching. Fresh standalone installation, rollback, Sandboxie runtime
+capture, Windows 10 execution, and Authenticode signing remain explicitly unclaimed
+until separately exercised.
+
+---
+
+# Historical v1.13.0 notes
 
 Design release: the desktop studio is reorganized once more — this time as an
 **original, classic Windows desktop setup-compiler application** — while sharing
