@@ -10,9 +10,11 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+from xml.etree import ElementTree as ET
 
 import build_standard_msi as author
 from verify_standard_msi import verify
+from verify_windows_icon import require_embedded_icon
 
 TARGET = "x86_64-pc-windows-msvc"
 
@@ -25,6 +27,44 @@ def read_record(path):
     if not isinstance(record, dict):
         raise ValueError("Expected a JSON receipt.")
     return record
+
+
+def check_window_resources(exe):
+    """Inspect PE resources as data only. Windows must bind TaskDialogIndirect before main."""
+    require_embedded_icon(exe, author.ROOT / "ui/icons/icon.ico")
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    ptr = c.c_void_p
+    for name, args, result in (
+        ("LoadLibraryExW", [c.c_wchar_p, ptr, c.c_ulong], ptr),
+        ("FindResourceW", [ptr, ptr, ptr], ptr),
+        ("SizeofResource", [ptr, ptr], c.c_ulong),
+        ("LoadResource", [ptr, ptr], ptr),
+        ("LockResource", [ptr], ptr),
+        ("FreeLibrary", [ptr], c.c_int),
+    ):
+        fn = getattr(kernel, name)
+        fn.argtypes, fn.restype = args, result
+    module = kernel.LoadLibraryExW(str(exe), None, 0x60)
+    if not module:
+        raise c.WinError(c.get_last_error())
+    try:
+        manifest = kernel.FindResourceW(module, 1, 24)  # process manifest, RT_MANIFEST
+        size = kernel.SizeofResource(module, manifest) if manifest else 0
+        resource = kernel.LoadResource(module, manifest) if 0 < size <= 65536 else None
+        address = kernel.LockResource(resource) if resource else None
+        if not address:
+            raise ValueError("Missing process manifest in ribbon Setup.")
+        root = ET.fromstring(c.string_at(address, size).rstrip(b"\0"))
+    finally:
+        kernel.FreeLibrary(module)
+    namespace = {"a": "urn:schemas-microsoft-com:asm.v1", "t": "urn:schemas-microsoft-com:asm.v3"}
+    dependencies = root.findall("./a:dependency/a:dependentAssembly/a:assemblyIdentity", namespace)
+    levels = root.findall("./t:trustInfo/t:security/t:requestedPrivileges/t:requestedExecutionLevel", namespace)
+    if (not any(row.get("name") == "Microsoft.Windows.Common-Controls" and row.get("type") == "win32"
+                and row.get("version") == "6.0.0.0" and row.get("publicKeyToken") == "6595b64144ccf1df"
+                and row.get("processorArchitecture") in ("*", "amd64") for row in dependencies)
+            or len(levels) != 1 or levels[0].get("level") != "asInvoker" or levels[0].get("uiAccess") != "false"):
+        raise ValueError("Ribbon Setup requires Common Controls v6 and an asInvoker manifest.")
 
 
 def package_code(path):
@@ -119,6 +159,7 @@ def build(args):
         artifact.mkdir()
         wrapper = artifact / f"AppWrap-v{version}-x64-Ribbon-Setup.exe"
         shutil.copyfile(executable, wrapper)
+        check_window_resources(wrapper)
         author.pinned_file(staged, digest)
         with wrapper.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as image:
             if image.find(staged.read_bytes()) < 0 or image.find(digest.encode("ascii")) < 0:
@@ -150,7 +191,7 @@ def main():
     parser.add_argument("--profile", choices=["dev", "release"], default="release")
     try:
         build(parser.parse_args())
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Ribbon Setup build failed: {error}\n")
 
 

@@ -36,5 +36,34 @@ fn main() {
         }
         _ => panic!("Set APPWRAP_SETUP_MSI and APPWRAP_SETUP_SHA256 together"),
     }
-    tauri_build::build();
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if msvc && std::env::var_os("APPWRAP_SETUP_MSI").is_some() {
+        // Use Tauri's existing resource compiler, including the application icon.
+        // Explicit asInvoker avoids legacy Windows setup elevation heuristics.
+        let windows = tauri_build::WindowsAttributes::new().app_manifest(
+            r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+            <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+                <security><requestedPrivileges>
+                    <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+                </requestedPrivileges></security>
+            </trustInfo>
+            <dependency><dependentAssembly>
+                <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
+                    version="6.0.0.0" publicKeyToken="6595b64144ccf1df"
+                    processorArchitecture="*" language="*"/>
+            </dependentAssembly></dependency>
+            </assembly>"#,
+        );
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+            .expect("Failed to build Windows resources for ribbon Setup");
+    } else {
+        tauri_build::build();
+    }
+    if msvc {
+        // The pinned Tauri build emits this compiled resource for bins only.
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let resource = out.join("resource.lib");
+        assert!(resource.is_file(), "Missing Tauri Windows resources");
+        println!("cargo:rustc-link-arg-examples={}", resource.display());
+    }
 }
