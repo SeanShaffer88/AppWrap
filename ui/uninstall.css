@@ -1,0 +1,24 @@
+body {
+  margin: 0;
+  background: Canvas;
+  color: CanvasText;
+  font: 1rem/1.45 system-ui, sans-serif;
+}
+main {
+  display: grid;
+  gap: .8rem;
+  padding: 1.3rem;
+}
+h1 { font-size: 1.35rem; margin: 0; }
+p { margin: 0; }
+.location, #remove-error { overflow-wrap: anywhere; }
+#remove-error { border-inline-start: .2rem solid currentColor; padding-inline-start: .6rem; }
+footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; }
+button { min-inline-size: 5.5rem; padding: .45rem .75rem; font: inherit; }
+#removal-progress:not([hidden]) { display: block; inline-size: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  #removal-progress:indeterminate { visibility: hidden; }
+}
+
+.skip-link:not(:focus) { position: absolute; left: -10000px; }
+.skip-link:focus { display: inline-block; margin: .65rem 1.3rem 0; }

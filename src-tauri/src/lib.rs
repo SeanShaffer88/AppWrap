@@ -23,6 +23,7 @@ use appwrap_runtime::installer::{
 use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSummary};
 use base64::Engine;
 
+mod interactive_uninstall;
 mod studio;
 
 #[derive(Default)]
@@ -639,6 +640,10 @@ fn mime_for(path: &std::path::Path) -> String {
     .into()
 }
 
+fn desktop_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 pub fn run() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments.iter().any(|argument| argument == "--mcp") {
@@ -646,6 +651,9 @@ pub fn run() {
     }
     if arguments.iter().any(|argument| argument == "--cli") {
         std::process::exit(appwrap_cli::run(&arguments));
+    }
+    if interactive_uninstall::requested(&arguments) {
+        std::process::exit(interactive_uninstall::run(&arguments));
     }
     install_crash_logging();
     if let Ok(executable) = std::env::current_exe() {
@@ -693,7 +701,7 @@ pub fn run() {
             set_telemetry,
             plugin_definitions,
         ])
-        .run(tauri::generate_context!())
+        .run(desktop_context())
         .expect("failed to run AppWrap");
 }
 

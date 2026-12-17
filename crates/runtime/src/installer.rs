@@ -36,6 +36,11 @@ use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor
 use crate::transaction::IntegrationSnapshot;
 use crate::{backup_metadata, install_journal, migration};
 
+mod interactive_uninstall;
+mod uninstall_progress;
+pub use interactive_uninstall::{registered_user_uninstall_target, InteractiveUninstallTarget};
+pub use uninstall_progress::UninstallProgress;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
     pub app_id: String,
@@ -1292,6 +1297,39 @@ pub fn uninstall(
     dry_run: bool,
     sink: &dyn EventSink,
 ) -> Result<UninstallSummary> {
+    uninstall_inner(app_id, scope, silent, dry_run, sink, None)
+}
+
+/// Progress is used only by the explicit, confirmed desktop uninstaller.
+/// It never adds events to the CLI or grants a new scope or destination.
+pub fn uninstall_with_progress(
+    app_id: &str,
+    sink: &dyn EventSink,
+    observer: &dyn Fn(UninstallProgress),
+) -> Result<UninstallSummary> {
+    if ExecutionMode::for_request(false).is_dry_run() {
+        return Err(Error::Validation(
+            "The demo installer cannot remove files.".into(),
+        ));
+    }
+    uninstall_inner(
+        app_id,
+        InstallScope::PerUser,
+        false,
+        false,
+        sink,
+        Some(observer),
+    )
+}
+
+fn uninstall_inner(
+    app_id: &str,
+    scope: InstallScope,
+    silent: bool,
+    dry_run: bool,
+    sink: &dyn EventSink,
+    observer: Option<&uninstall_progress::Observer<'_>>,
+) -> Result<UninstallSummary> {
     let mode = ExecutionMode::for_request(dry_run);
     let executor = from_mode(mode);
     executor.set_step("uninstall");
@@ -1427,15 +1465,13 @@ pub fn uninstall(
     {
         let _ = executor.remove_firewall(rule);
     }
-    let mut removed_files = 0;
-    for (relative, signed) in proof.files {
-        let path = appwrap_core::archive::safe_join(&paths.root, &relative)?;
-        crate::uninstall_ownership::verify_file(&path, &relative, signed)?;
-        executor.remove_file(&path)?;
-        if !dry_run {
-            removed_files += 1;
-        }
-    }
+    let removed_files = uninstall_progress::remove_owned_files(
+        executor.as_ref(),
+        &paths.root,
+        proof.files,
+        dry_run,
+        observer,
+    )?;
     for directory in proof.directories {
         let metadata = fs::symlink_metadata(&directory).context(&directory)?;
         if !metadata.is_dir() || crate::uninstall_ownership::is_reparse(&metadata) {

@@ -150,6 +150,11 @@ pub trait InstallerExecutor {
     fn remove_empty_dir(&self, path: &Path) -> Result<()>;
     fn remove_dir_all(&self, path: &Path) -> Result<()>;
     fn remove_file(&self, path: &Path) -> Result<()>;
+    /// Reports whether a live delete actually happened. Simulation records
+    /// the existing action and reports false.
+    fn remove_file_with_status(&self, path: &Path) -> Result<bool> {
+        self.remove_file(path).map(|()| false)
+    }
     /// Creates or locks down per-machine state (`%ProgramData%\AppWrap\State\<id>`)
     /// so only SYSTEM and Administrators can write it, and refuses state that
     /// another user could have planted. Must run before any journal, receipt,
@@ -382,10 +387,15 @@ impl InstallerExecutor for SystemExecutor {
     }
 
     fn remove_file(&self, path: &Path) -> Result<()> {
+        self.remove_file_with_status(path).map(|_| ())
+    }
+
+    fn remove_file_with_status(&self, path: &Path) -> Result<bool> {
         if path.exists() {
             fs::remove_file(path).context(path)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn secure_state(&self, paths: &InstallPaths) -> Result<()> {
