@@ -1,0 +1,150 @@
+name: Stage AppWrap release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Reviewed unpublished numeric version, without v
+        type: string
+        required: true
+      source_sha:
+        description: Full reviewed commit SHA of the selected branch
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    if: github.repository == 'SeanShaffer88/AppWrap' && github.ref_type == 'branch'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check the exact source and unused version
+        id: reviewed
+        shell: pwsh
+        env:
+          EXPECTED_SOURCE: ${{ inputs.source_sha }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Use a fresh staging run, not a rerun.' }
+          if ($env:EXPECTED_SOURCE -cnotmatch '^[a-f0-9]{40}$' -or
+              $env:EXPECTED_SOURCE -cne $env:GITHUB_SHA -or
+              (git rev-parse HEAD) -cne $env:EXPECTED_SOURCE) {
+            throw 'Select the branch at the exact reviewed commit.'
+          }
+          $v = $env:RELEASE_VERSION
+          if ($v -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+              @($v.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count) {
+            throw 'Enter the reviewed numeric version with three fields.'
+          }
+          $declared = (Get-Content -LiteralPath src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($declared -cne $v) { throw 'The reviewed source has a different version.' }
+          $tags = @(git ls-remote --tags https://github.com/SeanShaffer88/AppWrap.git "refs/tags/v$v" "refs/tags/$v")
+          if ($LASTEXITCODE -ne 0 -or $tags.Count) { throw 'The version tag exists or could not be checked.' }
+          foreach ($tag in @("v$v", $v)) {
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+            $response = Invoke-WebRequest -Uri "https://api.github.com/repos/SeanShaffer88/AppWrap/releases/tags/$tag" `
+              -Headers $headers -SkipHttpErrorCheck -MaximumRedirection 0
+            if ($response.StatusCode -ne 404) {
+              throw 'A release exists or the release lookup did not confirm it is absent.'
+            }
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Verify packaging inputs and build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/test-portable-packaging.py
+          python scripts/test-stage-release-receipt.py
+          $features = cargo tree --locked -e features -i tauri | Out-String
+          if ($features -notmatch 'custom-protocol') { throw 'The release must embed the UI.' }
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p appwrap -p appwrap-portable-launcher
+          cargo build --locked --target x86_64-pc-windows-msvc -p appwrap-compiler --example build_release_installer --example verify_release_installer
+
+      - name: Prepare the pinned PortableApps.com Installer
+        shell: pwsh
+        run: ./scripts/prepare_paf_installer.ps1 -Destination "$env:RUNNER_TEMP/appwrap-paf-tool"
+
+      - name: Verify the pinned Microsoft WebView2 loader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'Microsoft.Web.WebView2.1.0.2903.40.zip'
+          $extract = Join-Path $env:RUNNER_TEMP 'appwrap-webview2-loader'
+          Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40' -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $loader = Join-Path $extract 'build/native/x64/WebView2Loader.dll'
+          $signature = Get-AuthenticodeSignature -LiteralPath $loader
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)CN=Microsoft Corporation(?:,|$)') {
+            throw 'The x64 WebView2 loader does not have a valid Microsoft signature.'
+          }
+
+      - name: Build exact assets and record the independent public key
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.reviewed.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $bin = 'target/x86_64-pc-windows-msvc'
+          $private = Join-Path $env:RUNNER_TEMP ('appwrap-private-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $private | Out-Null
+          $privateKey = Join-Path $private 'candidate.key'
+          try {
+            # The compiler creates a fresh run-specific key outside both output
+            # directories. Do not expose its output or store the private key.
+            python scripts/package_release.py --version $env:RELEASE_VERSION `
+              --runtime "$bin/release/appwrap.exe" `
+              --launcher "$bin/release/AppWrapPortable.exe" `
+              --webview2-loader "$env:RUNNER_TEMP/appwrap-webview2-loader/build/native/x64/WebView2Loader.dll" `
+              --installer-compiler "$bin/debug/examples/build_release_installer.exe" `
+              --installer-verifier "$bin/debug/examples/verify_release_installer.exe" `
+              --paf-tool "$env:RUNNER_TEMP/appwrap-paf-tool" `
+              --output-dir "$env:RUNNER_TEMP/appwrap-packaging-output" --signing-key $privateKey *> $null
+            if ($LASTEXITCODE -ne 0) { throw "Packaging failed (exit $LASTEXITCODE); no artifact was staged." }
+            # The helper runs the archive verifier on the files as data. This
+            # job does not launch Setup, the PAF wizard, or Sample Setup.
+            python scripts/stage_release_receipt.py --version $env:RELEASE_VERSION `
+              --source $env:GITHUB_SHA --run $env:GITHUB_RUN_ID --attempt $env:GITHUB_RUN_ATTEMPT `
+              --package-dir "$env:RUNNER_TEMP/appwrap-packaging-output" `
+              --output "$env:RUNNER_TEMP/appwrap-staged-assets" `
+              --verifier "$bin/debug/examples/verify_release_installer.exe"
+            if ($LASTEXITCODE -ne 0) { throw 'The staging receipt was not verified.' }
+          } finally {
+            if (Test-Path -LiteralPath $privateKey -PathType Leaf) {
+              Remove-Item -LiteralPath $privateKey -ErrorAction Stop
+            }
+          }
+
+      - name: Upload the exact staging inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: appwrap-staged-v${{ steps.reviewed.outputs.version }}
+          path: |
+            ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Setup.exe
+            ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Portable.paf.exe
+            ${{ runner.temp }}/appwrap-staged-assets/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Sample-Setup.exe
+            ${{ runner.temp }}/appwrap-staged-assets/release-public-key.txt
+            ${{ runner.temp }}/appwrap-staged-assets/release-verification.md
+            ${{ runner.temp }}/appwrap-staged-assets/stage-receipt.json
+          if-no-files-found: error
+          retention-days: 14
