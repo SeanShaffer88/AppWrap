@@ -130,6 +130,59 @@ impl CrimsonInstallCandidate {
     }
 }
 
+/// The uninstaller can prove ownership only for the exact default per-user
+/// root. Use the same predicate here and in uninstall. A recognized legacy
+/// package is not necessarily safe to adopt.
+pub(crate) fn supports_owned_removal(
+    scope: InstallScope,
+    installed: &Path,
+    expected: &Path,
+) -> bool {
+    scope == InstallScope::PerUser && installed == expected
+}
+
+/// Refuse a legacy cutover before it makes an installation this version
+/// cannot remove. Do not redirect either path, edit identifiers, or treat
+/// a recognized but unsupported predecessor as a new install.
+pub fn require_removable_adoption(
+    candidate: &CrimsonInstallCandidate,
+    scope: InstallScope,
+    app_id: &str,
+    version: &Version,
+) -> Result<()> {
+    let expected = appwrap_core::paths::default_install_root(scope, app_id, version)?;
+    if scope != candidate.scope()
+        || !supports_owned_removal(scope, &candidate.install_dir, &expected)
+    {
+        return Err(Error::Validation(
+            "This CrimsonInstall copy cannot be adopted safely: AppWrap cannot uninstall it at its current path or scope. No installation changes were made.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn adoption_removal_requires_exact_per_user_root() {
+    let expected = Path::new(r"C:\Users\Lab\AppData\Local\Programs\ChatJimmyTray");
+    let other = Path::new(r"C:\Users\Lab\AppData\Local\Programs\chatjimmy-tray");
+    assert!(supports_owned_removal(
+        InstallScope::PerUser,
+        expected,
+        expected
+    ));
+    assert!(!supports_owned_removal(
+        InstallScope::PerUser,
+        expected,
+        other
+    ));
+    assert!(!supports_owned_removal(
+        InstallScope::PerMachine,
+        expected,
+        expected
+    ));
+}
+
 /// Human-readable preview of what adoption will do; shown before anything
 /// changes, and serialized as `--json` output for scripting.
 #[derive(Debug, Clone, Serialize)]

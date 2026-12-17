@@ -593,6 +593,20 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                     );
                 }
                 appwrap_runtime::migration::CrimsonInstallProbe::Present(candidate) => {
+                    if let Err(reason) = appwrap_runtime::migration::require_removable_adoption(
+                        &candidate,
+                        loaded.manifest.install.default_scope,
+                        &loaded.manifest.package.id,
+                        &loaded.manifest.package.version,
+                    ) {
+                        let reason = reason.to_string();
+                        print_output(
+                            parsed,
+                            &serde_json::json!({"outcome": "unsupported_removal", "adoptable": false, "reason": reason}),
+                            &format!("{reason}\n"),
+                        );
+                        return Ok(0);
+                    }
                     let preview = candidate.preview();
                     print_output(
                         parsed,

@@ -173,7 +173,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     // --- Same-app CrimsonInstall adoption (explicit and verified) ----------
     // A package that declares [migration.crimson_install] may be the same
     // application as an existing CrimsonInstall installation. In that case
-    // the existing folder is adopted in place (scope, custom location,
+    // the supported default folder is adopted in place (scope,
     // data, associations and shortcuts are kept) instead of installing a
     // duplicate copy elsewhere. Nothing about the unknown-folder receipt
     // check is relaxed: rejected or absent candidates change nothing here.
@@ -191,6 +191,12 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             match migration::probe_crimson_install(executor.as_ref(), declaration) {
                 migration::CrimsonInstallProbe::NotFound => {}
                 migration::CrimsonInstallProbe::Present(candidate) => {
+                    migration::require_removable_adoption(
+                        &candidate,
+                        scope,
+                        &loaded.manifest.package.id,
+                        &loaded.manifest.package.version,
+                    )?;
                     if let Some(requested) = &request.install_root {
                         if platform::normalize_image_path(requested)
                             != platform::normalize_image_path(&candidate.install_dir)
@@ -1447,7 +1453,9 @@ fn uninstall_inner(
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    if receipt.scope != scope.label() || receipt.install_root != paths.root {
+    if receipt.scope != scope.label()
+        || !migration::supports_owned_removal(scope, &receipt.install_root, &paths.root)
+    {
         return Err(Error::Validation(
             "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
         ));
