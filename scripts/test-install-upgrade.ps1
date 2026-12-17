@@ -27,6 +27,7 @@ $receipt = Join-Path $state 'install-receipt.json'
 $journal = Join-Path $state 'install-journal.json'
 $payload = Join-Path $root 'proof.txt'
 $userFile = Join-Path $root 'user-note.txt'
+$userIntegrationFile = Join-Path $root 'integration.json'
 $key = Join-Path $fixture 'fixture.key'
 
 function Invoke-Cli([string[]]$Arguments, [int]$ExpectedExit = 0) {
@@ -117,6 +118,8 @@ if ($first.isDryRun -or $first.version -ne '1.0.0' -or $first.installRoot -ne $r
     throw 'The previous package did not install in the fixture.'
 }
 [IO.File]::WriteAllText($userFile, 'Preserve this user file.')
+[IO.File]::WriteAllText($userIntegrationFile, '{"fixture_user_data":"Keep this integration file."}')
+$userIntegrationHash = (Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash
 Check-Installed '1.0.0'
 $oldReceipt = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
 $oldJournal = (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
@@ -163,6 +166,10 @@ if ((Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -ne $oldReceipt)
     throw 'The failed upgrade did not restore the exact preceding receipt.'
 }
 Write-Output 'Late launch failure restored the old payload, user file, exact receipt, and one registration.'
+if ((Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash -ne $userIntegrationHash) {
+    throw 'Rollback replaced the fixture user file integration.json with installer backup metadata.'
+}
+Write-Output 'Rollback preserved the existing integration.json user file byte for byte.'
 
 $upgraded = Invoke-Cli (@('install', $v2, '--no-launch') + $flags)
 if ($upgraded.isDryRun -or $upgraded.version -ne '2.0.0' -or $upgraded.previousVersion -ne '1.0.0' -or
@@ -170,4 +177,14 @@ if ($upgraded.isDryRun -or $upgraded.version -ne '2.0.0' -or $upgraded.previousV
     throw 'The retry did not finish a verified upgrade.'
 }
 Check-Installed '2.0.0'
+if ((Get-FileHash -LiteralPath $userIntegrationFile -Algorithm SHA256).Hash -ne $userIntegrationHash) {
+    throw 'The upgrade changed the fixture user file integration.json.'
+}
+$versionFolder = Join-Path $state 'Versions\1.0.0'
+$metadataPath = Join-Path "$versionFolder.integration" 'snapshot.json'
+$metadata = Get-Content -Raw -LiteralPath $metadataPath | ConvertFrom-Json
+if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0' -or
+    (Get-FileHash -LiteralPath (Join-Path $versionFolder 'integration.json') -Algorithm SHA256).Hash -ne $userIntegrationHash) {
+    throw 'Completed backup metadata was not stored separately from the old user file.'
+}
 Write-Output 'Same-app per-user upgrade retry succeeded without removing the user file.'
