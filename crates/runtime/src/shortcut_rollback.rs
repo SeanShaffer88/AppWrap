@@ -206,6 +206,18 @@ fn read_owned(
     Ok((identity, link))
 }
 
+pub(crate) fn verify_restored_record(paths: &InstallPaths, identity: &LinkIdentity) -> Result<()> {
+    let record = record_path(paths, &identity.receipt_sha256);
+    let restored: LinkIdentity = serde_json::from_slice(&regular_bytes(&record, 16 * 1024)?)?;
+    if &restored != identity || sha256(&read_link_bytes(&identity.path)?) != identity.link_sha256 {
+        return Err(Error::Integrity(
+            "Setup did not restore the exact saved Start Menu shortcut and ownership record."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn save_previous(
     paths: &InstallPaths,
     metadata: &Path,

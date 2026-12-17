@@ -208,8 +208,41 @@ if ($metadata.schema_version -ne 1 -or $metadata.snapshot.arp.version -ne '1.0.0
 }
 Write-Output 'Same-app per-user upgrade retry succeeded without removing the user file.'
 
-# Use signed generated Setup images as the actual installer process here.
+# The first smoke deliberately used a standalone compiler. Its installed
+# image is not a proved signed predecessor. Ensure a different Setup does
+# not replace it, then use a separate app identity for the native smoke.
 $useSetupImage = $true
+$standaloneReceipt = (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash
+$standaloneJournal = (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash
+$standaloneImage = (Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json).uninstaller
+$standaloneImageHash = (Get-FileHash -LiteralPath $standaloneImage -Algorithm SHA256).Hash
+$standaloneArp = (Get-ItemProperty -LiteralPath $registration).UninstallString
+$signedTarget = Package 'Signed over standalone' '2.1.0'
+$standaloneRefusal = Invoke-Cli (@('install', $signedTarget, '--no-launch') + $flags) 1
+if ($standaloneRefusal.message -notlike '*cannot prove it can restore the original registered installer*' -or
+    (Get-FileHash -LiteralPath $receipt -Algorithm SHA256).Hash -cne $standaloneReceipt -or
+    (Get-FileHash -LiteralPath $journal -Algorithm SHA256).Hash -cne $standaloneJournal -or
+    (Get-FileHash -LiteralPath $standaloneImage -Algorithm SHA256).Hash -cne $standaloneImageHash -or
+    (Get-ItemProperty -LiteralPath $registration).UninstallString -cne $standaloneArp) {
+    throw 'A signed update did not preserve the unproved standalone predecessor unchanged.'
+}
+Check-Installed '2.0.0'
+Write-Output 'A signed Setup refused to overwrite the unproved standalone registered image before changing the app or journal.'
+
+$id = 'aw-exact-version-' + [guid]::NewGuid().ToString('N')
+$root = Join-Path $local "Programs\$id"
+$state = Join-Path $local "AppWrap\State\$id"
+$registration = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+$machineRegistration = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $state) -or
+    (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $machineRegistration)) {
+    throw 'The exact-version fixture identity already exists.'
+}
+$receipt = Join-Path $state 'install-receipt.json'
+$journal = Join-Path $state 'install-journal.json'
+$payload = Join-Path $root 'proof.txt'
+$userFile = Join-Path $root 'user-note.txt'
+$userIntegrationFile = Join-Path $root 'integration.json'
 # Exact text is not SemVer precedence. These releases include punctuation
 # aliases in the old layout and two different build labels that tie.
 $pre = '2.2.3-rc.1'
@@ -244,7 +277,10 @@ function Active-Hashes {
         (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
     }
 }
-foreach ($image in @($preImage, $lowerImage, $upperImage)) {
+$null = Invoke-Cli (@('install', $preImage, '--no-launch') + $flags)
+[IO.File]::WriteAllText($userFile, 'Preserve this user file.')
+[IO.File]::WriteAllText($userIntegrationFile, '{"fixture_user_data":"Keep this integration file."}')
+foreach ($image in @($lowerImage, $upperImage)) {
     $null = Invoke-Cli (@('install', $image, '--no-launch') + $flags)
 }
 $equalPrecedence = @(Listed $upperImage)

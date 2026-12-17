@@ -169,6 +169,17 @@ impl IntegrationSnapshot {
     }
 
     pub fn restore(&self, executor: &dyn InstallerExecutor) -> Result<()> {
+        self.restore_inner(executor, true)
+    }
+
+    pub(crate) fn restore_without_registration(
+        &self,
+        executor: &dyn InstallerExecutor,
+    ) -> Result<()> {
+        self.restore_inner(executor, false)
+    }
+
+    fn restore_inner(&self, executor: &dyn InstallerExecutor, restore_arp: bool) -> Result<()> {
         for (key, value) in &self.registry {
             let (hive, path, name) = parse_registry_key(key)?;
             restore_registry_value(executor, hive, path, name, value)?;
@@ -211,7 +222,7 @@ impl IntegrationSnapshot {
                 executor.remove_firewall(&rule.definition)?;
             }
         }
-        if let Some(receipt) = &self.arp {
+        if let Some(receipt) = self.arp.as_ref().filter(|_| restore_arp) {
             executor.register_arp(receipt)?
         }
         Ok(())
