@@ -220,7 +220,7 @@ impl CrimsonInstallCandidate {
                     self.install_dir.display()
                 ),
                 "All files and data stored in the install folder".into(),
-                "Desktop and Start Menu shortcuts for the main program".into(),
+                "Existing main program shortcuts are kept. An old Start Menu shortcut can remain after uninstall. Remove it manually only if you recognize it.".into(),
                 "The Start-at-login entry (HKCU Run), if one exists".into(),
                 "File associations and Open With registration".into(),
                 "Component selection recorded by the CrimsonInstall installer".into(),
@@ -830,6 +830,17 @@ mod tests {
             start_menu_shortcut: true,
             autostart: false,
         }
+    }
+
+    #[test]
+    fn adoption_preview_warns_that_legacy_app_shortcuts_are_preserved() {
+        let preview = test_candidate().preview();
+        assert!(preview.keeps.iter().any(|entry| {
+            entry.contains("Start Menu shortcut can remain after uninstall")
+                && entry.contains("only if you recognize it")
+        }));
+        assert_eq!(preview.removes.len(), 1);
+        assert!(preview.removes[0].contains("'Uninstall TrayNote.lnk'"));
     }
 
     fn test_executor() -> Box<dyn InstallerExecutor> {
