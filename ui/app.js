@@ -381,12 +381,8 @@ async function showInstaller(pkg) {
   $('installer-name').textContent = manifest.package.name;
   $('installer-version').textContent = manifest.package.version;
   $('installer-title').textContent = manifest.package.name;
-  $('trust-card').className = `trust-card ${pkg.trusted ? 'trusted' : 'untrusted'}`;
-  $('trust-card').innerHTML = pkg.trusted
-    ? (pkg.trust_source === 'manifest'
-      ? `<strong>Self-signed package</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span><br><span class="help">This package pins its own signing key in the manifest; verify the publisher through an independent channel before continuing.</span>`
-      : `<strong>Verified payload</strong><br>Key: ${escapeHtml(pkg.key_id)}<br><span class="help">${escapeHtml(pkg.public_key)}</span>`)
-    : '<strong>Trust not established</strong><br>Only continue if this package came from a source you independently trust. Elevated and privileged actions require explicit confirmation.';
+  state.publisherKey = null;
+  updateInstallerTrustCard();
   for (const step of ['license', 'components', 'path', 'ready', 'progress', 'finish']) {
     $(`step-list`).querySelector(`[data-step="${step}"]`).hidden = step === 'license' ? !manifest.package?.license?.file : false;
   }
@@ -398,12 +394,65 @@ async function showInstaller(pkg) {
     scope, components: [...(defaultComponentIds(manifest) || [])],
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcut.name, shortcut.default_enabled ?? true])),
     createDesktop: true, createStartMenu: true, launchAfterInstall: launch,
-    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch, noLaunch: !launch, allowUntrusted: false,
+    licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch, noLaunch: !launch,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
   };
   state.step = 'welcome';
   setStep('welcome');
   await loadBranding(pkg.branding);
+}
+
+function updateInstallerTrustCard() {
+  const pkg = state.package;
+  const verified = Boolean(state.publisherKey);
+  $('trust-card').className = 'trust-card ' + (verified || pkg.trusted ? 'trusted' : 'untrusted');
+  $('trust-card').innerHTML = verified
+    ? '<strong>Signature matches your key</strong><br>Setup uses this key for this window only.'
+    : pkg.trusted && pkg.trust_source === 'manifest'
+      ? '<strong>Self-signed package</strong><br>The package lists its own key. This does not verify who published it.'
+      : '<strong>Publisher key not checked</strong><br>Use a key you obtained independently from the publisher.';
+}
+
+function renderPublisherKey() {
+  return `<details class="publisher-key-check"${state.publisherKey ? ' open' : ''}><summary>Check the publisher signature</summary><p class="help" id="publisher-key-help">Get the 64-character public key from a source you trust outside Setup. Do not use a key copied from this package.</p><label for="installer-publisher-key">Publisher public key</label><input type="text" id="installer-publisher-key" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="publisher-key-help" value="${escapeHtml(state.publisherKey || '')}"><button class="button secondary small" type="button" id="check-publisher-key">Check key</button><p class="help" id="publisher-key-result" role="status">${state.publisherKey ? 'The signature matches the key you supplied.' : ''}</p></details>`;
+}
+
+function wirePublisherKey() {
+  const input = $('installer-publisher-key');
+  const button = $('check-publisher-key');
+  const result = $('publisher-key-result');
+  if (!input || !button || !result) return;
+  let revision = 0;
+  input.addEventListener('input', () => {
+    revision++;
+    state.publisherKey = null;
+    updateInstallerTrustCard();
+    result.textContent = '';
+    button.disabled = false;
+  });
+  button.addEventListener('click', async () => {
+    const key = input.value.trim();
+    const check = ++revision;
+    state.publisherKey = null;
+    updateInstallerTrustCard();
+    if (!/^[a-fA-F0-9]{64}$/.test(key)) {
+      result.textContent = 'Enter the publisher’s 64-character public key.';
+      return;
+    }
+    button.disabled = true;
+    result.textContent = 'Checking the package signature…';
+    try {
+      await invoke('verify_publisher_key', { publisherKey: key });
+      if (check !== revision || $('installer-publisher-key') !== input) return;
+      state.publisherKey = key;
+      updateInstallerTrustCard();
+      result.textContent = 'The signature matches the key you supplied.';
+    } catch (error) {
+      if (check === revision && $('installer-publisher-key') === input) result.textContent = errorMessage(error);
+    } finally {
+      if (check === revision && $('installer-publisher-key') === input) button.disabled = false;
+    }
+  });
 }
 
 async function loadBranding(preloaded = {}) {
@@ -450,7 +499,7 @@ function shell(title, body, actions = '') {
 function renderWelcome() {
   const manifest = state.manifest;
   const size = (manifest.files || []).reduce((total, file) => total + (file.size || 0), 0);
-  return shell(t('welcome', `Install ${manifest.package.name}`), `<p class="lede">${escapeHtml(manifest.package.description || 'This installer will guide you through a local, offline installation.')}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher || 'Not specified')}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Payload</span><strong>${bytes(size)}${size ? '' : ' · sizes verified while installing'}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml(manifest.install.architectures?.join(', ') || 'x64')}</strong></div></div>${manifest.install.elevation === 'required' ? '<p class="help">Administrator approval will be requested for a per-machine installation.</p>' : ''}`, `<button class="button ghost" type="button" data-action="simulate">Simulate</button><button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+  return shell(t('welcome', `Install ${manifest.package.name}`), `<p class="lede">${escapeHtml(manifest.package.description || 'This installer will guide you through a local, offline installation.')}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher || 'Not specified')}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Payload</span><strong>${bytes(size)}${size ? '' : ' · sizes verified while installing'}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml(manifest.install.architectures?.join(', ') || 'x64')}</strong></div></div>${manifest.install.elevation === 'required' ? '<p class="help">Administrator approval will be requested for a per-machine installation.</p>' : ''}${renderPublisherKey()}`, `<button class="button ghost" type="button" data-action="simulate">Simulate</button><button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
 }
 function renderLicense() {
   const license = state.manifest.package.license;
@@ -588,7 +637,7 @@ async function installOrPreview(simulate = false) {
     setStep('progress');
     setBusy(true, 'Simulating…');
     try {
-      const summary = await invoke('preview_install', { request: { ...state.request, simulate: true } });
+      const summary = await invoke('preview_install', { request: { ...state.request, simulate: true }, publisherKey: state.publisherKey });
       state.lastSummary = summary;
       setStep('finish');
     } catch (error) {
@@ -608,7 +657,7 @@ async function installOrPreview(simulate = false) {
   setBusy(true, 'Installing…');
   try {
     const { installer: _installer, ...request } = state.request;
-    const summary = await invoke('start_install', { request: { ...request, installer: '', simulate: false } });
+    const summary = await invoke('start_install', { request: { ...request, installer: '', simulate: false }, publisherKey: state.publisherKey });
     state.lastSummary = summary;
     setStep('finish');
   } catch (error) {
@@ -623,6 +672,7 @@ async function installOrPreview(simulate = false) {
 }
 
 function wireStep() {
+  if (state.step === 'welcome') wirePublisherKey();
   if (state.step === 'finish') {
     $('copy-plan')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(planClipboardText(state.lastSummary?.plannedActions || [])); toast('Plan copied to clipboard.'); }
@@ -700,13 +750,13 @@ function wireStep() {
       if ($('launch-finish')?.checked) {
         const actions = finishActions();
         const action = actions.find(({ action: candidate }) => candidate.type === 'run') || actions[0];
-        if (action) await invoke('finish_action', { index: action.index, arguments: [], allowUntrusted: state.request.allowUntrusted, dryRun: Boolean(state.lastSummary?.isDryRun) }).catch((error) => toast(errorMessage(error), true));
+        if (action) await invoke('finish_action', { index: action.index, arguments: [], publisherKey: state.publisherKey, dryRun: Boolean(state.lastSummary?.isDryRun) }).catch((error) => toast(errorMessage(error), true));
       }
       await closeInstallerWindow();
     }
   }));
   $('installer-step').querySelectorAll('[data-finish-action]').forEach((node) => node.addEventListener('click', async () => {
-    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [], allowUntrusted: state.request.allowUntrusted }); toast('Finish action completed.'); }
+    try { await invoke('finish_action', { index: Number(node.dataset.finishAction), arguments: [], publisherKey: state.publisherKey }); toast('Finish action completed.'); }
     catch (error) { toast(errorMessage(error), true); }
   }));
 }

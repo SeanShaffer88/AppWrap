@@ -67,11 +67,13 @@ dependencies = [
  "appwrap-runtime",
  "appwrap-service",
  "base64 0.22.1",
+ "ed25519-dalek",
  "hex",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
 ]
 
 [[package]]

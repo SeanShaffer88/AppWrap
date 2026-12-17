@@ -16,10 +16,10 @@ class Control {
   classList = { toggle() {} };
 }
 
-function fixture({ installError } = {}) {
+function fixture({ installError, publisherKeyError } = {}) {
   const calls = [];
   const nodes = new Map();
-  const transient = ['install-directory', 'launch-after', 'verbose-install'];
+  const transient = ['install-directory', 'launch-after', 'verbose-install', 'installer-publisher-key', 'check-publisher-key', 'publisher-key-result'];
   const stepHeaders = stages.map((step) => new Control({ dataset: { step } }));
   let buttons = [];
   let scopes = [];
@@ -45,12 +45,18 @@ function fixture({ installError } = {}) {
     __TAURI__: { core: { invoke: async (command,args) => {
       calls.push([command, JSON.parse(JSON.stringify(args))]);
       if (command === 'start_install' && installError) throw new Error(installError);
+      if (command === 'verify_publisher_key' && publisherKeyError) throw new Error(publisherKeyError);
       return { success: true, installedFiles: args.request?.simulate ? 0 : 1 };
     } } },
     draw: (step, request, verbose) => {
       for (const id of transient) nodes.delete(id);
       scopes = [];
       approved = [];
+      if (step === 'welcome') {
+        nodes.set('installer-publisher-key', new Control({ value: '' }));
+        nodes.set('check-publisher-key', new Control({ disabled: false }));
+        nodes.set('publisher-key-result', new Control({ textContent: '' }));
+      }
       if (step === 'path') {
         nodes.set('install-directory', new Control({ value: request.directory }));
         nodes.set('launch-after', new Control({ checked: request.launchAfterInstall }));
@@ -160,4 +166,50 @@ test('Cancel on the welcome page uses the same native close command', async () =
   await f.show();
   await f.click('cancel');
   assert.equal(f.calls.at(-1)[0], 'close_installer_window');
+});
+
+test('the checked external key reaches install without a trust override', async () => {
+  const f = fixture();
+  const key = 'a'.repeat(64);
+  await f.show();
+  f.nodes.get('installer-publisher-key').value = key;
+  await f.nodes.get('check-publisher-key').click();
+  assert.deepEqual(f.calls.at(-1), ['verify_publisher_key', { publisherKey: key }]);
+  assert.match(f.nodes.get('publisher-key-result').textContent, /matches the key/);
+  await toPath(f);
+  await f.click('next');
+  await f.click('install');
+  const [command, args] = f.calls.at(-1);
+  assert.equal(command, 'start_install');
+  assert.equal(args.publisherKey, key);
+  assert.equal(Object.hasOwn(args.request, 'allowUntrusted'), false);
+});
+
+test('a key rejected by Windows is not passed to install', async () => {
+  const f = fixture({ publisherKeyError: 'The supplied key does not match.' });
+  await f.show();
+  f.nodes.get('installer-publisher-key').value = 'b'.repeat(64);
+  await f.nodes.get('check-publisher-key').click();
+  assert.equal(f.nodes.get('publisher-key-result').textContent, 'The supplied key does not match.');
+  await toPath(f);
+  await f.click('next');
+  await f.click('install');
+  const [, args] = f.calls.at(-1);
+  assert.equal(args.publisherKey, null);
+});
+
+test('editing the key clears the previous check for this window', async () => {
+  const f = fixture();
+  await f.show();
+  const input = f.nodes.get('installer-publisher-key');
+  input.value = 'c'.repeat(64);
+  await f.nodes.get('check-publisher-key').click();
+  input.value = 'wrong';
+  input.input();
+  await f.nodes.get('check-publisher-key').click();
+  assert.match(f.nodes.get('publisher-key-result').textContent, /64-character/);
+  await f.click('simulate');
+  const [command, args] = f.calls.at(-1);
+  assert.equal(command, 'preview_install');
+  assert.equal(args.publisherKey, null);
 });
