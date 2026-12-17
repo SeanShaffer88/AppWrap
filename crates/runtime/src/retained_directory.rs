@@ -12,6 +12,7 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Component, Path, PathBuf};
 
 use appwrap_core::{error::IoContext, Error, Result};
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -303,6 +304,17 @@ fn validate_payload(
         contents,
         signed,
     } = payload;
+    validate_leaf(approved, name)?;
+    if contents.len() > MAX_PILOT_PAYLOAD
+        || contents.len() as u64 != signed.size
+        || appwrap_core::integrity::sha256(contents) != signed.sha256
+    {
+        return Err(refuse("the fixture payload size or digest is unsupported"));
+    }
+    Ok(())
+}
+
+fn validate_leaf(approved: &BTreeMap<String, EntryKind>, name: &str) -> Result<()> {
     let upper = name
         .split('.')
         .next()
@@ -322,13 +334,8 @@ fn validate_payload(
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && upper.as_bytes()[3].is_ascii_digit())
         || approved.keys().any(|old| old.eq_ignore_ascii_case(name))
-        || contents.len() > MAX_PILOT_PAYLOAD
-        || contents.len() as u64 != signed.size
-        || appwrap_core::integrity::sha256(contents) != signed.sha256
     {
-        return Err(refuse(
-            "the pilot payload name, size, or digest is unsupported",
-        ));
+        return Err(refuse("the payload leaf name is unsupported"));
     }
     Ok(())
 }
@@ -362,26 +369,61 @@ fn add_payload_batch(
     payloads: &[PilotPayload<'_>],
     mut hook: impl FnMut(usize, CreatePoint) -> Result<()>,
 ) -> Result<()> {
-    if payloads.is_empty() || payloads.len() > MAX_PILOT_FILES {
-        return Err(refuse("the pilot payload count is unsupported"));
+    let files = payloads
+        .iter()
+        .map(|payload| {
+            validate_payload(approved, payload)?;
+            Ok((payload.name, payload.signed))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    create_verified_batch(
+        proof,
+        approved,
+        &files,
+        |index, entry, hook| {
+            let contents = payloads[index].contents;
+            let (prefix, suffix) = contents.split_at(contents.len() / 2);
+            entry.file.write_all(prefix).context(&entry.path)?;
+            // A reproducible partial file for the existing subprocess test.
+            entry.file.sync_all().context(&entry.path)?;
+            hook(index, CreatePoint::AfterPrefix)?;
+            entry.file.write_all(suffix).context(&entry.path)
+        },
+        &mut hook,
+    )
+}
+
+fn create_verified_batch(
+    proof: &RetainedDirectoryProof,
+    approved: &BTreeMap<String, EntryKind>,
+    files: &[(&str, SignedFile)],
+    mut write_file: impl FnMut(
+        usize,
+        &mut HeldPayload,
+        &mut dyn FnMut(usize, CreatePoint) -> Result<()>,
+    ) -> Result<()>,
+    hook: &mut dyn FnMut(usize, CreatePoint) -> Result<()>,
+) -> Result<()> {
+    if files.is_empty() || files.len() > MAX_PILOT_FILES {
+        return Err(refuse("the retained payload count is unsupported"));
     }
     let mut seen = BTreeSet::new();
-    for payload in payloads {
-        validate_payload(approved, payload)?;
-        if !seen.insert(payload.name.to_ascii_lowercase()) {
-            return Err(refuse("the pilot contains duplicate payload names"));
+    for (name, signed) in files {
+        validate_leaf(approved, name)?;
+        if !seen.insert(name.to_ascii_lowercase()) || signed.size > 512 * 1024 * 1024 {
+            return Err(refuse("a retained payload name or size is unsupported"));
         }
     }
 
     let mut active_names = BTreeSet::new();
-    let mut journal = Vec::<HeldPayload>::with_capacity(payloads.len());
+    let mut journal = Vec::<HeldPayload>::with_capacity(files.len());
     let result = (|| {
-        for (index, payload) in payloads.iter().enumerate() {
+        for (index, &(name, signed)) in files.iter().enumerate() {
             proof.recheck_with_created(approved, &active_names)?;
             hook(index, CreatePoint::BeforeCreate)?;
             proof.recheck_with_created(approved, &active_names)?;
             hook(index, CreatePoint::BeforeOpen)?;
-            let path = proof.root.join(payload.name);
+            let path = proof.root.join(name);
             let file = OpenOptions::new()
                 .write(true)
                 .access_mode(
@@ -399,33 +441,32 @@ fn add_payload_batch(
                 file,
                 identity: None,
             });
-            active_names.insert(payload.name);
+            active_names.insert(name);
             let entry = journal.last_mut().expect("a file was just created");
             let identity = HeldEntry::inspect(&entry.file, EntryKind::CreatedFile, &entry.path)?;
             entry.identity = Some(identity);
             hook(index, CreatePoint::AfterCreate)?;
-            let (prefix, suffix) = payload.contents.split_at(payload.contents.len() / 2);
-            entry.file.write_all(prefix).context(&entry.path)?;
-            // This flush creates a reproducible partial file for the subprocess
-            // test. It is not a promise of persistence across power loss.
-            entry.file.sync_all().context(&entry.path)?;
-            hook(index, CreatePoint::AfterPrefix)?;
-            entry.file.write_all(suffix).context(&entry.path)?;
+            write_file(index, entry, hook)?;
             entry.file.sync_all().context(&entry.path)?;
             hook(index, CreatePoint::AfterWrite)?;
             proof.recheck_with_created(approved, &active_names)?;
             if HeldEntry::inspect(&entry.file, EntryKind::CreatedFile, &entry.path)? != identity {
                 return Err(refuse("a new payload entry changed identity"));
             }
-            let mut readback = Vec::new();
+            let mut hasher = Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
             entry.file.seek(SeekFrom::Start(0)).context(&entry.path)?;
-            (&mut entry.file)
-                .take(payload.signed.size + 1)
-                .read_to_end(&mut readback)
-                .context(&entry.path)?;
-            if readback.len() as u64 != payload.signed.size
-                || appwrap_core::integrity::sha256(&readback) != payload.signed.sha256
-            {
+            let mut readback = (&mut entry.file).take(signed.size + 1);
+            let mut len = 0u64;
+            loop {
+                let n = readback.read(&mut buffer).context(&entry.path)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..n]);
+                len += n as u64;
+            }
+            if len != signed.size || <[u8; 32]>::from(hasher.finalize()) != signed.sha256 {
                 return Err(refuse("the new payload bytes do not match"));
             }
         }
@@ -460,6 +501,76 @@ fn add_payload_batch(
         });
     }
     Ok(())
+}
+
+/// Narrow test integration. Only an externally pinned package can supply
+/// the inventory. This does not issue removal records or commit registration.
+fn add_signed_archive(
+    proof: &RetainedDirectoryProof,
+    approved: &BTreeMap<String, EntryKind>,
+    archive: &Path,
+    pinned_key: [u8; 32],
+    pinned_archive_hash: [u8; 32],
+    mut hook: impl FnMut(usize, CreatePoint) -> Result<()>,
+) -> Result<()> {
+    use appwrap_core::archive::{read_overlay, ArchiveReader, PAYLOAD_PREFIX};
+    use appwrap_core::planner::create_plan;
+
+    // Keep the package itself open without permitting write/delete while
+    // the overlay and reader opens are checked against its identity.
+    if !archive.is_absolute()
+        || !matches!(archive.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        || archive.components().collect::<PathBuf>().as_os_str() != archive.as_os_str()
+    {
+        return Err(refuse("the package path is not a plain local path"));
+    }
+    let ancestors: Vec<_> = archive
+        .ancestors()
+        .skip(1)
+        .filter(|parent| parent.has_root())
+        .collect();
+    if ancestors.is_empty() || ancestors.len() > MAX_DEPTH {
+        return Err(refuse("the package path depth is unsupported"));
+    }
+    let _held_ancestors = ancestors
+        .into_iter()
+        .rev()
+        .map(|parent| HeldEntry::open(parent, EntryKind::Directory))
+        .collect::<Result<Vec<_>>>()?;
+    let package = HeldEntry::open(archive, EntryKind::LegacyFile)?;
+    let overlay = read_overlay(archive)?;
+    if !overlay.verify_signature(&[pinned_key])? || overlay.archive_hash != pinned_archive_hash {
+        return Err(refuse(
+            "the candidate package does not match the pinned signing key and hash",
+        ));
+    }
+    package.recheck()?;
+    let mut reader = ArchiveReader::open_overlay(archive, &overlay)?;
+    package.recheck()?;
+    let plan = create_plan(reader.manifest(), &Default::default(), None)?;
+    let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
+    let files: Vec<_> = inventory
+        .iter()
+        .map(|(name, signed)| (name.as_str(), *signed))
+        .collect();
+    create_verified_batch(
+        proof,
+        approved,
+        &files,
+        |index, entry, _| {
+            package.recheck()?;
+            let (name, signed) = files[index];
+            reader.copy_file_verified(
+                &format!("{PAYLOAD_PREFIX}app/{name}"),
+                None,
+                signed.size,
+                signed.sha256,
+                &mut entry.file,
+            )?;
+            package.recheck()
+        },
+        &mut hook,
+    )
 }
 
 fn remove_held_payload(entry: &HeldPayload) -> Result<()> {
@@ -942,6 +1053,93 @@ mod tests {
         );
         fs::remove_file(ledger.join(format!("{}.used", hex::encode(binding.nonce)))).unwrap();
         fs::remove_dir(ledger).unwrap();
+    }
+
+    #[test]
+    fn signed_archive_streams_real_payload_and_rolls_back_only_new_files() {
+        use appwrap_core::archive::{append_overlay, ArchiveWriter};
+        use appwrap_core::manifest::{CompressionAlgorithm, ManifestFormat, PackageManifest};
+
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let keep = approved();
+        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        let manifest = PackageManifest::parse(
+            r#"
+schema_version = 1
+[package]
+id = "app"
+name = "Retained Proof"
+version = "1.0.0"
+publisher = "Fixture"
+[[components]]
+id = "core"
+name = "Core"
+required = true
+default = true
+[[files]]
+source = "payload.exe"
+destination = "{app}/payload.exe"
+component = "core"
+"#,
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+
+        let source = fixture.0.join("large-source");
+        let spool = fixture.0.join("archive-spool");
+        let archive = fixture.0.join("package.awpkg");
+        let runtime = fixture.0.join("inert-runtime");
+        let installer = fixture.0.join("signed-installer");
+        let key_file = fixture.0.join("disposable-seed");
+        let content = b"verified payload chunk".repeat(130_000);
+        assert!(content.len() > MAX_PILOT_PAYLOAD);
+        fs::write(&source, &content).unwrap();
+        fs::write(&runtime, b"inert runtime fixture, not executable").unwrap();
+        fs::write(&key_file, appwrap_core::crypto::generate_signing_key()).unwrap();
+        let key = appwrap_core::crypto::parse_signing_key(&key_file).unwrap();
+        fs::remove_file(&key_file).unwrap();
+        let mut writer =
+            ArchiveWriter::new(&spool, CompressionAlgorithm::Zstd, 64 * 1024, 3, None).unwrap();
+        writer.add_file(&source, "payload/app/payload.exe").unwrap();
+        writer.finish(&manifest, &archive).unwrap();
+        let (overlay, _) = append_overlay(&runtime, &archive, &installer, &key, "fixture").unwrap();
+        let pin = overlay.public_key.to_bytes();
+        let digest = overlay.archive_hash;
+        let target = app.join("payload.exe");
+
+        assert!(
+            add_signed_archive(&proof, &keep, &installer, pin, [0; 32], |_, _| Ok(())).is_err()
+        );
+        assert!(!target.exists());
+        assert!(
+            add_signed_archive(&proof, &keep, &installer, pin, digest, |_, point| {
+                if point == CreatePoint::AfterWrite {
+                    Err(refuse("injected late failure"))
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        );
+        assert!(!target.exists());
+        assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+
+        add_signed_archive(&proof, &keep, &installer, pin, digest, |_, _| Ok(())).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), content);
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+        for path in [source, spool, archive, runtime, installer] {
+            if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     fn batch() -> [PilotPayload<'static>; 2] {
