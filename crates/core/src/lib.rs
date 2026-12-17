@@ -16,6 +16,8 @@ pub mod portability_analysis;
 pub mod preview;
 pub mod profiler;
 pub mod recommend;
+#[cfg(test)]
+mod retained_removal_record;
 pub mod studio_project;
 pub mod telemetry;
 pub mod theme;

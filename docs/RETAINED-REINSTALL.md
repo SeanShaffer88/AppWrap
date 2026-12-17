@@ -24,6 +24,23 @@ Run the native tests with:
 
     cargo test --locked -p appwrap-runtime retained_directory
 
+## Test-only removal record
+
+`cargo test --locked -p appwrap-core retained_removal_record` verifies a
+small signed record with a test issuer. A caller must pin the issuer outside
+the record and supply independently checked identity values: the exact
+signed package hash, default per-user folder, parent and root IDs, retained
+top-level names and IDs, and an expected request nonce. The verifier checks
+the exact signed bytes and stops on changed fields, an unknown issuer,
+invalid structure, or a stale completion time.
+
+This test does not identify an issuer that can attest to a live uninstall.
+Another process in the user's account can create ordinary user files or
+produce a user-bound DPAPI marker. Neither proves that AppWrap finished
+removal. The package signing key must not ship with the installer. Do not use
+this format for live reinstall until an independent issuer and reliable nonce
+consumption are available and tested. There is no live issuer or receipt
+persistence in this prototype.
 Before using this check in a live installation:
 
 1. Bind a bounded removal record to the exact default per-user path, signed
