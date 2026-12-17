@@ -168,6 +168,9 @@ pub struct InstallOptions {
     pub webview2: Option<WebView2Options>,
     #[serde(default)]
     pub keep_previous_versions: u8,
+    /// Top-level user directories the native uninstaller must not traverse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retain_on_uninstall: Vec<String>,
 }
 
 impl Default for InstallOptions {
@@ -184,6 +187,7 @@ impl Default for InstallOptions {
             finish: Vec::new(),
             webview2: None,
             keep_previous_versions: 3,
+            retain_on_uninstall: Vec::new(),
         }
     }
 }
@@ -856,10 +860,24 @@ impl PackageManifest {
                 }
             }
         }
+        let retained = validate_retained_directories(&self.install.retain_on_uninstall)?;
         let mut destinations = BTreeSet::new();
         for file in &self.files {
             validate_relative(&file.source, "file.source")?;
             validate_destination(&file.destination)?;
+            if !retained.is_empty() {
+                let normalized = file.destination.replace('\\', "/");
+                let local = normalized
+                    .strip_prefix("{app}/")
+                    .or_else(|| (!normalized.starts_with('{')).then_some(normalized.as_str()));
+                if local.is_some_and(|path| {
+                    retained.contains(&path.split('/').next().unwrap_or("").to_ascii_lowercase())
+                }) {
+                    return Err(Error::Validation(
+                        "a package file overlaps a retained user directory".into(),
+                    ));
+                }
+            }
             if let Some(component) = &file.component {
                 if !component_ids.contains(component.as_str()) {
                     return Err(Error::Validation(format!(
@@ -1489,6 +1507,35 @@ fn validate_relative(value: impl AsRef<Path>, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_retained_directories(values: &[String]) -> Result<BTreeSet<String>> {
+    if values.len() > 16 {
+        return Err(Error::Validation(
+            "retain_on_uninstall allows at most 16 directories".into(),
+        ));
+    }
+    let mut result = BTreeSet::new();
+    for value in values {
+        let lower = value.to_ascii_lowercase();
+        let device = matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
+            || (lower.len() == 4
+                && (lower.starts_with("com") || lower.starts_with("lpt"))
+                && lower.as_bytes()[3].is_ascii_digit());
+        if value.is_empty()
+            || value.len() > 48
+            || device
+            || !value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            || !result.insert(lower)
+        {
+            return Err(Error::Validation(
+                "retain_on_uninstall needs unique plain top-level directory names".into(),
+            ));
+        }
+    }
+    Ok(result)
+}
+
 fn validate_destination(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 1024
@@ -1516,6 +1563,35 @@ fn validate_destination(value: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retention_refuses_names_that_are_not_plain_distinct_top_level_dirs() {
+        use super::validate_retained_directories;
+        assert_eq!(
+            validate_retained_directories(&["Data".into()])
+                .unwrap()
+                .first()
+                .unwrap(),
+            "data"
+        );
+        for name in [
+            "",
+            "..",
+            "data/child",
+            "data\\child",
+            "data:stream",
+            "data.",
+            "CON",
+            "LPT1",
+            "data ",
+        ] {
+            assert!(
+                validate_retained_directories(&[name.into()]).is_err(),
+                "{name}"
+            );
+        }
+        assert!(validate_retained_directories(&["data".into(), "Data".into()]).is_err());
+    }
+
     use super::*;
 
     const SAMPLE: &str = r#"

@@ -556,7 +556,7 @@ pub fn probe_crimson_install(
 /// changed, so the pre-migration CrimsonInstall registration can be
 /// inspected (or fully restored) afterwards — by a person, or by
 /// `finalize_adoption` itself when it compensates a failed migration.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrationBackup {
     pub taken_at: u64,
     pub install_dir: PathBuf,
@@ -570,6 +570,62 @@ pub struct MigrationBackup {
     /// copy exists so a person can recover or diff it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_json: Option<String>,
+}
+
+/// The audit marker permits keeping only the two named legacy files. It
+/// supplies no authority to change them or remove any other entry.
+pub(crate) fn retained_legacy_files(
+    paths: &appwrap_core::paths::InstallPaths,
+    scope: InstallScope,
+    adoption: &CrimsonInstallAdoption,
+) -> Result<std::collections::BTreeSet<String>> {
+    use appwrap_core::error::IoContext;
+    use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt};
+    const LIMIT: u64 = 256 * 1024;
+    let audit = paths.state.join("crimson-migration-backup.json");
+    let file = match OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .custom_flags(0x0020_0000)
+        .open(&audit)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e).context(&audit),
+    };
+    let metadata = file.metadata().context(&audit)?;
+    if !metadata.is_file() || crate::uninstall_ownership::is_reparse(&metadata) {
+        return Err(Error::Validation(
+            "The legacy migration record is not a regular file.".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .context(&audit)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::Validation(
+            "The legacy migration record is too large.".into(),
+        ));
+    }
+    let backup: MigrationBackup = serde_json::from_slice(&bytes)?;
+    let key = format!("{UNINSTALL_BASE_USER}\\{}", adoption.program_name);
+    if scope != InstallScope::PerUser
+        || backup.scope != scope.label()
+        || backup.install_dir != paths.root
+        || !backup.uninstall_key.eq_ignore_ascii_case(&key)
+        || backup.taken_at == 0
+        || backup.install_json.is_none()
+    {
+        return Err(Error::Validation(
+            "The legacy migration record does not match this installation.".into(),
+        ));
+    }
+    Ok([
+        "install.json".to_owned(),
+        format!("uninstall.exe.crimsoninstall-migrated-{}", backup.taken_at),
+    ]
+    .into())
 }
 
 /// Finalize adoption after the AppWrap receipt and Apps & Features entry

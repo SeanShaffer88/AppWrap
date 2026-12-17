@@ -1919,6 +1919,7 @@ impl Converter {
             finish: self.finish,
             webview2: None,
             keep_previous_versions: 3,
+            retain_on_uninstall: Vec::new(),
         };
         if self.default_dir.is_none() {
             findings.push(Finding::manual(

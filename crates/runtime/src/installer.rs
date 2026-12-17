@@ -1513,7 +1513,27 @@ fn uninstall_inner(
         Some(&selected),
     )?;
     let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
-    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory)?;
+    let mut retention = crate::uninstall_ownership::Retention {
+        directories: loaded
+            .manifest
+            .install
+            .retain_on_uninstall
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect(),
+        ..Default::default()
+    };
+    if let Some(adoption) = loaded
+        .manifest
+        .migration
+        .crimson_install
+        .as_ref()
+        .filter(|_| !retention.directories.is_empty())
+    {
+        retention.legacy_files = migration::retained_legacy_files(&paths, scope, adoption)?;
+    }
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory, &retention)?;
+    let preserved_user_entries = proof.retained;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
@@ -1582,7 +1602,7 @@ fn uninstall_inner(
         executor.remove_empty_dir(&directory)?;
     }
     executor.remove_arp(app_id, scope)?;
-    let (retained_state, cleanup_warnings) = cleanup_uninstall_state(
+    let (mut retained_state, cleanup_warnings) = cleanup_uninstall_state(
         executor.as_ref(),
         &paths,
         &reader,
@@ -1608,6 +1628,16 @@ fn uninstall_inner(
             )
         },
     });
+    if !preserved_user_entries.is_empty() {
+        sink.emit(InstallEvent::Log {
+            level: "info".into(),
+            message: format!(
+                "Kept user data and recovery files at {}.",
+                paths.root.display()
+            ),
+        });
+        retained_state.extend(preserved_user_entries);
+    }
     Ok(UninstallSummary {
         app_id: app_id.into(),
         version: receipt.version,

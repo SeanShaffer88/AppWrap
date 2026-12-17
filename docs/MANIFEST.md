@@ -27,6 +27,29 @@ When `require_acceptance = true` (the default), the runtime refuses to install u
 
 ## Installation
 
+For supported native per-user removal, a package can name user-owned
+folders in the signed install options:
+
+```toml
+[install]
+retain_on_uninstall = ["data"]
+```
+
+Use distinct top-level names with only ASCII letters, numbers, hyphens
+and underscores. Do not put package files in these folders. Uninstall
+keeps a declared folder without opening its contents and leaves the
+installation root in place when needed. It still refuses an undeclared
+entry, changed package file, or link that it encounters in its scan.
+For an opted-in CrimsonInstall migration, the matching migration record
+also identifies the two legacy recovery files to keep. The rule grants
+no permission to remove or overwrite user files.
+
+This does not authorize reinstall into an existing folder with no
+installation receipt. Do not delete the retained data to work around a
+refusal. Keep the existing distribution process until the supported
+reinstall path is verified.
+
+
 ```toml
 [install]
 default_scope = "per_user"       # per_user | per_machine
