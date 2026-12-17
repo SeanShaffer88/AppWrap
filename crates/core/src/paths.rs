@@ -50,9 +50,17 @@ impl InstallPaths {
         })
     }
 
+    /// Directory containing immutable attempts for this exact version.
+    ///
+    /// Using a fixed-size lowercase identifier, instead of Windows filename
+    /// case or a punctuation substitution, keeps case/build variants distinct.
     pub fn version_backup(&self, version: &Version) -> PathBuf {
-        self.rollback
-            .join(version.to_string().replace(['+', '-'], "_"))
+        self.backup_generations()
+            .join(crate::integrity::sha256_hex(version.to_string().as_bytes()))
+    }
+
+    pub fn backup_generations(&self) -> PathBuf {
+        self.rollback.join("verified-v2")
     }
 
     pub fn journal(&self) -> PathBuf {
@@ -215,6 +223,34 @@ pub fn safe_file_name(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_backup_paths_distinguish_exact_windows_identities() {
+        use std::collections::BTreeSet;
+        let paths = InstallPaths::resolve(
+            InstallScope::PerUser,
+            "fixture",
+            None,
+            &Version::parse("2.0.0").unwrap(),
+        )
+        .unwrap();
+        let spellings = ["1.2.3-rc.1", "1.2.3+rc.1", "1.2.3+RC.1", "1.2.3.0+rc.1"];
+        let buckets = spellings.map(|text| paths.version_backup(&Version::parse(text).unwrap()));
+        assert_eq!(
+            buckets
+                .iter()
+                .map(|p| p.to_string_lossy().to_ascii_lowercase())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            spellings.len()
+        );
+        // Build strings from the permissive historical parser cannot
+        // inject extra components or exceed the fixed path component size.
+        let unsafe_build = Version::parse(r"1.2.3+../../something").unwrap();
+        let bucket = paths.version_backup(&unsafe_build);
+        assert_eq!(bucket.parent(), Some(paths.backup_generations().as_ref()));
+        assert_eq!(bucket.file_name().unwrap().len(), 64);
+    }
 
     #[test]
     fn install_root_expansion_expands_known_tokens() {

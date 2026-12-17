@@ -14,4 +14,5 @@ pub mod policy;
 mod shortcut_rollback;
 pub mod sink;
 pub mod transaction;
+mod version_backups;
 pub mod webview;

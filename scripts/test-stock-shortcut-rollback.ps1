@@ -157,7 +157,8 @@ $new = Invoke-Cli $v2 (@('install', $v2) + $flags)
 $record = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
 $progress = Get-Content -Raw -LiteralPath $journal | ConvertFrom-Json
 $newEntry = Get-ItemProperty -LiteralPath $arp
-$savedFolder = Join-Path $state 'Versions\1.13.0.integration'
+$versionKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('1.13.0'))).ToLowerInvariant()
+$savedFolder = Join-Path $state "Versions\verified-v2\$versionKey\0000000000000001\payload.integration"
 $savedLink = Join-Path $savedFolder 'prior-AppWrap.lnk'
 $proof = Get-Content -Raw -LiteralPath (Join-Path $savedFolder 'snapshot.json') | ConvertFrom-Json
 if ($new.isDryRun -or $new.version -ne '1.13.1' -or $new.previousVersion -ne '1.13.0' -or
