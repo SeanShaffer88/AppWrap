@@ -26,3 +26,6 @@ appwrap-plugin-api.workspace = true
 # Produces the sample installer binary: every run defaults to the
 # dry-run executor and cannot be talked back into live mode.
 demo-dry-run = []
+
+[dev-dependencies]
+appwrap-core = { workspace = true, features = ["retained-removal-pilot-tests"] }

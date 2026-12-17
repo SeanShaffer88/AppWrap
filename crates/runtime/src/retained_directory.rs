@@ -103,7 +103,62 @@ struct RetainedDirectoryProof {
     entries: BTreeMap<String, HeldEntry>,
 }
 
+// This is the filesystem part of the binding, not a receipt or authority.
+// Always obtain it from live handles and independently approved entry names.
+#[derive(Debug, PartialEq, Eq)]
+struct RetainedObservation {
+    exact_default_root: PathBuf,
+    parent: Identity,
+    root: Identity,
+    entries: BTreeMap<String, (EntryKind, Identity)>,
+}
+
 impl RetainedDirectoryProof {
+    fn observe(&self, approved: &BTreeMap<String, EntryKind>) -> Result<RetainedObservation> {
+        self.recheck(approved)?;
+        let [.., parent, root] = &self.ancestors[..] else {
+            return Err(refuse("the retained location has no verified parent"));
+        };
+        let mut identities = BTreeSet::from([parent.identity.index, root.identity.index]);
+        if identities.len() != 2 || parent.identity.volume != root.identity.volume {
+            return Err(refuse(
+                "the retained parent and root identities are inconsistent",
+            ));
+        }
+        let mut entries = BTreeMap::new();
+        for (name, entry) in &self.entries {
+            if entry.identity.volume != root.identity.volume
+                || !identities.insert(entry.identity.index)
+            {
+                return Err(refuse(
+                    "a retained entry does not have a distinct local identity",
+                ));
+            }
+            entries.insert(name.clone(), (entry.kind, entry.identity));
+        }
+        Ok(RetainedObservation {
+            exact_default_root: self.root.clone(),
+            parent: parent.identity,
+            root: root.identity,
+            entries,
+        })
+    }
+
+    fn hold_matching(
+        root: &Path,
+        exact_default_root: &Path,
+        approved: &BTreeMap<String, EntryKind>,
+        expected: &RetainedObservation,
+    ) -> Result<Self> {
+        let proof = Self::hold(root, exact_default_root, approved)?;
+        if proof.observe(approved)? != *expected {
+            return Err(refuse(
+                "the retained location no longer matches the verified removal",
+            ));
+        }
+        Ok(proof)
+    }
+
     fn hold(
         root: &Path,
         exact_default_root: &Path,
@@ -551,6 +606,81 @@ mod tests {
         fs::remove_file(&link).unwrap();
     }
 
+    #[test]
+    fn retained_reinstall_holds_the_original_location_across_separate_opens() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let approved = approved();
+        let observed = RetainedDirectoryProof::hold(&app, &app, &approved)
+            .unwrap()
+            .observe(&approved)
+            .unwrap();
+        let held = RetainedDirectoryProof::hold_matching(&app, &app, &approved, &observed)
+            .expect("the original retained folder should be recognized");
+        assert_eq!(held.observe(&approved).unwrap(), observed);
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+    }
+
+    #[test]
+    fn retained_reinstall_refuses_a_same_name_same_bytes_replacement() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let approved = approved();
+        let observed = RetainedDirectoryProof::hold(&app, &app, &approved)
+            .unwrap()
+            .observe(&approved)
+            .unwrap();
+
+        // Keep the original file alive at another name, so its ID cannot
+        // be recycled for the replacement. Size, contents, and name match.
+        let original = fixture.0.join("marker-original");
+        let marker = app.join("install.json");
+        fs::rename(&marker, &original).unwrap();
+        fs::write(&marker, b"old marker").unwrap();
+        let refused = RetainedDirectoryProof::hold_matching(&app, &app, &approved, &observed)
+            .err()
+            .expect("same bytes must not substitute for original identity");
+        assert!(refused.to_string().contains("no longer matches"));
+        assert_eq!(fs::read(&marker).unwrap(), b"old marker");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+
+        fs::remove_file(&marker).unwrap();
+        fs::rename(&original, &marker).unwrap();
+        assert!(RetainedDirectoryProof::hold_matching(&app, &app, &approved, &observed).is_ok());
+    }
+
+    #[test]
+    fn retained_reinstall_refuses_a_new_root_with_the_original_children() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let approved = approved();
+        let observed = RetainedDirectoryProof::hold(&app, &app, &approved)
+            .unwrap()
+            .observe(&approved)
+            .unwrap();
+        let original = fixture.0.join("root-original");
+        fs::rename(&app, &original).unwrap();
+        fs::create_dir(&app).unwrap();
+        for name in approved.keys() {
+            fs::rename(original.join(name), app.join(name)).unwrap();
+        }
+        let refused = RetainedDirectoryProof::hold_matching(&app, &app, &approved, &observed)
+            .err()
+            .expect("the recorded root itself must match");
+        assert!(refused.to_string().contains("no longer matches"));
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+        fs::remove_dir(&original).unwrap();
+    }
+
     fn signed(bytes: &[u8]) -> crate::uninstall_ownership::SignedFile {
         crate::uninstall_ownership::SignedFile {
             size: bytes.len() as u64,
@@ -741,6 +871,79 @@ mod tests {
         );
         assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
     }
+    #[test]
+    fn signed_removal_binds_live_identity_before_a_single_payload_batch() {
+        use appwrap_core::retained_removal_record::{
+            self as record, Binding, ClaimError, FileIdentity, RetainedEntry,
+        };
+
+        fn binding(observed: &RetainedObservation) -> Binding {
+            let id = |value: Identity| FileIdentity {
+                volume: value.volume,
+                index: value.index,
+            };
+            Binding {
+                app_id: "app".into(),
+                package_sha256: appwrap_core::integrity::sha256(b"disposable package"),
+                scope: "per-user".into(),
+                exact_default_root: observed.exact_default_root.to_str().unwrap().into(),
+                parent: id(observed.parent),
+                root: id(observed.root),
+                retained: observed
+                    .entries
+                    .iter()
+                    .map(|(name, &(kind, identity))| RetainedEntry {
+                        name: name.clone(),
+                        kind: match kind {
+                            EntryKind::Directory => record::EntryKind::Directory,
+                            EntryKind::LegacyFile => record::EntryKind::LegacyFile,
+                            EntryKind::CreatedFile => panic!("payload is not retained data"),
+                        },
+                        id: id(identity),
+                    })
+                    .collect(),
+                nonce: [44; 32],
+            }
+        }
+
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let keep = approved();
+        let original = RetainedDirectoryProof::hold(&app, &app, &keep)
+            .unwrap()
+            .observe(&keep)
+            .unwrap();
+        let (body, valid, issuer) = record::issue_test_record(binding(&original), 90);
+        let proof = RetainedDirectoryProof::hold_matching(&app, &app, &keep, &original).unwrap();
+        let binding = binding(&proof.observe(&keep).unwrap());
+        let ledger = fixture.0.join("test-claims");
+        fs::create_dir(&ledger).unwrap();
+
+        let mut altered = valid;
+        altered[0] ^= 1;
+        assert!(matches!(
+            record::verify_and_claim(&ledger, &body, &altered, &issuer, &binding, 100),
+            Err(ClaimError::Unverified(record::Rejected::Signature))
+        ));
+        assert_eq!(fs::read_dir(&ledger).unwrap().count(), 0);
+        assert!(!app.join("payload.exe").exists());
+
+        record::verify_and_claim(&ledger, &body, &valid, &issuer, &binding, 100).unwrap();
+        add_payload_batch(&proof, &keep, &batch(), |_, _| Ok(())).unwrap();
+        assert_eq!(fs::read(app.join("payload.exe")).unwrap(), b"app");
+        assert_eq!(fs::read(app.join("extra.dat")).unwrap(), b"more");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+        assert_eq!(
+            record::verify_and_claim(&ledger, &body, &valid, &issuer, &binding, 100),
+            Err(ClaimError::AlreadyClaimed)
+        );
+        fs::remove_file(ledger.join(format!("{}.used", hex::encode(binding.nonce)))).unwrap();
+        fs::remove_dir(ledger).unwrap();
+    }
+
     fn batch() -> [PilotPayload<'static>; 2] {
         [
             PilotPayload {
@@ -761,7 +964,12 @@ mod tests {
         let fixture = Fixture::new();
         let app = fixture.root();
         let keep = approved();
-        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        let observed = RetainedDirectoryProof::hold(&app, &app, &keep)
+            .unwrap()
+            .observe(&keep)
+            .unwrap();
+        let proof = RetainedDirectoryProof::hold_matching(&app, &app, &keep, &observed)
+            .expect("reopen the exact folder before creating a payload");
         add_payload_batch(&proof, &keep, &batch(), |_, _| Ok(())).unwrap();
         assert_eq!(fs::read(app.join("payload.exe")).unwrap(), b"app");
         assert_eq!(fs::read(app.join("extra.dat")).unwrap(), b"more");

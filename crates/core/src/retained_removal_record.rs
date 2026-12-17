@@ -18,37 +18,37 @@ const MAX_PILOT_AGE: u64 = 86_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum EntryKind {
+pub enum EntryKind {
     Directory,
     LegacyFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileIdentity {
-    volume: u32,
-    index: u64,
+pub struct FileIdentity {
+    pub volume: u32,
+    pub index: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RetainedEntry {
-    name: String,
-    kind: EntryKind,
-    id: FileIdentity,
+pub struct RetainedEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub id: FileIdentity,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Binding {
-    app_id: String,
-    package_sha256: [u8; 32],
-    scope: String,
-    exact_default_root: String,
-    parent: FileIdentity,
-    root: FileIdentity,
-    retained: Vec<RetainedEntry>,
-    nonce: [u8; 32],
+pub struct Binding {
+    pub app_id: String,
+    pub package_sha256: [u8; 32],
+    pub scope: String,
+    pub exact_default_root: String,
+    pub parent: FileIdentity,
+    pub root: FileIdentity,
+    pub retained: Vec<RetainedEntry>,
+    pub nonce: [u8; 32],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,7 +60,7 @@ struct RemovalRecord {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Rejected {
+pub enum Rejected {
     Size,
     Signature,
     Schema,
@@ -108,7 +108,7 @@ fn verify(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum ClaimError {
+pub enum ClaimError {
     Unverified(Rejected),
     AlreadyClaimed,
     Unavailable,
@@ -121,7 +121,7 @@ fn marker_path(ledger: &Path, nonce: &[u8; 32]) -> PathBuf {
 // This pilot assumes the caller owns a trusted, existing ledger directory.
 // A marker is only a one-way deny record. It is never evidence that removal
 // or recovery completed, and an empty or torn marker still consumes the nonce.
-fn verify_and_claim(
+pub fn verify_and_claim(
     ledger: &Path,
     body: &[u8],
     signed: &[u8],
@@ -228,6 +228,23 @@ fn plain_name(name: &str, max: usize) -> bool {
         })
 }
 
+#[cfg(feature = "retained-removal-pilot-tests")]
+pub fn issue_test_record(binding: Binding, completed_at: u64) -> (Vec<u8>, [u8; 64], [u8; 32]) {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    // Deliberately public fixture seed, NOT an installer trust source.
+    let fixture = SigningKey::from_bytes(&[18; 32]);
+    let body = serde_json::to_vec(&RemovalRecord {
+        schema: 1,
+        completed_at,
+        binding,
+    })
+    .expect("fixture record");
+    let signature = fixture.sign(&signed_message(&body)).to_bytes();
+    (body, signature, fixture.verifying_key().to_bytes())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};

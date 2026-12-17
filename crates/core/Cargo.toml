@@ -26,3 +26,7 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[features]
+# Internal test fixture only; do not enable for shipping packages.
+retained-removal-pilot-tests = []
