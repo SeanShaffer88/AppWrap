@@ -67,3 +67,19 @@ Before using this check in a live installation:
 
 This source change does not write or trust a removal record, install an
 application, qualify live rollback, or recover after a process stops.
+
+## Test-only one-time claim
+
+The scratch ledger creates a new marker only after it verifies the signed
+record. Creation never overwrites an existing name. The marker stores a hash
+of the exact verified record and flushes its contents. A marker that is empty
+or incomplete still blocks the nonce. No retry can read, reset, or delete it.
+The marker does not prove that a payload was created or that removal finished.
+
+This trace assumes an existing ledger outside the retained folder under
+independent control. The tests use a disposable folder and a test issuer.
+They do not prove that a same-user program cannot change or remove the
+ledger. They also do not prove persistence across a system power loss or
+rollback to an earlier disk state. No recovery or reinstall code uses the
+ledger. Do not ship the test key or use a user-writable marker to authorize
+reinstall. Keep the installed-product guard in place.

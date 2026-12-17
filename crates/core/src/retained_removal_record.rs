@@ -1,11 +1,15 @@
 //! Test-only verifier for a bounded, signed retained-removal attestation.
 //! The issuer is pinned independently of the record. This verifies bytes,
-//! not issuance by the installed program, nonce storage, or filesystem state.
+//! not issuance by the installed program or trust in a production filesystem.
 
 use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const DOMAIN: &[u8] = b"appwrap-completed-retained-removal-v1\0";
 const MAX_BODY: usize = 8192;
@@ -101,6 +105,48 @@ fn verify(
         return Err(Rejected::NotCurrent);
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClaimError {
+    Unverified(Rejected),
+    AlreadyClaimed,
+    Unavailable,
+}
+
+fn marker_path(ledger: &Path, nonce: &[u8; 32]) -> PathBuf {
+    ledger.join(format!("{}.used", hex::encode(nonce)))
+}
+
+// This pilot assumes the caller owns a trusted, existing ledger directory.
+// A marker is only a one-way deny record. It is never evidence that removal
+// or recovery completed, and an empty or torn marker still consumes the nonce.
+fn verify_and_claim(
+    ledger: &Path,
+    body: &[u8],
+    signed: &[u8],
+    pinned_issuer: &[u8; 32],
+    independently_observed: &Binding,
+    now: u64,
+) -> Result<(), ClaimError> {
+    verify(body, signed, pinned_issuer, independently_observed, now)
+        .map_err(ClaimError::Unverified)?;
+
+    // Never open an existing marker, follow it, truncate it, or delete it.
+    let mut marker = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker_path(ledger, &independently_observed.nonce))
+        .map_err(|err| match err.kind() {
+            ErrorKind::AlreadyExists => ClaimError::AlreadyClaimed,
+            _ => ClaimError::Unavailable,
+        })?;
+    // Independent audit evidence for this exact attestation. Admission does
+    // not read any marker, even if the contents appear complete.
+    marker
+        .write_all(&Sha256::digest(body))
+        .and_then(|()| marker.sync_all())
+        .map_err(|_| ClaimError::Unavailable)
 }
 
 fn valid_binding(binding: &Binding) -> bool {
@@ -364,5 +410,110 @@ mod tests {
             ),
             Err(Rejected::NotCurrent)
         );
+    }
+
+    #[test]
+    fn only_one_competing_claim_wins_and_reopening_keeps_the_spent_nonce() {
+        let workspace = tempfile::tempdir().unwrap();
+        let observed = expected();
+        let body = payload(observed.clone(), TIME);
+        let proof = sign(&body, FIXTURE_SIGNER);
+        let key = issuer();
+        let barrier = std::sync::Barrier::new(4);
+        let results = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        verify_and_claim(workspace.path(), &body, &proof, &key, &observed, TIME)
+                    })
+                })
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == Err(ClaimError::AlreadyClaimed))
+                .count(),
+            3
+        );
+        let path = marker_path(workspace.path(), &observed.nonce);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            Sha256::digest(&body).to_vec()
+        );
+        // Even a freshly issued, valid attestation for the same nonce
+        // cannot turn an earlier claim into a fresh one.
+        let later = payload(observed.clone(), TIME + 1);
+        assert_eq!(
+            verify_and_claim(
+                workspace.path(),
+                &later,
+                &sign(&later, FIXTURE_SIGNER),
+                &key,
+                &observed,
+                TIME + 1
+            ),
+            Err(ClaimError::AlreadyClaimed)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), Sha256::digest(body).to_vec());
+    }
+
+    #[test]
+    fn an_interrupted_marker_is_never_reclaimed_or_modified() {
+        for content in [&b""[..], &b"partial"[..]] {
+            let workspace = tempfile::tempdir().unwrap();
+            let observed = expected();
+            let body = payload(observed.clone(), TIME);
+            let proof = sign(&body, FIXTURE_SIGNER);
+            let path = marker_path(workspace.path(), &observed.nonce);
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(
+                verify_and_claim(workspace.path(), &body, &proof, &issuer(), &observed, TIME),
+                Err(ClaimError::AlreadyClaimed)
+            );
+            assert_eq!(std::fs::read(path).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn unverified_or_unavailable_claims_do_not_make_markers() {
+        let workspace = tempfile::tempdir().unwrap();
+        let observed = expected();
+        let body = payload(observed.clone(), TIME);
+        let proof = sign(&body, FIXTURE_SIGNER);
+        assert_eq!(
+            verify_and_claim(
+                workspace.path(),
+                &body,
+                &sign(&body, FOREIGN_SIGNER),
+                &issuer(),
+                &observed,
+                TIME
+            ),
+            Err(ClaimError::Unverified(Rejected::Signature))
+        );
+        let mut changed = observed.clone();
+        changed.root.index += 10;
+        assert_eq!(
+            verify_and_claim(workspace.path(), &body, &proof, &issuer(), &changed, TIME),
+            Err(ClaimError::Unverified(Rejected::ChangedBinding))
+        );
+        assert_eq!(
+            verify_and_claim(
+                &workspace.path().join("absent"),
+                &body,
+                &proof,
+                &issuer(),
+                &observed,
+                TIME
+            ),
+            Err(ClaimError::Unavailable)
+        );
+        assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 }
