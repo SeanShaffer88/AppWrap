@@ -37,6 +37,7 @@ use crate::transaction::{self, IntegrationSnapshot};
 use crate::{backup_metadata, install_journal, migration};
 
 mod interactive_uninstall;
+mod retained_install;
 mod uninstall_progress;
 pub use interactive_uninstall::{registered_user_uninstall_target, InteractiveUninstallTarget};
 pub use uninstall_progress::UninstallProgress;
@@ -117,6 +118,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     let mut profiler = Profiler::default();
     profiler.start();
     validate_request(&request)?;
+    if request.retained_evidence.is_some() {
+        return retained_install::install(&request, sink);
+    }
     let mode = ExecutionMode::for_request(request.simulate);
     let dry_run = mode.is_dry_run();
     let executor = from_mode(mode);
@@ -304,6 +308,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         &loaded.manifest.package.id,
         scope == InstallScope::PerMachine,
     )?;
+    retained_install::reject_pending(&paths)?;
     let mut health = HealthMonitor::default();
     health.start();
     install_journal::reject_linked_path(&paths.journal())?;
@@ -1528,6 +1533,7 @@ fn uninstall_inner(
     }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
     let _mutex = platform::acquire_instance_mutex(app_id, false)?;
+    retained_install::reject_pending(&paths)?;
     install_journal::reject_linked_path(&paths.receipt())?;
     let (receipt, receipt_bytes) = policy::load_validated_receipt_bytes(
         &paths.receipt(),
@@ -1819,6 +1825,7 @@ pub fn rollback_to(
     // Backups are copied back into the install root; secure them first.
     executor.secure_state(&paths)?;
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    retained_install::reject_pending(&paths)?;
     let source = paths.version_backup(target);
     install_journal::reject_linked_path(&source)?;
     if !source.is_dir() {

@@ -7,15 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-#[cfg(test)]
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Component, Path, PathBuf};
 
 use appwrap_core::{error::IoContext, Error, Result};
-#[cfg(test)]
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
     FILE_WRITE_DATA, SYNCHRONIZE,
@@ -30,19 +27,17 @@ const MAX_ENTRIES: usize = 18;
 const MAX_DEPTH: usize = 48;
 #[cfg(test)]
 const MAX_PILOT_PAYLOAD: usize = 1024 * 1024;
-#[cfg(test)]
 const MAX_PILOT_FILES: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum EntryKind {
     Directory,
     LegacyFile,
-    #[cfg(test)]
     CreatedFile,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Identity {
     volume: u32,
     index: u64,
@@ -116,7 +111,7 @@ struct RetainedDirectoryProof {
 
 // This is the filesystem part of the binding, not a receipt or authority.
 // Always obtain it from live handles and independently approved entry names.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RetainedObservation {
     exact_default_root: PathBuf,
@@ -156,7 +151,6 @@ impl RetainedDirectoryProof {
         })
     }
 
-    #[cfg(test)]
     fn hold_matching(
         root: &Path,
         exact_default_root: &Path,
@@ -172,7 +166,6 @@ impl RetainedDirectoryProof {
         Ok(proof)
     }
 
-    #[cfg(test)]
     fn hold(
         root: &Path,
         exact_default_root: &Path,
@@ -335,17 +328,159 @@ impl RemovalObservation {
     }
 }
 
-#[cfg(test)]
+/// Lock a normal local path and its ancestors against redirect or replacement.
+pub(crate) struct HeldLocation(Vec<HeldEntry>);
+
+impl HeldLocation {
+    pub(crate) fn open(path: &Path, directory: bool) -> Result<Self> {
+        let mut parts = path.components();
+        if !matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+            || !matches!(parts.next(), Some(Component::RootDir))
+            || !parts.all(|part| matches!(part, Component::Normal(_)))
+            || path.components().collect::<PathBuf>().as_os_str() != path.as_os_str()
+        {
+            return Err(refuse("a pilot path is not a regular absolute drive path"));
+        }
+        let paths: Vec<_> = path.ancestors().filter(|part| part.has_root()).collect();
+        if paths.len() < 2 || paths.len() > MAX_DEPTH {
+            return Err(refuse("a pilot path is outside the supported depth"));
+        }
+        let entries = paths
+            .into_iter()
+            .rev()
+            .map(|part| {
+                HeldEntry::open(
+                    part,
+                    if !directory && part == path {
+                        EntryKind::LegacyFile
+                    } else {
+                        EntryKind::Directory
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self(entries))
+    }
+
+    pub(crate) fn recheck(&self) -> Result<()> {
+        self.0.iter().try_for_each(HeldEntry::recheck)
+    }
+
+    pub(crate) fn read_small(self, limit: u64) -> Result<Vec<u8>> {
+        self.recheck()?;
+        let Some(entry) = self.0.last() else {
+            return Err(refuse("missing held file"));
+        };
+        let mut data = Vec::new();
+        (&entry.file)
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .context(&entry.path)?;
+        if data.len() as u64 > limit {
+            return Err(refuse("the evidence is too large"));
+        }
+        Ok(data)
+    }
+}
+
+pub(crate) struct StateFile(HeldPayload);
+
+impl StateFile {
+    pub(crate) fn create(path: PathBuf) -> Result<Self> {
+        let file = OpenOptions::new()
+            .write(true)
+            .access_mode(
+                FILE_WRITE_DATA | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE | DELETE,
+            )
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .context(&path)?;
+        let identity = HeldEntry::inspect(&file, EntryKind::CreatedFile, &path)?;
+        Ok(Self(HeldPayload {
+            path,
+            file,
+            identity: Some(identity),
+        }))
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.0.file.write_all(bytes).context(&self.0.path)?;
+        self.0.file.sync_all().context(&self.0.path)
+    }
+
+    pub(crate) fn remove(self) -> Result<()> {
+        remove_held_payload(&self.0)
+    }
+}
+
+pub(crate) fn write_installed_payload(
+    root: &Path,
+    expected: serde_json::Value,
+    allowed: &crate::uninstall_ownership::Retention,
+    reader: &mut appwrap_core::archive::ArchiveReader,
+    inventory: &BTreeMap<String, SignedFile>,
+    marker_path: PathBuf,
+    finish: impl FnOnce() -> Result<()>,
+) -> Result<StateFile> {
+    use appwrap_core::archive::PAYLOAD_PREFIX;
+    let expected: RetainedObservation = serde_json::from_value(expected)?;
+    let mut names = BTreeSet::new();
+    let mut approved = BTreeMap::new();
+    for (name, (kind, _)) in &expected.entries {
+        let lower = name.to_ascii_lowercase();
+        validate_leaf(&BTreeMap::new(), name)?;
+        let allowed = match kind {
+            EntryKind::Directory => allowed.directories.contains(&lower),
+            EntryKind::LegacyFile => allowed.legacy_files.contains(&lower),
+            EntryKind::CreatedFile => false,
+        };
+        if !allowed || !names.insert(lower) {
+            return Err(refuse(
+                "the observation lists an unsupported retained entry",
+            ));
+        }
+        approved.insert(name.clone(), *kind);
+    }
+    let proof = RetainedDirectoryProof::hold_matching(root, root, &approved, &expected)?;
+    let files: Vec<_> = inventory
+        .iter()
+        .map(|(name, signed)| (name.as_str(), *signed))
+        .collect();
+    validate_batch(&approved, &files)?;
+    let mut marker = StateFile::create(marker_path)?;
+    marker.write(b"retained-install-incomplete-v1\n")?;
+    create_verified_batch(
+        &proof,
+        &approved,
+        &files,
+        |index, entry, _| {
+            let (name, signed) = files[index];
+            reader.copy_file_verified(
+                &format!("{PAYLOAD_PREFIX}app/{name}"),
+                None,
+                signed.size,
+                signed.sha256,
+                &mut entry.file,
+            )
+        },
+        &mut |_, _| Ok(()),
+        finish,
+    )?;
+    Ok(marker)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CreatePoint {
     BeforeCreate,
     BeforeOpen,
     AfterCreate,
+    #[cfg(test)]
     AfterPrefix,
     AfterWrite,
 }
 
-#[cfg(test)]
 type SignedFile = crate::uninstall_ownership::SignedFile;
 
 #[cfg(test)]
@@ -355,7 +490,6 @@ struct PilotPayload<'a> {
     signed: SignedFile,
 }
 
-#[cfg(test)]
 struct HeldPayload {
     path: PathBuf,
     file: File,
@@ -382,7 +516,6 @@ fn validate_payload(
     Ok(())
 }
 
-#[cfg(test)]
 fn validate_leaf(approved: &BTreeMap<String, EntryKind>, name: &str) -> Result<()> {
     let upper = name
         .split('.')
@@ -460,20 +593,13 @@ fn add_payload_batch(
             entry.file.write_all(suffix).context(&entry.path)
         },
         &mut hook,
+        || Ok(()),
     )
 }
 
-#[cfg(test)]
-fn create_verified_batch(
-    proof: &RetainedDirectoryProof,
+fn validate_batch(
     approved: &BTreeMap<String, EntryKind>,
     files: &[(&str, SignedFile)],
-    mut write_file: impl FnMut(
-        usize,
-        &mut HeldPayload,
-        &mut dyn FnMut(usize, CreatePoint) -> Result<()>,
-    ) -> Result<()>,
-    hook: &mut dyn FnMut(usize, CreatePoint) -> Result<()>,
 ) -> Result<()> {
     if files.is_empty() || files.len() > MAX_PILOT_FILES {
         return Err(refuse("the retained payload count is unsupported"));
@@ -486,6 +612,22 @@ fn create_verified_batch(
         }
     }
 
+    Ok(())
+}
+
+fn create_verified_batch(
+    proof: &RetainedDirectoryProof,
+    approved: &BTreeMap<String, EntryKind>,
+    files: &[(&str, SignedFile)],
+    mut write_file: impl FnMut(
+        usize,
+        &mut HeldPayload,
+        &mut dyn FnMut(usize, CreatePoint) -> Result<()>,
+    ) -> Result<()>,
+    hook: &mut dyn FnMut(usize, CreatePoint) -> Result<()>,
+    finish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    validate_batch(approved, files)?;
     let mut active_names = BTreeSet::new();
     let mut journal = Vec::<HeldPayload>::with_capacity(files.len());
     let result = (|| {
@@ -552,7 +694,7 @@ fn create_verified_batch(
                 return Err(refuse("a new payload entry changed identity"));
             }
         }
-        Ok(())
+        finish()
     })();
 
     if let Err(original) = result {
@@ -642,10 +784,10 @@ fn add_signed_archive(
             package.recheck()
         },
         &mut hook,
+        || Ok(()),
     )
 }
 
-#[cfg(test)]
 fn remove_held_payload(entry: &HeldPayload) -> Result<()> {
     // Never reopen a path. If the process loses the handle, this routine
     // cannot act on that entry.
@@ -1254,6 +1396,38 @@ component = "core"
                 signed: signed(b"more"),
             },
         ]
+    }
+
+    #[test]
+    fn finalization_error_rolls_back_payload_through_the_held_handles() {
+        let fixture = Fixture::new();
+        let root = fixture.root();
+        let proof = RetainedDirectoryProof::hold(&root, &root, &approved()).unwrap();
+        let payload = b"verified payload";
+        let destination = root.join("payload.exe");
+        let result = create_verified_batch(
+            &proof,
+            &approved(),
+            &[("payload.exe", signed(payload))],
+            |_, entry, _| entry.file.write_all(payload).context(&entry.path),
+            &mut |_, _| Ok(()),
+            || {
+                assert!(destination.is_file());
+                assert!(fs::write(&destination, b"collision").is_err());
+                fs::write(root.join("late.txt"), b"outside change").unwrap();
+                Err(Error::message("registration rejected"))
+            },
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("registration rejected"));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(root.join("late.txt")).unwrap(), b"outside change");
+        assert_eq!(
+            fs::read(root.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
     }
 
     #[test]

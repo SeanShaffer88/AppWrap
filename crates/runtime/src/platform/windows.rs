@@ -1177,6 +1177,59 @@ pub(crate) fn user_arp_absent(app_id: &str) -> Result<bool> {
     }
 }
 
+/// Publish a completely formed per-user entry, or leave the previous key alone.
+pub(crate) fn create_retained_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<()> {
+    use winreg::enums::REG_CREATED_NEW_KEY;
+    use winreg::transaction::Transaction;
+    let transaction = Transaction::new().map_err(registry_error)?;
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let parent = root
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | KEY_WRITE,
+        )
+        .map_err(registry_error)?;
+    {
+        let (key, disposition) = parent
+            .create_subkey_transacted(&receipt.app_id, &transaction)
+            .map_err(registry_error)?;
+        if disposition != REG_CREATED_NEW_KEY {
+            return Err(Error::Validation(
+                "A Windows entry already exists. It was not changed.".into(),
+            ));
+        }
+        let command = format!(
+            "\"{}\" --cli uninstall --app-id {} --silent",
+            receipt.uninstaller.display(),
+            receipt.app_id
+        );
+        for (name, value) in [
+            ("DisplayName", receipt.name.clone()),
+            ("DisplayVersion", receipt.version.to_string()),
+            ("Publisher", receipt.publisher.clone()),
+            (
+                "InstallLocation",
+                receipt.install_root.to_string_lossy().into_owned(),
+            ),
+            ("UninstallString", command.clone()),
+            ("QuietUninstallString", command),
+        ] {
+            key.set_value(name, &value).map_err(registry_error)?;
+        }
+        for (name, value) in [
+            (
+                "EstimatedSize",
+                (receipt.estimated_size / 1024).min(u32::MAX as u64) as u32,
+            ),
+            ("NoModify", 1),
+            ("NoRepair", 1),
+        ] {
+            key.set_value(name, &value).map_err(registry_error)?;
+        }
+    }
+    transaction.commit().map_err(registry_error)
+}
+
 pub fn launch_application(
     root: &Path,
     executable: &str,

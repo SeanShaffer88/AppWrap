@@ -1383,6 +1383,7 @@ fn install_request(parsed: &Parsed, installer: &str) -> Result<InstallRequest> {
         update: parsed.flags.contains("silent-update"),
         simulate: parsed.flags.contains("simulate") || parsed.flags.contains("dry-run"),
         resume: parsed.flags.contains("resume"),
+        retained_evidence: parsed.options.get("retained-evidence").map(PathBuf::from),
         launch: !parsed.flags.contains("no-launch"),
         no_launch: parsed.flags.contains("no-launch"),
         verbose: parsed.flags.contains("verbose"),
@@ -1480,6 +1481,7 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                     "lines",
                     "name",
                     "template-version",
+                    "retained-evidence",
                     "previous",
                 ]
                 .contains(&name)
