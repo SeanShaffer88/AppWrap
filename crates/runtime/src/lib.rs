@@ -10,6 +10,8 @@ pub mod model;
 pub mod platform;
 pub mod plugin_host;
 pub mod policy;
+#[cfg(test)]
+mod retained_directory;
 pub mod sink;
 pub mod transaction;
 mod uninstall_ownership;
