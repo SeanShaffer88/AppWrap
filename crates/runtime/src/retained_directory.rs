@@ -5,7 +5,7 @@
 //! remove a root. A later retained-only transaction needs a separate checked
 //! receipt and handle-bound writes and recovery.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
@@ -22,6 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 const MAX_ENTRIES: usize = 18;
 const MAX_DEPTH: usize = 48;
 const MAX_PILOT_PAYLOAD: usize = 1024 * 1024;
+const MAX_PILOT_FILES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EntryKind {
@@ -139,7 +140,7 @@ impl RetainedDirectoryProof {
             ancestors.push(HeldEntry::open(path, EntryKind::Directory)?);
         }
         let mut entries = BTreeMap::new();
-        for (name, kind) in Self::list(root, approved, None)? {
+        for (name, kind) in Self::list(root, approved, &BTreeSet::new())? {
             entries.insert(name.clone(), HeldEntry::open(&root.join(name), kind)?);
         }
         let proof = Self {
@@ -154,10 +155,10 @@ impl RetainedDirectoryProof {
     fn list(
         root: &Path,
         approved: &BTreeMap<String, EntryKind>,
-        created_name: Option<&str>,
+        created_names: &BTreeSet<&str>,
     ) -> Result<BTreeMap<String, EntryKind>> {
         let mut seen = BTreeMap::new();
-        let mut saw_created = false;
+        let mut saw_created = BTreeSet::new();
         for row in fs::read_dir(root).context(root)? {
             let name = row
                 .context(root)?
@@ -166,11 +167,10 @@ impl RetainedDirectoryProof {
                 .map_err(|_| refuse("a retained name is not valid Unicode"))?;
             // The name originates from a single directory entry and is
             // matched exactly. Do not take a path from an uninstall receipt.
-            if created_name == Some(name.as_str()) {
-                if saw_created {
+            if let Some(&expected) = created_names.get(name.as_str()) {
+                if !saw_created.insert(expected) {
                     return Err(refuse("the new file name appeared twice"));
                 }
-                saw_created = true;
                 continue;
             }
             if seen.len() >= MAX_ENTRIES {
@@ -183,20 +183,20 @@ impl RetainedDirectoryProof {
                 return Err(refuse("the retained folder contains duplicate entries"));
             }
         }
-        if &seen != approved || saw_created != created_name.is_some() {
+        if &seen != approved || &saw_created != created_names {
             return Err(refuse("a retained entry is missing"));
         }
         Ok(seen)
     }
 
     fn recheck(&self, approved: &BTreeMap<String, EntryKind>) -> Result<()> {
-        self.recheck_with_created(approved, None)
+        self.recheck_with_created(approved, &BTreeSet::new())
     }
 
     fn recheck_with_created(
         &self,
         approved: &BTreeMap<String, EntryKind>,
-        created_name: Option<&str>,
+        created_names: &BTreeSet<&str>,
     ) -> Result<()> {
         if approved.len() != self.entries.len() {
             return Err(refuse("the approved retained set changed"));
@@ -204,7 +204,7 @@ impl RetainedDirectoryProof {
         for entry in &self.ancestors {
             entry.recheck()?;
         }
-        for (name, kind) in Self::list(&self.root, approved, created_name)? {
+        for (name, kind) in Self::list(&self.root, approved, created_names)? {
             let entry = self
                 .entries
                 .get(&name)
@@ -224,17 +224,29 @@ enum CreatePoint {
     AfterWrite,
 }
 
-/// A deliberately single-file, memory-only trial. The only journal entry
-/// is the exclusive handle returned by CREATE_NEW. No durable recovery is
-/// implied, and this function is not used by the installed application.
-fn add_one_payload(
-    proof: &RetainedDirectoryProof,
+type SignedFile = crate::uninstall_ownership::SignedFile;
+
+struct PilotPayload<'a> {
+    name: &'a str,
+    contents: &'a [u8],
+    signed: SignedFile,
+}
+
+struct HeldPayload {
+    path: PathBuf,
+    file: File,
+    identity: Option<Identity>,
+}
+
+fn validate_payload(
     approved: &BTreeMap<String, EntryKind>,
-    name: &str,
-    contents: &[u8],
-    signed: crate::uninstall_ownership::SignedFile,
-    mut hook: impl FnMut(CreatePoint) -> Result<()>,
+    payload: &PilotPayload<'_>,
 ) -> Result<()> {
+    let PilotPayload {
+        name,
+        contents,
+        signed,
+    } = payload;
     let upper = name
         .split('.')
         .next()
@@ -262,72 +274,157 @@ fn add_one_payload(
             "the pilot payload name, size, or digest is unsupported",
         ));
     }
-    proof.recheck(approved)?;
-    hook(CreatePoint::BeforeCreate)?;
-    // The retained pointers are still held. Files appearing before this
-    // recheck are refused, and CREATE_NEW atomically refuses a name collision.
-    proof.recheck(approved)?;
-    hook(CreatePoint::BeforeOpen)?;
-    let path = proof.root.join(name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .access_mode(FILE_WRITE_DATA | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE | DELETE)
-        .create_new(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&path)
-        .context(&path)?;
+    Ok(())
+}
 
-    let result = (|| {
-        let created = HeldEntry::inspect(&file, EntryKind::CreatedFile, &path)?;
-        hook(CreatePoint::AfterCreate)?;
-        file.write_all(contents).context(&path)?;
-        file.sync_all().context(&path)?;
-        hook(CreatePoint::AfterWrite)?;
-        proof.recheck_with_created(approved, Some(name))?;
-        if HeldEntry::inspect(&file, EntryKind::CreatedFile, &path)? != created {
-            return Err(refuse("the new payload entry changed identity"));
+#[cfg(test)]
+fn add_one_payload(
+    proof: &RetainedDirectoryProof,
+    approved: &BTreeMap<String, EntryKind>,
+    name: &str,
+    contents: &[u8],
+    signed: SignedFile,
+    mut hook: impl FnMut(CreatePoint) -> Result<()>,
+) -> Result<()> {
+    add_payload_batch(
+        proof,
+        approved,
+        &[PilotPayload {
+            name,
+            contents,
+            signed,
+        }],
+        |_, point| hook(point),
+    )
+}
+
+/// Test-only, process-local transaction. The original root is never a
+/// rollback target. Handles stay exclusive until the whole batch passes.
+fn add_payload_batch(
+    proof: &RetainedDirectoryProof,
+    approved: &BTreeMap<String, EntryKind>,
+    payloads: &[PilotPayload<'_>],
+    mut hook: impl FnMut(usize, CreatePoint) -> Result<()>,
+) -> Result<()> {
+    if payloads.is_empty() || payloads.len() > MAX_PILOT_FILES {
+        return Err(refuse("the pilot payload count is unsupported"));
+    }
+    let mut seen = BTreeSet::new();
+    for payload in payloads {
+        validate_payload(approved, payload)?;
+        if !seen.insert(payload.name.to_ascii_lowercase()) {
+            return Err(refuse("the pilot contains duplicate payload names"));
         }
-        let mut readback = Vec::new();
-        file.seek(SeekFrom::Start(0)).context(&path)?;
-        (&mut file)
-            .take(signed.size + 1)
-            .read_to_end(&mut readback)
-            .context(&path)?;
-        if readback.len() as u64 != signed.size
-            || appwrap_core::integrity::sha256(&readback) != signed.sha256
-        {
-            return Err(refuse("the new payload bytes do not match"));
+    }
+
+    let mut active_names = BTreeSet::new();
+    let mut journal = Vec::<HeldPayload>::with_capacity(payloads.len());
+    let result = (|| {
+        for (index, payload) in payloads.iter().enumerate() {
+            proof.recheck_with_created(approved, &active_names)?;
+            hook(index, CreatePoint::BeforeCreate)?;
+            proof.recheck_with_created(approved, &active_names)?;
+            hook(index, CreatePoint::BeforeOpen)?;
+            let path = proof.root.join(payload.name);
+            let file = OpenOptions::new()
+                .write(true)
+                .access_mode(
+                    FILE_WRITE_DATA | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE | DELETE,
+                )
+                .create_new(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+                .context(&path)?;
+            // Keep the exact new handle even if its first inspection fails.
+            // Without a recorded identity, cleanup refuses to delete it.
+            journal.push(HeldPayload {
+                path,
+                file,
+                identity: None,
+            });
+            active_names.insert(payload.name);
+            let entry = journal.last_mut().expect("a file was just created");
+            let identity = HeldEntry::inspect(&entry.file, EntryKind::CreatedFile, &entry.path)?;
+            entry.identity = Some(identity);
+            hook(index, CreatePoint::AfterCreate)?;
+            entry
+                .file
+                .write_all(payload.contents)
+                .context(&entry.path)?;
+            entry.file.sync_all().context(&entry.path)?;
+            hook(index, CreatePoint::AfterWrite)?;
+            proof.recheck_with_created(approved, &active_names)?;
+            if HeldEntry::inspect(&entry.file, EntryKind::CreatedFile, &entry.path)? != identity {
+                return Err(refuse("a new payload entry changed identity"));
+            }
+            let mut readback = Vec::new();
+            entry.file.seek(SeekFrom::Start(0)).context(&entry.path)?;
+            (&mut entry.file)
+                .take(payload.signed.size + 1)
+                .read_to_end(&mut readback)
+                .context(&entry.path)?;
+            if readback.len() as u64 != payload.signed.size
+                || appwrap_core::integrity::sha256(&readback) != payload.signed.sha256
+            {
+                return Err(refuse("the new payload bytes do not match"));
+            }
+        }
+        proof.recheck_with_created(approved, &active_names)?;
+        for entry in &journal {
+            if Some(HeldEntry::inspect(
+                &entry.file,
+                EntryKind::CreatedFile,
+                &entry.path,
+            )?) != entry.identity
+            {
+                return Err(refuse("a new payload entry changed identity"));
+            }
         }
         Ok(())
     })();
+
     if let Err(original) = result {
-        // Never reopen or delete by path. Refuse cleanup if the exclusive
-        // handle stopped representing an ordinary one-link file. If a
-        // process dies, its handle is lost and this code cannot recover it.
-        let remove = (|| {
-            HeldEntry::inspect(&file, EntryKind::CreatedFile, &path)?;
-            let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-            let status = unsafe {
-                SetFileInformationByHandle(
-                    file.as_raw_handle(),
-                    FileDispositionInfo,
-                    (&disposition as *const FILE_DISPOSITION_INFO).cast(),
-                    std::mem::size_of_val(&disposition) as u32,
-                )
-            };
-            if status == 0 {
-                return Err(std::io::Error::last_os_error()).context(&path);
+        let mut issues = Vec::new();
+        while let Some(entry) = journal.pop() {
+            if let Err(error) = remove_held_payload(&entry) {
+                issues.push(error.to_string());
             }
-            Ok(())
-        })();
-        drop(file);
-        return Err(match remove {
-            Ok(()) => original,
-            Err(cleanup) => Error::message(format!(
-                "{original}; new-file cleanup incomplete: {cleanup}"
-            )),
+        }
+        return Err(if issues.is_empty() {
+            original
+        } else {
+            Error::message(format!(
+                "{original}; new-file cleanup incomplete: {}",
+                issues.join("; ")
+            ))
         });
+    }
+    Ok(())
+}
+
+fn remove_held_payload(entry: &HeldPayload) -> Result<()> {
+    // Never reopen a path. If the process loses the handle, this routine
+    // cannot act on that entry.
+    if Some(HeldEntry::inspect(
+        &entry.file,
+        EntryKind::CreatedFile,
+        &entry.path,
+    )?) != entry.identity
+    {
+        return Err(refuse("the rollback file identity is unverified"));
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    let status = unsafe {
+        SetFileInformationByHandle(
+            entry.file.as_raw_handle(),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    };
+    if status == 0 {
+        return Err(std::io::Error::last_os_error()).context(&entry.path);
     }
     Ok(())
 }
@@ -383,6 +480,7 @@ mod tests {
             let _ = fs::remove_dir(custom);
             let _ = fs::remove_file(app.join("late.txt"));
             let _ = fs::remove_file(app.join("payload.exe"));
+            let _ = fs::remove_file(app.join("extra.dat"));
             let _ = fs::remove_file(app.join("install.json"));
             let _ = fs::remove_file(app.join("data"));
             let _ = fs::remove_dir(app.join("data"));
@@ -638,5 +736,100 @@ mod tests {
             b"user"
         );
         assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+    }
+    fn batch() -> [PilotPayload<'static>; 2] {
+        [
+            PilotPayload {
+                name: "payload.exe",
+                contents: b"app",
+                signed: signed(b"app"),
+            },
+            PilotPayload {
+                name: "extra.dat",
+                contents: b"more",
+                signed: signed(b"more"),
+            },
+        ]
+    }
+
+    #[test]
+    fn batch_keeps_both_verified_files_on_success() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let keep = approved();
+        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        add_payload_batch(&proof, &keep, &batch(), |_, _| Ok(())).unwrap();
+        assert_eq!(fs::read(app.join("payload.exe")).unwrap(), b"app");
+        assert_eq!(fs::read(app.join("extra.dat")).unwrap(), b"more");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+    }
+
+    #[test]
+    fn batch_validates_every_file_before_creating_any() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let keep = approved();
+        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        for duplicate in [true, false] {
+            let mut inputs = batch();
+            if duplicate {
+                inputs[1].name = "PAYLOAD.exe";
+            } else {
+                inputs[1].signed = signed(b"bad bytes");
+            }
+            assert!(add_payload_batch(&proof, &keep, &inputs, |_, _| {
+                panic!("invalid batch reached the creation loop")
+            })
+            .is_err());
+            proof.recheck(&keep).unwrap();
+        }
+    }
+
+    #[test]
+    fn batch_rolls_back_both_held_files_on_second_write_failure() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let keep = approved();
+        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        let result = add_payload_batch(&proof, &keep, &batch(), |i, point| {
+            if i == 1 && point == CreatePoint::AfterWrite {
+                return Err(refuse("injected second write failure"));
+            }
+            Ok(())
+        });
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("injected second write failure"));
+        proof.recheck(&keep).unwrap();
+        assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+    }
+
+    #[test]
+    fn batch_keeps_a_late_collision_and_removes_only_the_first_held_file() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let keep = approved();
+        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        let result = add_payload_batch(&proof, &keep, &batch(), |i, point| {
+            if i == 1 && point == CreatePoint::BeforeOpen {
+                fs::write(app.join("extra.dat"), b"foreign").unwrap();
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(!app.join("payload.exe").exists());
+        assert_eq!(fs::read(app.join("extra.dat")).unwrap(), b"foreign");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
     }
 }

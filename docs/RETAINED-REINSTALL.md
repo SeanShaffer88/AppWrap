@@ -13,13 +13,19 @@ additional hard links. A native test proves that a late unknown file stops
 the recheck and remains intact. The proof is not a lock on creating new files
 in the root.
 
-A second test-only check writes one small top-level payload with a reviewed
-name, size, and digest. Windows creates it only if the name is free. The check
-keeps its new file handle, verifies the written bytes, and uses only that
-handle for rollback. The tests inject failure before creation and after
-writing, add a file with the same name just before creation, and add a late
-unknown file. The new payload is the only file eligible for rollback. Existing
-file contents remain unchanged.
+The test-only transaction accepts up to eight small top-level payload
+files. It checks each name, size, and digest before it creates any file.
+It rejects duplicate names regardless of case. Windows creates each file
+only if its name is free. The transaction keeps the exact file handles
+until it verifies the complete batch. On failure, it works backward
+through those handles. It does not reopen a path for removal.
+
+The tests verify a successful two-file batch, a bad second entry, a
+failure after the second write, and a late collision at the second name.
+The failure rolls back only files created in that run. A late foreign
+file, retained marker, and user data stay unchanged. This is not a
+persistent journal and does not recover after the process exits.
+
 Run the native tests with:
 
     cargo test --locked -p appwrap-runtime retained_directory
