@@ -43,25 +43,38 @@ async function setLanguage(language) {
   document.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n, node.textContent); });
 }
 
-function setTheme(name = 'classic') {
-  // Classic Desktop is the single built-in look; custom themes come from files.
+const themeTokens = {
+  surface: '--surface', surface_raised: '--surface-raised', surface_sunken: '--surface-sunken',
+  text: '--text', text_muted: '--text-muted', border: '--border', accent: '--accent',
+  accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger',
+};
+
+function resetBuiltInAppearance() {
   document.getElementById('custom-theme-style')?.remove();
   state.currentTheme = 'classic';
-  document.documentElement.dataset.theme = 'classic';
+  const root = document.documentElement;
+  root.dataset.theme = 'classic';
+  for (const token of Object.values(themeTokens)) root.style.removeProperty(token);
+  root.style.removeProperty('--system-accent');
+  window.AppWrapTheme?.setMode('system');
+}
+
+function setTheme() {
+  resetBuiltInAppearance();
   try { localStorage.removeItem('appwrap.theme'); } catch { /* storage is optional */ }
 }
 
 function applyCustomTheme(theme) {
-  document.getElementById('custom-theme-style')?.remove();
   const tokens = theme.tokens || theme;
-  const allowed = ['surface', 'surface_raised', 'surface_sunken', 'text', 'text_muted', 'border', 'accent', 'accent_text', 'success', 'warning', 'danger'];
-  const names = { surface: '--surface', surface_raised: '--surface-raised', surface_sunken: '--surface-sunken', text: '--text', text_muted: '--text-muted', border: '--border', accent: '--accent', accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger' };
-  for (const key of allowed) {
+  for (const key of Object.keys(themeTokens)) {
     const value = tokens[key];
     if (typeof value !== 'string' || !/^(#[0-9a-f]{3,8}|[a-z]{3,30})$/i.test(value)) throw new Error(`Invalid color token: ${key}`);
-    document.documentElement.style.setProperty(names[key], value);
   }
-  document.documentElement.style.colorScheme = theme.mode === 'dark' ? 'dark' : 'light';
+  resetBuiltInAppearance();
+  const root = document.documentElement;
+  for (const [key, name] of Object.entries(themeTokens)) root.style.setProperty(name, tokens[key]);
+  root.dataset.theme = 'custom-json';
+  window.AppWrapTheme?.setMode(theme.mode === 'dark' ? 'dark' : 'light');
   state.currentTheme = theme.name || 'custom';
   try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
 }
@@ -69,16 +82,20 @@ function applyCustomTheme(theme) {
 function restoreTheme() {
   try {
     const saved = localStorage.getItem('appwrap.theme');
-    if (!saved) return setTheme('classic');
+    if (!saved) return setTheme();
     if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
-    setTheme('classic');
-  } catch { setTheme('classic'); }
+    setTheme();
+  } catch { setTheme(); }
 }
 
 async function applySystemAppearance() {
   try {
     const appearance = await invoke('system_appearance');
-    if (appearance.accent) document.documentElement.style.setProperty('--accent', appearance.accent);
+    // Never replace a custom JSON accent or use a system color as the
+    // foreground, action-button fill, or keyboard-focus indicator.
+    if (/^#[0-9a-f]{6}$/i.test(appearance.accent || '')) {
+      document.documentElement.style.setProperty('--system-accent', appearance.accent);
+    }
   } catch { /* compiler mode tolerates browsers */ }
 }
 
@@ -353,6 +370,8 @@ async function loadFile(id) {
 }
 
 async function showCompiler() {
+  restoreTheme();
+  void applySystemAppearance();
   document.body.dataset.mode = 'compiler';
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
@@ -379,6 +398,11 @@ async function showInstaller(pkg) {
   $('compiler-view').hidden = true;
   $('installer-view').hidden = false;
   const manifest = pkg.manifest;
+  // Local Studio overrides do not travel into a generated package window.
+  // Keep legacy theme names and asset settings as metadata.
+  resetBuiltInAppearance();
+  window.AppWrapTheme?.setMode(manifest.theme?.mode);
+  if (manifest.theme?.use_system_accent !== false) void applySystemAppearance();
   $('installer-name').textContent = manifest.package.name;
   $('installer-version').textContent = manifest.package.version;
   $('installer-title').textContent = manifest.package.name;
@@ -989,14 +1013,13 @@ async function initWindowChrome() {
 }
 
 async function boot() {
-  restoreTheme();
   initMenuBar();
   initDialogs();
   $('language').value = state.currentLanguage;
 
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
-    catch (error) { toast(errorMessage(error), true); setTheme(state.currentTheme === 'custom' ? 'classic' : state.currentTheme); }
+    catch (error) { toast(errorMessage(error), true); }
   });
   $('theme-css').addEventListener('change', async () => {
     try {
@@ -1078,7 +1101,6 @@ async function boot() {
   });
   const listen = globalThis.__TAURI__?.event?.listen;
   if (listen) await listen('install://event', (event) => updateHealth(event.payload));
-  void applySystemAppearance().catch(() => {});
   try {
     const mode = await invoke('app_mode');
     if (mode === 'installer') await showInstaller(await invoke('load_package'));
