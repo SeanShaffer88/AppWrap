@@ -452,10 +452,10 @@ async fn rollback_installer(
     let version = appwrap_core::Version::parse(&version).map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         rollback_to(
-            &loaded.manifest.package.id,
+            &loaded,
             loaded.manifest.install.default_scope,
-            &loaded.manifest.package.version,
             &version,
+            &[],
             dry_run,
             &TauriSink::new(app),
         )

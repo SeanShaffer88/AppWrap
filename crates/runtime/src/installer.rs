@@ -34,7 +34,7 @@ use crate::platform;
 use crate::policy;
 use crate::sink::{from_mode, write_json_atomic, ExecutionMode, InstallerExecutor, ProcessOutcome};
 use crate::transaction::{self, IntegrationSnapshot};
-use crate::{backup_metadata, install_journal, migration};
+use crate::{backup_metadata, install_journal, manual_rollback, migration};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UninstallSummary {
@@ -418,7 +418,26 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             &paths.state.join("integration-before.json"),
         )?;
         if let Some(backup) = &root_backup {
-            backup_metadata::save(executor.as_ref(), backup, &snapshot)?;
+            let predecessor = if loaded.trusted && !request.resume && migration_adoption.is_none() {
+                match (previous_receipt.as_ref(), native_receipt_bytes.as_deref()) {
+                    (Some(receipt), Some(bytes)) => {
+                        let mut pins = request.trusted_keys.clone();
+                        pins.push(overlay.public_key.to_bytes());
+                        manual_rollback::capture_predecessor(
+                            executor.as_ref(),
+                            &paths,
+                            backup,
+                            receipt,
+                            bytes,
+                            &pins,
+                        )?
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            backup_metadata::save(executor.as_ref(), backup, &snapshot, predecessor)?;
         }
         Ok(snapshot)
     });
@@ -1423,94 +1442,27 @@ pub fn list_rollback_versions(
 }
 
 pub fn rollback_to(
-    app_id: &str,
+    loaded: &LoadedInstaller,
     scope: InstallScope,
-    current: &Version,
     target: &Version,
+    trusted_keys: &[[u8; 32]],
     dry_run: bool,
     sink: &dyn EventSink,
 ) -> Result<()> {
-    let executor = from_mode(ExecutionMode::for_request(dry_run));
-    executor.set_step("rollback");
     if dry_run {
         sink.emit(InstallEvent::Log {
             level: "warning".into(),
             message: DRY_RUN_BANNER.into(),
         });
     }
-    if target >= current {
-        return Err(Error::Validation(
-            "rollback target must be older than the installed version".into(),
-        ));
-    }
-    let paths = InstallPaths::resolve(scope, app_id, None, current)?;
-    // Backups are copied back into the install root; secure them first.
-    executor.secure_state(&paths)?;
-    let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
-    let source = paths.version_backup(target);
-    install_journal::reject_linked_path(&source)?;
-    if !source.is_dir() {
-        return Err(Error::message(
-            "the requested rollback version is not available locally",
-        ));
-    }
-    let mut paths = paths;
-    install_journal::reject_linked_path(&paths.receipt())?;
-    let mut receipt: InstallReceipt =
-        policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
-            .ok_or_else(|| Error::message("installation receipt not found"))?;
-    paths.root = receipt.install_root.clone();
-    install_journal::reject_linked_path(&paths.root)?;
-    // Prove the metadata belongs to this backup before closing an app or
-    // touching its files. Pending or invalid new metadata cannot fall back.
-    let snapshot = backup_metadata::load(&source)?;
-    if receipt.scope != scope.label()
-        || !snapshot.arp.as_ref().is_some_and(|prior| {
-            prior.app_id == app_id
-                && prior.scope == scope.label()
-                && prior.install_root == paths.root
-                && install_journal::same_recorded_version(&prior.version, target)
-        })
-    {
-        return Err(Error::Validation(
-            "The version backup does not match this installation. AppWrap did not start rollback."
-                .into(),
-        ));
-    }
-    let installer = std::env::current_exe().map_err(|source| Error::Io {
-        path: PathBuf::from("current_exe"),
-        source,
-    })?;
-    let loaded = load_installer(&installer, &[])?;
-    if let Some(executable) = &loaded.manifest.package.main_executable {
-        executor.stop_application_processes(executable, &paths.root)?;
-    }
-    let failed = paths.state.join("rollback-failed");
-    if failed.exists() {
-        executor.remove_dir_all(&failed)?;
-    }
-    if paths.root.exists() {
-        executor.rename(&paths.root, &failed)?;
-    }
-    if let Err(error) = executor.copy_tree(&source, &paths.root) {
-        if paths.root.exists() {
-            let _ = executor.remove_dir_all(&paths.root);
-        }
-        let _ = executor.rename(&failed, &paths.root);
-        return Err(error);
-    }
-    snapshot.restore(executor.as_ref())?;
-    receipt.version = target.clone();
-    receipt.previous_version = Some(current.clone());
-    receipt.rollback_available = false;
-    write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
-    executor.register_arp(&receipt)?;
-    if failed.exists() {
-        let _ = executor.remove_dir_all(&failed);
-    }
+    manual_rollback::restore(loaded, scope, target, trusted_keys, dry_run)?;
     sink.emit(InstallEvent::Log {
         level: "info".into(),
-        message: format!("Rolled back to {target}"),
+        message: if dry_run {
+            format!("Verified the rollback plan for {target}")
+        } else {
+            format!("Rolled back to {target}")
+        },
     });
     Ok(())
 }
@@ -1705,14 +1657,7 @@ pub fn run_finish_action(
             let previous = versions
                 .last()
                 .ok_or_else(|| Error::message("no previous version is available for rollback"))?;
-            rollback_to(
-                &loaded.manifest.package.id,
-                scope,
-                version,
-                previous,
-                dry_run,
-                sink,
-            )?;
+            rollback_to(loaded, scope, previous, &[], dry_run, sink)?;
         }
         FinishAction::Custom { action, .. } => {
             let custom = loaded

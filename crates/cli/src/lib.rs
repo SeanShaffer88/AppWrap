@@ -437,7 +437,8 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
         }
         "rollback" => {
             let action = positional(parsed, 0)?;
-            let loaded = load_installer(positional(parsed, 1)?, &trusted_keys(parsed)?)?;
+            let keys = trusted_keys(parsed)?;
+            let loaded = load_installer(positional(parsed, 1)?, &keys)?;
             let scope = loaded.manifest.install.default_scope;
             match action {
                 "list" => {
@@ -461,18 +462,20 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                 }
                 "to" => {
                     let version = Version::parse(positional(parsed, 2)?)?;
-                    rollback_to(
-                        &loaded.manifest.package.id,
-                        scope,
-                        &loaded.manifest.package.version,
-                        &version,
-                        parsed.flags.contains("dry-run"),
-                        logger,
-                    )?;
+                    let dry_run = parsed.flags.contains("dry-run");
+                    rollback_to(&loaded, scope, &version, &keys, dry_run, logger)?;
                     print_output(
                         parsed,
-                        &serde_json::json!({ "rolled_back": version }),
-                        &format!("Rolled back to {version}\n"),
+                        &if dry_run {
+                            serde_json::json!({ "planned_rollback": version, "dry_run": true })
+                        } else {
+                            serde_json::json!({ "rolled_back": version })
+                        },
+                        &if dry_run {
+                            format!("Verified the rollback plan for {version}\n")
+                        } else {
+                            format!("Rolled back to {version}\n")
+                        },
                     );
                 }
                 _ => return Err(Error::message("rollback requires 'list' or 'to'")),
