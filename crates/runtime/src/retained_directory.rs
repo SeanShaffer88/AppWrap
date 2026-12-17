@@ -221,6 +221,7 @@ enum CreatePoint {
     BeforeCreate,
     BeforeOpen,
     AfterCreate,
+    AfterPrefix,
     AfterWrite,
 }
 
@@ -348,10 +349,13 @@ fn add_payload_batch(
             let identity = HeldEntry::inspect(&entry.file, EntryKind::CreatedFile, &entry.path)?;
             entry.identity = Some(identity);
             hook(index, CreatePoint::AfterCreate)?;
-            entry
-                .file
-                .write_all(payload.contents)
-                .context(&entry.path)?;
+            let (prefix, suffix) = payload.contents.split_at(payload.contents.len() / 2);
+            entry.file.write_all(prefix).context(&entry.path)?;
+            // This flush creates a reproducible partial file for the subprocess
+            // test. It is not a promise of persistence across power loss.
+            entry.file.sync_all().context(&entry.path)?;
+            hook(index, CreatePoint::AfterPrefix)?;
+            entry.file.write_all(suffix).context(&entry.path)?;
             entry.file.sync_all().context(&entry.path)?;
             hook(index, CreatePoint::AfterWrite)?;
             proof.recheck_with_created(approved, &active_names)?;
@@ -831,5 +835,108 @@ mod tests {
             fs::read(app.join("data/custom/untouched")).unwrap(),
             b"user"
         );
+    }
+    const WORKER_CASE: &str = "APPWRAP_TEST_RETAINED_EXIT_CASE";
+    const WORKER_FIXTURE: &str = "APPWRAP_TEST_RETAINED_EXIT_FIXTURE";
+    const WORKER_EXIT: i32 = 73;
+
+    #[test]
+    fn retained_batch_interruption_worker() {
+        let Ok(case) = std::env::var(WORKER_CASE) else {
+            return;
+        };
+        let stop = match case.as_str() {
+            "empty" => CreatePoint::AfterCreate,
+            "partial" => CreatePoint::AfterPrefix,
+            "complete" => CreatePoint::AfterWrite,
+            _ => panic!("unknown test checkpoint"),
+        };
+        // Accept only the disposable fixture format under the OS temp folder.
+        // A path supplied by the caller is not accepted.
+        let name = std::env::var(WORKER_FIXTURE).unwrap();
+        let suffix = name.strip_prefix("appwrap-held-retention-").unwrap();
+        let (pid, timestamp) = suffix.split_once('-').unwrap();
+        assert!(pid.parse::<u32>().is_ok() && timestamp.parse::<u128>().is_ok());
+        let app = std::env::temp_dir().join(name).join("app");
+        let keep = approved();
+        let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+        add_payload_batch(&proof, &keep, &batch(), |index, point| {
+            if index == 1 && point == stop {
+                // Stop the child process without unwinding the stack. Windows
+                // closes its file handles, but the batch rollback never runs.
+                std::process::exit(WORKER_EXIT);
+            }
+            Ok(())
+        })
+        .unwrap();
+        panic!("the child did not reach the interruption checkpoint");
+    }
+
+    #[test]
+    fn fresh_attempt_keeps_files_after_real_worker_exit() {
+        let test_exe = std::env::current_exe().unwrap();
+        for (case, expected) in [
+            ("empty", b"".as_slice()),
+            ("partial", b"mo".as_slice()),
+            ("complete", b"more".as_slice()),
+        ] {
+            let fixture = Fixture::new();
+            let app = fixture.root();
+            let before = HeldEntry::open(&app, EntryKind::Directory)
+                .unwrap()
+                .identity;
+            let result = std::process::Command::new(&test_exe)
+                .args([
+                    "--exact",
+                    "retained_directory::tests::retained_batch_interruption_worker",
+                ])
+                .env(WORKER_CASE, case)
+                .env(WORKER_FIXTURE, fixture.0.file_name().unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.code(),
+                Some(WORKER_EXIT),
+                "{case}: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            let payloads = [("payload.exe", b"app".as_slice()), ("extra.dat", expected)];
+            let ids = payloads.map(|(name, _)| {
+                HeldEntry::open(&app.join(name), EntryKind::CreatedFile)
+                    .unwrap()
+                    .identity
+            });
+            let err = RetainedDirectoryProof::hold(&app, &app, &approved())
+                .err()
+                .expect("unproven files must stop the next attempt");
+            assert!(err.to_string().contains("unknown entry"));
+            assert_eq!(
+                HeldEntry::open(&app, EntryKind::Directory)
+                    .unwrap()
+                    .identity,
+                before
+            );
+            for ((name, contents), id) in payloads.into_iter().zip(ids) {
+                let path = app.join(name);
+                assert_eq!(fs::read(&path).unwrap(), contents);
+                assert_eq!(
+                    HeldEntry::open(&path, EntryKind::CreatedFile)
+                        .unwrap()
+                        .identity,
+                    id
+                );
+            }
+            assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+            assert_eq!(
+                fs::read(app.join("data/custom/untouched")).unwrap(),
+                b"user"
+            );
+        }
     }
 }

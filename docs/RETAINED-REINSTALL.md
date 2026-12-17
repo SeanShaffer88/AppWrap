@@ -37,6 +37,17 @@ the file to the attempt, it refuses all three and leaves the files in place.
 This does not test a process crash or power loss. A file name and matching
 bytes do not prove ownership.
 
+## Real worker interruption
+
+A separate Windows test process runs the two-file batch, then exits
+without running the rollback. Three runs stop after it creates the
+second file, after it flushes part of that file, and after it flushes
+the complete file. The next attempt refuses each state and preserves
+the file identities, payload bytes, retained marker, and user data.
+
+This proves refusal after process exit. It does not prove automatic
+recovery, an actual installer process crash, or power-loss recovery.
+
 ## Test-only removal record
 
 `cargo test --locked -p appwrap-core retained_removal_record` verifies a
