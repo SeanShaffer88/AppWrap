@@ -16,7 +16,7 @@ class Control {
   classList = { toggle() {} };
 }
 
-function fixture() {
+function fixture({ installError } = {}) {
   const calls = [];
   const nodes = new Map();
   const transient = ['install-directory', 'launch-after', 'verbose-install'];
@@ -44,6 +44,7 @@ function fixture() {
     window: {},
     __TAURI__: { core: { invoke: async (command,args) => {
       calls.push([command, JSON.parse(JSON.stringify(args))]);
+      if (command === 'start_install' && installError) throw new Error(installError);
       return { success: true, installedFiles: args.request?.simulate ? 0 : 1 };
     } } },
     draw: (step, request, verbose) => {
@@ -56,7 +57,7 @@ function fixture() {
         scopes = ['per_user','per_machine'].map((value) => new Control({ value }));
       }
       if (step === 'ready') nodes.set('verbose-install', new Control({ checked: verbose }));
-      buttons = ({ welcome: ['next','simulate'], components: ['next'], path: ['next'], ready: ['back','install'] }[step] ?? [])
+      buttons = ({ welcome: ['next','simulate','cancel'], components: ['next'], path: ['next'], ready: ['back','install'], finish: ['finish'] }[step] ?? [])
         .map((action) => new Control({ dataset: { action } }));
     },
   });
@@ -71,6 +72,7 @@ function fixture() {
   const click = (action) => buttons.find((button) => button.dataset.action === action).click();
   return {
     show, click, calls, nodes,
+    view: () => vm.runInContext('({step:state.step,busy:state.busy,html:renderFinish()})', context),
     selectScope: (i) => scopes[i].change(),
     addApproval: (id) => approved.push({ dataset: { approveAction: id } }),
   };
@@ -135,4 +137,27 @@ test('scope change updates an untouched default and preserves an explicit path',
     assert.equal(request.scope,'per_machine');
     assert.equal(request.installRoot,useCustom ? 'E:\\Alternate' : 'C:\\Program Files\\demo');
   }
+});
+test('a failed install can be closed and does not claim rollback', async () => {
+  const failure = 'The publisher <key> is not pinned.';
+  const f = fixture({ installError: failure });
+  await f.show();
+  await toPath(f);
+  await f.click('next');
+  await f.click('install');
+  const view = f.view();
+  assert.equal(view.step, 'finish');
+  assert.equal(view.busy, false);
+  assert.match(view.html, /Installation failed/);
+  assert.match(view.html, /publisher &lt;key&gt; is not pinned/);
+  assert.doesNotMatch(view.html, /rolled back|Rollback|Launch the application now/);
+  await f.click('finish');
+  assert.equal(f.calls.at(-1)[0], 'close_installer_window');
+});
+
+test('Cancel on the welcome page uses the same native close command', async () => {
+  const f = fixture();
+  await f.show();
+  await f.click('cancel');
+  assert.equal(f.calls.at(-1)[0], 'close_installer_window');
 });

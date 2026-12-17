@@ -28,6 +28,7 @@ mod studio;
 #[derive(Default)]
 struct UiState {
     last_summary: Mutex<Option<InstallSummary>>,
+    install_transaction: Mutex<()>,
     /// Verified overlay reader cached for the process lifetime so repeated
     /// asset reads (branding, license) do not re-authenticate the archive.
     assets: Mutex<Option<ArchiveReader>>,
@@ -382,8 +383,13 @@ async fn start_install(
     state: State<'_, UiState>,
 ) -> std::result::Result<InstallSummary, String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let window_state = app.state::<UiState>();
+        let _transaction = window_state
+            .install_transaction
+            .try_lock()
+            .map_err(|_| "An installation is already in progress.".to_string())?;
         let request = bind_installer(request)?;
-        install(request, &TauriSink::new(app)).map_err(|error| error.to_string())
+        install(request, &TauriSink::new(app.clone())).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -392,6 +398,18 @@ async fn start_install(
         .lock()
         .map_err(|_| "UI state lock poisoned")? = Some(result.clone());
     Ok(result)
+}
+
+#[tauri::command]
+fn close_installer_window(
+    window: tauri::WebviewWindow,
+    state: State<'_, UiState>,
+) -> std::result::Result<(), String> {
+    let _idle = state
+        .install_transaction
+        .try_lock()
+        .map_err(|_| "Wait for the installation to finish before closing Setup.".to_string())?;
+    window.close().map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -613,6 +631,7 @@ pub fn run() {
             read_asset,
             preview_install,
             start_install,
+            close_installer_window,
             last_summary,
             installer_update,
             apply_installer_update,
