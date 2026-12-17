@@ -302,6 +302,19 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             .map_or((None, None), |(receipt, bytes)| {
                 (Some(receipt), Some(bytes))
             });
+    let legacy_registration = if let Some(candidate) = &migration_adoption {
+        if native_receipt.is_some() {
+            return Err(Error::Validation(
+                "Both a legacy installation and an AppWrap receipt exist. No migration was attempted.".into(),
+            ));
+        }
+        Some(crate::migration_registration::LegacyRegistration::capture(
+            candidate,
+            &loaded.manifest.package.id,
+        )?)
+    } else {
+        None
+    };
     let previous_version = native_receipt
         .as_ref()
         .map(|receipt| receipt.version.clone());
@@ -505,7 +518,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             scope,
             &shortcuts,
             &paths.state.join("ShortcutBackup"),
-            previous_receipt.clone(),
+            if legacy_registration.is_some() {
+                None
+            } else {
+                previous_receipt.clone()
+            },
         )
         .and_then(|snapshot| {
             snapshot.save(
@@ -559,6 +576,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     let mut completed_actions = Vec::new();
     let mut receipt_committed = false;
+    let mut migration_receipt_bytes = None;
+    let mut installed_registration = None;
+    let mut registration_attempted = false;
     let result = (|| -> Result<InstallSummary> {
         let installed = install_files(
             executor.as_ref(),
@@ -636,7 +656,15 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             license_accepted: request.license_accepted
                 || !loaded.manifest.package.license.require_acceptance,
         };
+        if legacy_registration.is_some() {
+            migration_receipt_bytes =
+                Some(serde_json::to_vec_pretty(&receipt).map_err(Error::from)?);
+        }
+        registration_attempted = true;
         executor.register_arp(&receipt)?;
+        if let Some(legacy) = &legacy_registration {
+            installed_registration = Some(legacy.installed_entry()?);
+        }
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
         receipt_committed = true;
         // The AppWrap entry is now registered and the receipt written. Only
@@ -645,6 +673,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         // here rolls the whole adoption back to the pre-migration backup;
         // the old copy and its uninstaller stay usable.
         if let Some(candidate) = &migration_adoption {
+            if let Some(legacy) = &legacy_registration {
+                legacy.unchanged()?;
+            }
             migration::finalize_adoption(executor.as_ref(), candidate, &paths.state, sink)?;
         }
         journal.stage = JournalStage::Complete;
@@ -728,6 +759,33 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 ) {
                     rollback_failures
                         .push(format!("rollback action '{}': {recovery}", action.name));
+                }
+            }
+        }
+        if let Some(legacy) = &legacy_registration {
+            if let Err(error) = legacy.restore() {
+                rollback_failures.push(format!(
+                    "restore exact CrimsonInstall registration: {error}"
+                ));
+            } else if registration_attempted {
+                if let Err(error) = legacy.remove_installed_entry(installed_registration.as_ref()) {
+                    rollback_failures.push(format!("remove failed AppWrap registration: {error}"));
+                } else if let Some(bytes) = &migration_receipt_bytes {
+                    let receipt = paths.receipt();
+                    let remove_owned_receipt = || -> Result<()> {
+                        install_journal::reject_linked_path(&receipt)?;
+                        match fs::read(&receipt) {
+                            Ok(current) if &current == bytes => executor.remove_file(&receipt),
+                            Ok(_) => Err(Error::Integrity(
+                                "The AppWrap receipt changed during migration; it was left untouched.".into(),
+                            )),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                            Err(error) => Err(error).context(&receipt),
+                        }
+                    };
+                    if let Err(error) = remove_owned_receipt() {
+                        rollback_failures.push(format!("remove failed AppWrap receipt: {error}"));
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@ mod backup_metadata;
 mod install_journal;
 pub mod installer;
 pub mod migration;
+mod migration_registration;
 pub mod model;
 pub mod platform;
 pub mod plugin_host;
