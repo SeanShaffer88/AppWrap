@@ -191,6 +191,10 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/test/shortcuts-rollback-combined'
         shell: pwsh
         run: ./scripts/test-production-shortcut-rollback-qualification.ps1 -Executable ./target/release/appwrap.exe
+      - name: Production Start Menu rollback and later upgrade
+        if: github.ref != 'refs/heads/test/shortcuts-rollback-combined'
+        shell: pwsh
+        run: ./scripts/test-stock-shortcut-rollback.ps1 -Executable ./target/release/appwrap.exe
       - name: Build portable job fixture
         shell: pwsh
         run: rustc --edition=2021 -O scripts/fixtures/portable-job-fixture.rs -o "$env:RUNNER_TEMP/portable-job-fixture.exe"

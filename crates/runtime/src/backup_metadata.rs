@@ -25,6 +25,8 @@ struct Metadata<T> {
 pub(crate) struct PredecessorProof {
     pub(crate) receipt_sha256: [u8; 32],
     pub(crate) uninstall_sha256: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shortcut: Option<crate::shortcut_rollback::LinkIdentity>,
 }
 
 pub(crate) fn metadata_dir(backup: &Path) -> Result<PathBuf> {

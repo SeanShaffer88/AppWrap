@@ -11,6 +11,7 @@ pub mod model;
 pub mod platform;
 pub mod plugin_host;
 pub mod policy;
+mod shortcut_rollback;
 pub mod sink;
 pub mod transaction;
 pub mod webview;

@@ -811,7 +811,7 @@ fn valid_shortcut_name(name: &str) -> bool {
         })
 }
 
-fn shortcut_local_path(path: &Path) -> Result<PathBuf> {
+pub(crate) fn shortcut_local_path(path: &Path) -> Result<PathBuf> {
     let mut parts = path.components();
     let drive = match parts.next() {
         Some(Component::Prefix(prefix)) => prefix.kind(),
