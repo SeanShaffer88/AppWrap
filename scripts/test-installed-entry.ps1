@@ -131,6 +131,19 @@ try {
     if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $expectedUninstaller -Algorithm SHA256).Hash) {
         throw 'The registered uninstaller differs from the signed package selected for installation.'
     }
+    $identityRefusal = '*not the recorded uninstaller for this installation*No files were removed*'
+    $installedBefore = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
+    $receiptIdentityBefore = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
+    $registeredHash = (Get-FileHash -LiteralPath $expectedUninstaller -Algorithm SHA256).Hash
+    # A Setup download is not the installed removal entry. Check normal
+    # misplaced commands with the same package and a same-version rebuild.
+    foreach ($package in @($setup, $rebuilt)) {
+        $null = Invoke-FixtureCli $package @('uninstall', '--app-id', $id, '--scope', 'user', '--silent') -ExpectedRefusal $identityRefusal
+        if ((Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash -ne $installedBefore -or (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -ne $receiptIdentityBefore -or (Get-ItemProperty -LiteralPath $uninstallKey).UninstallString -ne $expectedCommand -or (Get-FileHash -LiteralPath $expectedUninstaller -Algorithm SHA256).Hash -ne $registeredHash) {
+            throw 'A refused removal changed a file, receipt or Installed Apps entry.'
+        }
+    }
+    Write-Output 'Hosted Windows package identity passed: only the recorded removal entry can remove this install.'
     $userFile = Join-Path $install 'user-notes.txt'
     [IO.File]::WriteAllText($userFile, 'This file did not come from the package.')
     $receiptBefore = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash

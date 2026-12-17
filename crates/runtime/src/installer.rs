@@ -63,7 +63,14 @@ pub fn load_installer_with_reader(
     path: impl AsRef<Path>,
     trusted_keys: &[[u8; 32]],
 ) -> Result<(LoadedInstaller, ArchiveReader)> {
-    let path = path.as_ref();
+    let (loaded, reader, _) = load_verified_installer(path.as_ref(), trusted_keys)?;
+    Ok((loaded, reader))
+}
+
+fn load_verified_installer(
+    path: &Path,
+    trusted_keys: &[[u8; 32]],
+) -> Result<(LoadedInstaller, ArchiveReader, OverlayInfo)> {
     let overlay = read_overlay(path)?;
     let reader = ArchiveReader::open_overlay(path, &overlay)?;
     let manifest = reader.manifest().clone();
@@ -77,10 +84,11 @@ pub fn load_installer_with_reader(
             path: path.to_path_buf(),
             manifest,
             trusted,
-            key_id: overlay.key_id,
+            key_id: overlay.key_id.clone(),
             public_key: hex::encode(overlay.public_key.to_bytes()),
         },
         reader,
+        overlay,
     ))
 }
 
@@ -1248,7 +1256,7 @@ pub fn uninstall(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let (loaded, reader) = load_installer_with_reader(&installer, &[])?;
+    let (loaded, reader, overlay) = load_verified_installer(&installer, &[])?;
     if loaded.manifest.package.id != app_id {
         return Err(Error::Validation(
             "uninstall app id does not match this installer".into(),
@@ -1275,6 +1283,7 @@ pub fn uninstall(
             "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
         ));
     }
+    verify_registered_uninstaller(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
     validate_removal_root(&paths.root)?;
     if loaded
         .manifest
@@ -1875,6 +1884,49 @@ fn stop_for_update(
     Ok(())
 }
 
+fn registered_uninstaller_path(state: &Path, overlay: &OverlayInfo) -> PathBuf {
+    // A same-version rebuild is a different package, even with the same
+    // signing key. The signed message includes runtime, archive, and manifest.
+    let mut identity = overlay.signature_message();
+    identity.extend_from_slice(overlay.public_key.as_bytes());
+    identity.extend_from_slice(&overlay.signature.to_bytes());
+    identity.extend_from_slice(overlay.key_id.as_bytes());
+    let hash = appwrap_core::integrity::sha256(&identity);
+    state.join(format!("uninstall-{}.exe", hex::encode(&hash[..16])))
+}
+
+fn verify_registered_uninstaller(
+    running: &Path,
+    state: &Path,
+    recorded: &Path,
+    overlay: &OverlayInfo,
+) -> Result<()> {
+    let refuse = || {
+        Error::Validation(
+            "This is not the recorded uninstaller for this installation. Use Installed Apps to remove it. No files were removed."
+                .into(),
+        )
+    };
+    let expected = registered_uninstaller_path(state, overlay);
+    // Never resolve an arbitrary path supplied by a receipt. The expected
+    // image derives from the default state directory and the verified package.
+    if recorded != expected {
+        return Err(refuse());
+    }
+    let state_meta = fs::symlink_metadata(state).map_err(|_| refuse())?;
+    let entry = fs::symlink_metadata(&expected).map_err(|_| refuse())?;
+    if !state_meta.is_dir()
+        || crate::uninstall_ownership::is_reparse(&state_meta)
+        || !entry.is_file()
+        || crate::uninstall_ownership::is_reparse(&entry)
+        || fs::canonicalize(running).map_err(|_| refuse())?
+            != fs::canonicalize(&expected).map_err(|_| refuse())?
+    {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
 fn ensure_uninstaller(
     executor: &dyn InstallerExecutor,
     state: &Path,
@@ -1882,14 +1934,8 @@ fn ensure_uninstaller(
     expected: &OverlayInfo,
 ) -> Result<PathBuf> {
     // Keep the prior receipt's image intact even for a same-version rebuild.
-    // The hashes cover the runtime, archive, and manifest. Reuse only after
-    // checking the complete signed identity, not merely the file name.
-    let mut identity = expected.signature_message();
-    identity.extend_from_slice(expected.public_key.as_bytes());
-    identity.extend_from_slice(&expected.signature.to_bytes());
-    identity.extend_from_slice(expected.key_id.as_bytes());
-    let hash = appwrap_core::integrity::sha256(&identity);
-    let destination = state.join(format!("uninstall-{}.exe", hex::encode(&hash[..16])));
+    // Reuse only after checking the complete signed identity.
+    let destination = registered_uninstaller_path(state, expected);
     if executor.mode().is_dry_run() {
         executor.copy_file(installer, &destination)?;
         return Ok(destination);
