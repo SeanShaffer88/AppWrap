@@ -13,6 +13,13 @@ additional hard links. A native test proves that a late unknown file stops
 the recheck and remains intact. The proof is not a lock on creating new files
 in the root.
 
+A second test-only check writes one small top-level payload with a reviewed
+name, size, and digest. Windows creates it only if the name is free. The check
+keeps its new file handle, verifies the written bytes, and uses only that
+handle for rollback. The tests inject failure before creation and after
+writing, add a file with the same name just before creation, and add a late
+unknown file. The new payload is the only file eligible for rollback. Existing
+file contents remain unchanged.
 Run the native tests with:
 
     cargo test --locked -p appwrap-runtime retained_directory
@@ -35,4 +42,4 @@ Before using this check in a live installation:
    installer workflow until those checks pass.
 
 This source change does not write or trust a removal record, install an
-application, or qualify rollback and recovery.
+application, qualify live rollback, or recover after a process stops.
