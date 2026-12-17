@@ -1166,6 +1166,17 @@ pub fn remove_arp(app_id: &str, scope: InstallScope) -> Result<()> {
     Ok(())
 }
 
+/// Check the entire per-user entry, not just an optional registry value.
+pub(crate) fn user_arp_absent(app_id: &str) -> Result<bool> {
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{app_id}");
+    match root.open_subkey(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(registry_error(error)),
+    }
+}
+
 pub fn launch_application(
     root: &Path,
     executable: &str,

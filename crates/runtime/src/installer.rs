@@ -58,6 +58,17 @@ pub struct UninstallSummary {
     pub retained_state: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleanup_warnings: Vec<String>,
+    /// Local diagnostic only. An exported copy cannot authorize writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_removal: Option<RetainedRemovalEvidence>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedRemovalEvidence {
+    schema: u32,
+    package_archive_sha256: String,
+    location: serde_json::Value,
 }
 
 pub fn load_installer(
@@ -1608,6 +1619,15 @@ fn uninstall_inner(
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
+    let retained_probe = (!executor.mode().is_dry_run() && !preserved_user_entries.is_empty())
+        .then(|| {
+            crate::retained_directory::RemovalObservation::begin(
+                &paths.root,
+                &receipt.install_root,
+                &preserved_user_entries,
+                &retention,
+            )
+        });
     // Unverified uninstall actions were refused above. No staging directory
     // is needed to remove the verified inventory.
     for shortcut in &loaded.manifest.install.shortcuts {
@@ -1673,13 +1693,39 @@ fn uninstall_inner(
         executor.remove_empty_dir(&directory)?;
     }
     executor.remove_arp(app_id, scope)?;
-    let (mut retained_state, cleanup_warnings) = cleanup_uninstall_state(
+    let (mut retained_state, mut cleanup_warnings) = cleanup_uninstall_state(
         executor.as_ref(),
         &paths,
         &reader,
         &receipt_identity,
         journal_identity.as_ref(),
     )?;
+    let retained_removal = match retained_probe.map(|probe| {
+        let probe = probe?;
+        for path in [paths.receipt(), paths.journal()] {
+            transaction::validate_no_links(&path)?;
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context(path),
+                Ok(_) => return Err(Error::Validation("Active installer state remains.".into())),
+            }
+        }
+        if !platform::user_arp_absent(app_id)? {
+            return Err(Error::Validation("Installed Apps entry remains.".into()));
+        }
+        Ok::<_, Error>(RetainedRemovalEvidence {
+            schema: 1,
+            package_archive_sha256: hex::encode(overlay.archive_hash),
+            location: probe.finish()?,
+        })
+    }) {
+        Some(Ok(evidence)) => Some(evidence),
+        Some(Err(error)) => {
+            cleanup_warnings.push(format!("Retained folder verification unavailable: {error}"));
+            None
+        }
+        None => None,
+    };
     for warning in &cleanup_warnings {
         sink.emit(InstallEvent::Log {
             level: "warning".into(),
@@ -1718,6 +1764,7 @@ fn uninstall_inner(
         planned_actions: executor.planned_actions(),
         retained_state,
         cleanup_warnings,
+        retained_removal,
     })
 }
 

@@ -1,38 +1,48 @@
 //! Windows retained-folder admission proof, independent of installation.
 //!
-//! This prerequisite is exercised in native tests only. Do not use it to
+//! Uninstall uses this module to observe retained entries. Do not use it to
 //! enter the general installer: that path can still back up or recursively
 //! remove a root. A later retained-only transaction needs a separate checked
 //! receipt and handle-bound writes and recovery.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
+#[cfg(test)]
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::{Component, Path, PathBuf};
 
 use appwrap_core::{error::IoContext, Error, Result};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_WRITE_DATA, SYNCHRONIZE,
+    FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+    FILE_WRITE_DATA, SYNCHRONIZE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
 };
 
 const MAX_ENTRIES: usize = 18;
 const MAX_DEPTH: usize = 48;
+#[cfg(test)]
 const MAX_PILOT_PAYLOAD: usize = 1024 * 1024;
+#[cfg(test)]
 const MAX_PILOT_FILES: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 enum EntryKind {
     Directory,
     LegacyFile,
+    #[cfg(test)]
     CreatedFile,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 struct Identity {
     volume: u32,
     index: u64,
@@ -106,7 +116,8 @@ struct RetainedDirectoryProof {
 
 // This is the filesystem part of the binding, not a receipt or authority.
 // Always obtain it from live handles and independently approved entry names.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RetainedObservation {
     exact_default_root: PathBuf,
     parent: Identity,
@@ -145,6 +156,7 @@ impl RetainedDirectoryProof {
         })
     }
 
+    #[cfg(test)]
     fn hold_matching(
         root: &Path,
         exact_default_root: &Path,
@@ -160,7 +172,18 @@ impl RetainedDirectoryProof {
         Ok(proof)
     }
 
+    #[cfg(test)]
     fn hold(
+        root: &Path,
+        exact_default_root: &Path,
+        approved: &BTreeMap<String, EntryKind>,
+    ) -> Result<Self> {
+        let proof = Self::hold_entries(root, exact_default_root, approved)?;
+        proof.recheck(approved)?;
+        Ok(proof)
+    }
+
+    fn hold_entries(
         root: &Path,
         exact_default_root: &Path,
         approved: &BTreeMap<String, EntryKind>,
@@ -196,16 +219,14 @@ impl RetainedDirectoryProof {
             ancestors.push(HeldEntry::open(path, EntryKind::Directory)?);
         }
         let mut entries = BTreeMap::new();
-        for (name, kind) in Self::list(root, approved, &BTreeSet::new())? {
-            entries.insert(name.clone(), HeldEntry::open(&root.join(name), kind)?);
+        for (name, kind) in approved {
+            entries.insert(name.clone(), HeldEntry::open(&root.join(name), *kind)?);
         }
-        let proof = Self {
+        Ok(Self {
             root: root.to_owned(),
             ancestors,
             entries,
-        };
-        proof.recheck(approved)?;
-        Ok(proof)
+        })
     }
 
     fn list(
@@ -272,6 +293,49 @@ impl RetainedDirectoryProof {
     }
 }
 
+/// Handles span the real removal. Exported evidence is diagnostic only.
+pub(crate) struct RemovalObservation {
+    proof: RetainedDirectoryProof,
+    approved: BTreeMap<String, EntryKind>,
+}
+
+impl RemovalObservation {
+    pub(crate) fn begin(
+        root: &Path,
+        default_root: &Path,
+        retained: &[PathBuf],
+        declared: &crate::uninstall_ownership::Retention,
+    ) -> Result<Self> {
+        let mut approved = BTreeMap::new();
+        for entry in retained {
+            let name = entry
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|_| entry.parent() == Some(root))
+                .ok_or_else(|| refuse("a retained entry is not an immediate child"))?;
+            let lower = name.to_ascii_lowercase();
+            let kind = match (
+                declared.directories.contains(&lower),
+                declared.legacy_files.contains(&lower),
+            ) {
+                (true, false) => EntryKind::Directory,
+                (false, true) => EntryKind::LegacyFile,
+                _ => return Err(refuse("a retained entry has no unique declaration")),
+            };
+            if approved.insert(name.to_owned(), kind).is_some() {
+                return Err(refuse("a retained entry is duplicated"));
+            }
+        }
+        let proof = RetainedDirectoryProof::hold_entries(root, default_root, &approved)?;
+        Ok(Self { proof, approved })
+    }
+
+    pub(crate) fn finish(self) -> Result<serde_json::Value> {
+        Ok(serde_json::to_value(self.proof.observe(&self.approved)?)?)
+    }
+}
+
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CreatePoint {
     BeforeCreate,
@@ -281,20 +345,24 @@ enum CreatePoint {
     AfterWrite,
 }
 
+#[cfg(test)]
 type SignedFile = crate::uninstall_ownership::SignedFile;
 
+#[cfg(test)]
 struct PilotPayload<'a> {
     name: &'a str,
     contents: &'a [u8],
     signed: SignedFile,
 }
 
+#[cfg(test)]
 struct HeldPayload {
     path: PathBuf,
     file: File,
     identity: Option<Identity>,
 }
 
+#[cfg(test)]
 fn validate_payload(
     approved: &BTreeMap<String, EntryKind>,
     payload: &PilotPayload<'_>,
@@ -314,6 +382,7 @@ fn validate_payload(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_leaf(approved: &BTreeMap<String, EntryKind>, name: &str) -> Result<()> {
     let upper = name
         .split('.')
@@ -363,6 +432,7 @@ fn add_one_payload(
 
 /// Test-only, process-local transaction. The original root is never a
 /// rollback target. Handles stay exclusive until the whole batch passes.
+#[cfg(test)]
 fn add_payload_batch(
     proof: &RetainedDirectoryProof,
     approved: &BTreeMap<String, EntryKind>,
@@ -393,6 +463,7 @@ fn add_payload_batch(
     )
 }
 
+#[cfg(test)]
 fn create_verified_batch(
     proof: &RetainedDirectoryProof,
     approved: &BTreeMap<String, EntryKind>,
@@ -505,6 +576,7 @@ fn create_verified_batch(
 
 /// Narrow test integration. Only an externally pinned package can supply
 /// the inventory. This does not issue removal records or commit registration.
+#[cfg(test)]
 fn add_signed_archive(
     proof: &RetainedDirectoryProof,
     approved: &BTreeMap<String, EntryKind>,
@@ -573,6 +645,7 @@ fn add_signed_archive(
     )
 }
 
+#[cfg(test)]
 fn remove_held_payload(entry: &HeldPayload) -> Result<()> {
     // Never reopen a path. If the process loses the handle, this routine
     // cannot act on that entry.
@@ -664,6 +737,32 @@ mod tests {
             ("data".into(), EntryKind::Directory),
             ("install.json".into(), EntryKind::LegacyFile),
         ])
+    }
+
+    #[test]
+    fn removal_observes_the_same_retained_entries_only_after_payload_is_gone() {
+        use crate::uninstall_ownership::Retention;
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let kept = [app.join("data"), app.join("install.json")];
+        let declared = Retention {
+            directories: BTreeSet::from(["data".into()]),
+            legacy_files: BTreeSet::from(["install.json".into()]),
+        };
+        let payload = app.join("payload.exe");
+        fs::write(&payload, b"owned payload").unwrap();
+        let early = RemovalObservation::begin(&app, &app, &kept, &declared).unwrap();
+        assert!(early.finish().is_err());
+        let completed = RemovalObservation::begin(&app, &app, &kept, &declared).unwrap();
+        fs::remove_file(&payload).unwrap();
+        let result = completed.finish().unwrap();
+        assert_eq!(result["entries"].as_object().unwrap().len(), 2);
+        assert_eq!(result["entries"]["data"][0], "directory");
+        assert_eq!(result["entries"]["install.json"][0], "legacyFile");
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
     }
 
     #[test]
