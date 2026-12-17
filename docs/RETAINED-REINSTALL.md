@@ -24,6 +24,13 @@ Run the native tests with:
 
     cargo test --locked -p appwrap-runtime retained_directory
 
+A fresh admission test also checks three simulated interruption states.
+It closes the old handles, then tries the retained folder with an empty,
+partial, or complete payload file. Without a trustworthy record that binds
+the file to the attempt, it refuses all three and leaves the files in place.
+This does not test a process crash or power loss. A file name and matching
+bytes do not prove ownership.
+
 ## Test-only removal record
 
 `cargo test --locked -p appwrap-core retained_removal_record` verifies a

@@ -560,6 +560,58 @@ mod tests {
     }
 
     #[test]
+    fn fresh_admission_keeps_an_unreceipted_incomplete_or_complete_payload() {
+        // Construct both persistent states directly. We do not kill a real
+        // installer, and no handles from the previous attempt remain open.
+        for bytes in [b"".as_slice(), b"te".as_slice(), b"test".as_slice()] {
+            let fixture = Fixture::new();
+            let app = fixture.root();
+            let keep = approved();
+            let residue = app.join("payload.exe");
+            let root_identity = {
+                let proof = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+                let identity = proof.ancestors.last().unwrap().identity;
+                let mut file = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&residue)
+                    .unwrap();
+                file.write_all(bytes).unwrap();
+                file.sync_all().unwrap();
+                identity
+            };
+            let before = HeldEntry::open(&residue, EntryKind::CreatedFile)
+                .unwrap()
+                .identity;
+
+            // A familiar name, even with expected bytes, cannot establish
+            // prior ownership. The next attempt must leave it in place.
+            let err = RetainedDirectoryProof::hold(&app, &app, &keep)
+                .err()
+                .expect("unreceipted residue must stop admission");
+            assert!(err.to_string().contains("unknown entry"));
+            assert_eq!(
+                HeldEntry::open(&residue, EntryKind::CreatedFile)
+                    .unwrap()
+                    .identity,
+                before
+            );
+            assert_eq!(
+                HeldEntry::open(&app, EntryKind::Directory)
+                    .unwrap()
+                    .identity,
+                root_identity
+            );
+            assert_eq!(fs::read(&residue).unwrap(), bytes);
+            assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+            assert_eq!(
+                fs::read(app.join("data/custom/untouched")).unwrap(),
+                b"user"
+            );
+        }
+    }
+
+    #[test]
     fn a_late_unknown_entry_stays_when_the_held_new_file_is_rolled_back() {
         let fixture = Fixture::new();
         let app = fixture.root();
