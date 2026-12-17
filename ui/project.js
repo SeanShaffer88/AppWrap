@@ -156,7 +156,7 @@
   async function save() {
     if (!desktop()) { downloadCopy(); return false; }
     if (!project.path) return saveAs();
-    return writeProject(project.path, project.kind || 'project', project.fingerprint, false);
+    return writeProject(project.path, project.kind || 'project', project.fingerprint);
   }
 
   async function saveAs() {
@@ -174,11 +174,11 @@
       }
       kind = 'manifest';
     }
-    // Windows already asked before replacing an existing file.
-    return writeProject(path, kind, null, true);
+    // Selecting a path grants no overwrite permission.
+    return writeProject(path, kind, null);
   }
 
-  async function writeProject(path, kind, expected, overwriteChanged) {
+  async function writeProject(path, kind, expected) {
     if (project.saving) return false;
     clearTimeout(draftTimer);
     const snapshot = clone(collect());
@@ -188,7 +188,7 @@
     try {
       // A late autosave from before Save cannot recreate a stale draft.
       await writingDraft;
-      const receipt = await invoke('studio_save_project', { path, kind, project: snapshot, expected, overwriteChanged });
+      const receipt = await invoke('studio_save_project', { path, kind, project: snapshot, expected });
       if (project.draftId !== draftId) return false;
       if (project.storedDraftId) {
         await invoke('studio_discard_draft', { draftId: project.storedDraftId }).catch(() => {});
@@ -207,6 +207,7 @@
     } catch (error) {
       if (project.draftId !== draftId) return false;
       if (error?.kind === 'conflict') return resolveConflict(path, kind, error);
+      if (error?.kind === 'publication_conflict') return resolvePublicationConflict(error, draftId);
       toast(describeFailure(error), true);
       return false;
     } finally {
@@ -216,14 +217,29 @@
     }
   }
 
-  function resolveConflict(path, kind, error) {
+  function resolvePublicationConflict(error, draftId) {
     return new Promise((resolve) => {
-      choose('The project file changed', `${fileName(path)} changed or moved after you opened it. Your edits are not saved yet, and the file on disk has not been touched.`, [
+      choose('Check the project file', `${errorMessage(error)}. Your edits are still open. Compare the files before you save to the same path again.`, [
+        ['cancel', 'Keep editing', 'secondary'],
+        ['copy', 'Save as a copy', 'primary'],
+      ], async (choice) => {
+        if (project.draftId !== draftId) { resolve(false); return; }
+        if (choice === 'copy') resolve(await saveAs());
+        else { void writeDraft(); resolve(false); }
+      });
+    });
+  }
+
+  function resolveConflict(path, kind, error) {
+    const draftId = project.draftId;
+    return new Promise((resolve) => {
+      choose('The project file changed', `${fileName(path)} changed, appeared, or moved before Save completed. Your edits are still open, and the file on disk has not been touched.`, [
         ['cancel', 'Cancel', 'secondary'],
         ['copy', 'Save as a copy…', 'secondary'],
         ['overwrite', error.current ? 'Overwrite the file' : 'Save to the old path', 'primary danger'],
       ], async (choice) => {
-        if (choice === 'overwrite') resolve(await writeProject(path, kind, error.current, true));
+        if (project.draftId !== draftId) { resolve(false); return; }
+        if (choice === 'overwrite') resolve(await writeProject(path, kind, error.current));
         else if (choice === 'copy') resolve(await saveAs());
         else { void writeDraft(); resolve(false); }
       });

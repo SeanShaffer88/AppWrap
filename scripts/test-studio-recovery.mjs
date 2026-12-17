@@ -20,6 +20,7 @@ function studio(overrides = {}) {
   const nodes = new Map();
   const messages = [];
   const calls = [];
+  const choices = [];
   const events = {};
   const host = {
     'studio_open_project': ({ path }) => ({
@@ -40,7 +41,23 @@ function studio(overrides = {}) {
   };
   const handlers = new Map();
   let timer = 0;
+  const modal = {
+    innerHTML: '',
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() {
+      const click = new Map();
+      const buttons = [...this.innerHTML.matchAll(/data-choice="([^"]+)"/g)].map(([, choice]) => ({
+        dataset: { choice },
+        addEventListener(_event, handler) { click.set(choice, handler); },
+      }));
+      choices.push({ decide(value) { assert.ok(click.has(value)); click.get(value)(); } });
+      return buttons;
+    },
+  };
   const get = (id) => {
+    if (id === 'modal-root') return modal;
     if (!nodes.has(id)) nodes.set(id, { value: id === 'manifest-format' ? 'toml' : '', classList: { toggle() {} }, addEventListener() {} });
     return nodes.get(id);
   };
@@ -52,6 +69,7 @@ function studio(overrides = {}) {
     state: { busy: false },
     clone: (v) => JSON.parse(JSON.stringify(v)),
     toast: (text) => messages.push(text),
+    escapeHtml: (text) => text,
     errorMessage: (error) => error.message || String(error),
     console: { warn() {} },
     setTimeout: (fn) => { handlers.set(++timer, fn); return timer; },
@@ -63,7 +81,7 @@ function studio(overrides = {}) {
   };
   vm.runInNewContext(script, context, { filename: 'project.js' });
   return {
-    project: context.window.AppWrapProject, get, calls, messages, events,
+    project: context.window.AppWrapProject, get, calls, choices, messages, events,
     edit(text) { get('manifest-editor').value = text; context.window.AppWrapProject.markDirty(); },
     runTimer() { const queued = [...handlers]; handlers.clear(); for (const [, fn] of queued) fn(); },
   };
@@ -139,4 +157,99 @@ test('Ctrl+S from the editor saves and never starts the compiler', async () => {
   assert.equal(consumed, 2);
   assert.deepEqual(app.calls.map((x) => x.command), ['studio_open_project', 'studio_save_project']);
   assert.equal(app.project.state.dirty, false);
+});
+
+
+test('Save As requests create-only publication before seeking overwrite approval', async () => {
+  const app = studio();
+  app.edit('new draft');
+  assert.equal(await app.project.save(), true);
+  const args = app.calls.find((call) => call.command === 'studio_save_project').args;
+  assert.equal(args.expected, null);
+  assert.equal(Object.hasOwn(args, 'overwriteChanged'), false);
+});
+
+
+
+test('a Save As conflict preserves the draft and approves only the reported file version', async () => {
+  const first = { ...fingerprint, sha256: 'b'.repeat(64) };
+  const newer = { ...fingerprint, sha256: 'c'.repeat(64) };
+  const saved = { ...fingerprint, sha256: 'd'.repeat(64) };
+  let attempts = 0;
+  const app = studio({
+    studio_save_project: (args) => {
+      attempts += 1;
+      if (attempts === 1) {
+        assert.equal(args.expected, null);
+        throw { kind: 'conflict', current: first };
+      }
+      if (attempts === 2) {
+        assert.equal(args.expected.sha256, first.sha256);
+        throw { kind: 'conflict', current: newer };
+      }
+      assert.equal(args.expected.sha256, newer.sha256);
+      return { path, kind: 'project', fingerprint: saved, savedAtMs: 1000, warnings: [] };
+    },
+  });
+  app.edit('keep my draft');
+  app.runTimer();
+  await tick();
+  const draft = app.calls.find((x) => x.command === 'studio_write_draft').args.draft;
+  const saving = app.project.save();
+  await tick();
+  assert.equal(app.choices.length, 1);
+  assert.equal(app.project.state.dirty, true);
+  assert.equal(app.calls.some((x) => x.command === 'studio_discard_draft'), false);
+
+  app.choices[0].decide('overwrite');
+  await tick();
+  assert.equal(app.choices.length, 2);
+  assert.equal(app.calls.some((x) => x.command === 'studio_discard_draft'), false);
+  app.choices[1].decide('overwrite');
+  assert.equal(await saving, true);
+  assert.equal(attempts, 3);
+  assert.equal(app.calls.find((x) => x.command === 'studio_discard_draft').args.draftId, draft.draftId);
+});
+
+test('a stale overwrite dialog cannot save a different project draft to the old path', async () => {
+  const app = studio({
+    studio_save_project: () => { throw { kind: 'conflict', current: fingerprint }; },
+  });
+  app.edit('draft for first path');
+  const pending = app.project.save();
+  await tick();
+  assert.equal(app.choices.length, 1);
+
+  await app.project.openPath('C:\\Fixture\\another.awproj');
+  app.edit('second project draft');
+  app.choices[0].decide('overwrite');
+  assert.equal(await pending, false);
+  assert.equal(app.calls.filter((x) => x.command === 'studio_save_project').length, 1);
+  assert.equal(app.project.state.dirty, true);
+  assert.equal(app.get('manifest-editor').value, 'second project draft');
+});
+
+test('an uncertain Windows replacement keeps the draft, shows the recovery path, and offers no overwrite', async () => {
+  const backup = 'C:\\Fixture\\.appwrap-recovery-fixture\\one.awproj';
+  const app = studio({
+    studio_save_project: () => {
+      throw { kind: 'publication_conflict', message: `The previous file is at ${backup}`, previousIntact: false };
+    },
+  });
+  await app.project.openPath(path);
+  app.edit('keep this edit');
+  app.runTimer();
+  await tick();
+  const pending = app.project.save();
+  await tick();
+  const markup = app.get('modal-root').innerHTML;
+  assert.ok(markup.includes(backup));
+  assert.match(markup, /Save as a copy/);
+  assert.doesNotMatch(markup, /data-choice="overwrite"/);
+  app.choices[0].decide('cancel');
+  assert.equal(await pending, false);
+  assert.equal(app.get('manifest-editor').value, 'keep this edit');
+  assert.equal(app.project.state.dirty, true);
+  assert.equal(app.calls.some((x) => x.command === 'studio_discard_draft'), false);
+  assert.equal(app.calls.filter((x) => x.command === 'studio_save_project').length, 1);
 });

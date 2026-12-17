@@ -154,16 +154,9 @@ pub async fn studio_save_project(
     kind: ProjectFileKind,
     project: StudioProject,
     expected: Option<appwrap_core::studio_project::Fingerprint>,
-    overwrite_changed: bool,
 ) -> Result<SaveReceipt, SaveFailure> {
     tauri::async_runtime::spawn_blocking(move || {
-        let receipt = project_store()?.save(
-            Path::new(&path),
-            kind,
-            &project,
-            expected.as_ref(),
-            overwrite_changed,
-        )?;
+        let receipt = project_store()?.save(Path::new(&path), kind, &project, expected.as_ref())?;
         if let Some(log) = appwrap_core::logging::default_log_path()
             .and_then(|path| appwrap_core::logging::RunLog::open(path).ok())
         {
@@ -226,8 +219,8 @@ fn join_failure(error: impl std::fmt::Display) -> SaveFailure {
     }
 }
 
-/// Native Save As dialog. Windows asks before replacing an existing file,
-/// so a confirmed choice may overwrite it.
+/// The native dialog selects a path only. Studio confirms replacement of the
+/// version it actually inspected, independently of the picker.
 #[tauri::command(rename_all = "camelCase")]
 pub fn choose_save_file(filter: String, default_name: String) -> Option<String> {
     let safe_filter = filter.replace('\'', "''");
@@ -248,7 +241,7 @@ Add-Type -AssemblyName System.Windows.Forms
 $dialog = New-Object System.Windows.Forms.SaveFileDialog
 $dialog.Filter = '{safe_filter}'
 $dialog.FileName = '{safe_name}'
-$dialog.OverwritePrompt = $true
+$dialog.OverwritePrompt = $false
 $dialog.AddExtension = $true
 if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $dialog.FileName }}
 "#
