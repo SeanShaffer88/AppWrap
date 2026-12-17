@@ -7,6 +7,7 @@
   <title>AppWrap Install Creator</title>
   <link rel="icon" href="icons/32x32.png" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="ribbon-progress.css" />
 </head>
 <body data-mode="compiler" data-layout="studio">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -597,7 +598,7 @@
         <div class="installer-content">
           <div id="installer-banner" class="installer-banner" role="img" aria-label="Application banner"></div>
           <div id="installer-step" class="installer-step"></div>
-          <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="Overall installation progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
+          <div id="health-dashboard" class="health-dashboard" hidden aria-labelledby="health-heading"><div class="health-heading"><h2 id="health-heading">Install health</h2><span id="health-level" class="health-level">Healthy</span></div><div class="health-metrics"><div><span class="metric-label">Elapsed</span><strong id="health-elapsed">0 s</strong></div><div><span class="metric-label">Throughput</span><strong id="health-throughput">0 MiB/s</strong></div><div><span class="metric-label">Files</span><strong id="health-files">0 / 0</strong></div><div><span class="metric-label">Data</span><strong id="health-bytes">0 MiB</strong></div></div><progress id="health-progress" max="100" value="0" aria-label="File transfer progress"></progress><ul id="health-events" class="health-events" aria-live="polite"></ul></div>
           <div id="installer-log" class="installer-log" hidden aria-labelledby="log-heading"><div class="log-heading"><h2 id="log-heading">Activity</h2><label class="check-row compact"><input id="verbose-log" type="checkbox" aria-label="Enable verbose activity logging" /> Verbose</label></div><pre id="log-output" tabindex="0" aria-label="Installer activity log"></pre></div>
         </div>
       </section>
@@ -680,5 +681,6 @@
   <noscript><div class="modal-backdrop"><div class="modal"><h2>JavaScript is required</h2><p>AppWrap’s local studio needs JavaScript. No account or network connection is required.</p></div></div></noscript>
 </body>
 <script src="studio.js"></script>
+<script src="ribbon-progress.js"></script>
 <script src="app.js"></script>
 </html>
