@@ -36,6 +36,23 @@ pub(crate) fn reject_linked_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A verified legacy predecessor can stand in for a native receipt only
+/// after rollback. Never use it to resume or admit a completed AppWrap attempt.
+pub(crate) fn receipt_for_retry<'a>(
+    journal: Option<&InstallJournal>,
+    native: Option<&'a InstallReceipt>,
+    verified_legacy: Option<&'a InstallReceipt>,
+    resume: bool,
+) -> Option<&'a InstallReceipt> {
+    native.or_else(|| {
+        if !resume && journal.is_some_and(|journal| journal.stage == JournalStage::RolledBack) {
+            verified_legacy
+        } else {
+            None
+        }
+    })
+}
+
 pub(crate) fn select_attempt(
     journal: Option<InstallJournal>,
     paths: &InstallPaths,
@@ -217,6 +234,24 @@ mod tests {
             InstallScope::PerUser,
             resume,
         )
+    }
+
+    #[test]
+    fn live_legacy_evidence_only_helps_a_matching_rolled_back_attempt() {
+        let directory = Fixture::new();
+        let paths = directory.paths();
+        fs::create_dir(&paths.root).unwrap();
+        let legacy = receipt(&paths);
+        let old = journal(&paths, JournalStage::RolledBack, 2, Some(1));
+        let proof = receipt_for_retry(Some(&old), None, Some(&legacy), false);
+        assert!(choose(&paths, old.clone(), proof, false).unwrap().is_none());
+        let wrong = journal(&paths, JournalStage::RolledBack, 2, Some(2));
+        let proof = receipt_for_retry(Some(&wrong), None, Some(&legacy), false);
+        assert!(choose(&paths, wrong, proof, false).is_err());
+        assert!(choose(&paths, old.clone(), None, false).is_err());
+        assert!(receipt_for_retry(Some(&old), None, Some(&legacy), true).is_none());
+        let complete = journal(&paths, JournalStage::Complete, 2, Some(1));
+        assert!(receipt_for_retry(Some(&complete), None, Some(&legacy), false).is_none());
     }
 
     #[test]

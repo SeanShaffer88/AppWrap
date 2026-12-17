@@ -315,13 +315,26 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     } else {
         None
     };
+    // A live legacy probe and captured registration, not a journal or an
+    // on-disk synthetic receipt, prove the predecessor of a rolled-back migration.
+    let verified_legacy_receipt = migration_adoption
+        .as_ref()
+        .map(|candidate| candidate.previous_receipt(&loaded.manifest.package.id));
     let previous_version = native_receipt
         .as_ref()
+        .or(verified_legacy_receipt.as_ref())
         .map(|receipt| receipt.version.clone());
-    let mut journal = install_journal::select_attempt(
-        InstallJournal::load(paths.journal())?,
-        &paths,
+    let existing_journal = InstallJournal::load(paths.journal())?;
+    let admission_receipt = install_journal::receipt_for_retry(
+        existing_journal.as_ref(),
         native_receipt.as_ref(),
+        verified_legacy_receipt.as_ref(),
+        request.resume,
+    );
+    let mut journal = install_journal::select_attempt(
+        existing_journal,
+        &paths,
+        admission_receipt,
         &loaded.manifest.package.id,
         &loaded.manifest.package.version,
         scope,
