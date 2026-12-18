@@ -204,6 +204,7 @@ mod tests {
         InstallReceipt {
             schema_version: 1,
             app_id: "fixture".into(),
+            namespaced_arp: false,
             name: "Fixture".into(),
             version: version(1),
             publisher: "Fixture owner".into(),

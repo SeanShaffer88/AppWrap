@@ -439,6 +439,9 @@ legend { padding: 0 6px; font-weight: 600; font-size: 11px; color: var(--text); 
 /* ───────────────────────── Appearance & Options pages ───────────────────────── */
 .window-panel { max-width: 760px; }
 .options-panel { max-width: 820px; }
+.destination-macros { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
+.destination-macros label { flex: 0 1 220px; min-width: 0; margin: 0; }
+.destination-macros select { width: 100%; }
 .options-panel label[for="install-dir"], .options-panel label[for="minimum-windows"] { max-width: 560px; }
 .theme-note { font-size: 11px; color: var(--text-muted); background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin: 0; }
 .theme-note strong { color: var(--text); }
@@ -810,6 +813,10 @@ body[data-mode="installer"] #main-content { overflow: auto; width: 100%; display
 .journey-screen h3 { font-size: 13px; margin: 0 0 10px; }
 .journey-screen ul { padding-left: 18px; }
 #journey-note { padding: 10px 14px 14px; }
+@media (max-width: 620px) {
+  .journey-layout { grid-template-columns: minmax(0, 1fr); }
+  .journey-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-right: 0; border-bottom: 1px solid var(--border); }
+}
 
 /* ───────────────────────── Responsive ───────────────────────── */
 @media (max-width: 1180px) {

@@ -1175,7 +1175,7 @@ impl InstallerExecutor for DryRunExecutor {
             "register_arp",
             format!(
                 "{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
-                receipt.app_id
+                receipt.arp_key_name()
             ),
             Some(format!("DisplayName {}", receipt.name)),
             None,

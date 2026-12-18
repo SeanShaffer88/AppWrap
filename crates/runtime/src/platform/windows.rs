@@ -1093,7 +1093,7 @@ pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<(
     } else {
         "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
     };
-    let path = format!("{base}\\{}", receipt.app_id);
+    let path = format!("{base}\\{}", receipt.arp_key_name());
     write_registry(
         scope,
         &path,
@@ -1141,6 +1141,52 @@ pub fn register_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<(
     )?;
     write_registry(scope, &path, "NoModify", &RegistryValue::DWord(1))?;
     write_registry(scope, &path, "NoRepair", &RegistryValue::DWord(1))?;
+    Ok(())
+}
+
+/// Before modifying a namespaced registration, require the registered
+/// identity to agree with the installed receipt. This check never repairs
+/// or replaces a missing or different Windows entry.
+pub(crate) fn verify_namespaced_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<()> {
+    if !receipt.namespaced_arp {
+        return Ok(());
+    }
+    let mismatch = || {
+        Error::Validation(
+        "The AppWrap Windows entry does not match this installation. No installation changes were made.".into()
+    )
+    };
+    if receipt.scope != "per-user" {
+        return Err(mismatch());
+    }
+    let path = format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
+        receipt.arp_key_name()
+    );
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(&path, KEY_READ | KEY_WOW64_64KEY)
+        .map_err(|_| mismatch())?;
+    let command = format!(
+        r#""{}" --cli uninstall --app-id {} --silent"#,
+        receipt.uninstaller.display(),
+        receipt.app_id
+    );
+    for (field, expected) in [
+        ("DisplayName", receipt.name.clone()),
+        ("DisplayVersion", receipt.version.to_string()),
+        ("Publisher", receipt.publisher.clone()),
+        (
+            "InstallLocation",
+            receipt.install_root.to_string_lossy().into_owned(),
+        ),
+        ("UninstallString", command.clone()),
+        ("QuietUninstallString", command),
+    ] {
+        let stored: String = key.get_value(field).map_err(|_| mismatch())?;
+        if stored != expected {
+            return Err(mismatch());
+        }
+    }
     Ok(())
 }
 
@@ -1201,7 +1247,7 @@ pub(crate) fn finish_retained_arp(
         .map_err(registry_error)?;
     {
         let (key, disposition) = parent
-            .create_subkey_transacted(&receipt.app_id, &transaction)
+            .create_subkey_transacted(receipt.arp_key_name(), &transaction)
             .map_err(registry_error)?;
         let command = format!(
             r#""{}" --cli uninstall --app-id {} --silent"#,

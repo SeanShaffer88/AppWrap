@@ -149,7 +149,12 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     } else {
         reject_pending(&paths)?;
         require_absent(&paths.receipt())?;
-        if !platform::user_arp_absent(&package.id)? {
+        if !platform::user_arp_absent(&package.id)?
+            || !platform::user_arp_absent(&appwrap_core::journal::uninstall_key_name(
+                &package.id,
+                true,
+            ))?
+        {
             return Err(unsupported());
         }
         SystemTime::now()
@@ -188,6 +193,14 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     let receipt = InstallReceipt {
         schema_version: 1,
         app_id: package.id.clone(),
+        namespaced_arp: !retention.legacy_files.is_empty()
+            && manifest
+                .migration
+                .crimson_install
+                .as_ref()
+                .is_some_and(|declaration| {
+                    declaration.program_name.eq_ignore_ascii_case(&package.id)
+                }),
         name: package.name.clone(),
         version: package.version.clone(),
         publisher: package.publisher.clone(),

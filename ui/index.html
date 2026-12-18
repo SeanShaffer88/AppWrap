@@ -286,8 +286,10 @@
           <!-- ─────────── Installation Options ─────────── -->
           <section class="tab-page" id="options-step" role="tabpanel" aria-labelledby="tab-options" hidden>
             <section class="panel options-panel" aria-labelledby="install-dir-heading">
-              <div class="panel-heading"><div><h2 id="install-dir-heading">Installation directory</h2><p>Defaults used the first time the app installs.</p></div></div>
-              <label for="install-dir">Default folder<input id="install-dir" type="text" placeholder="{localappdata}\Programs\{app.id}" autocomplete="off" spellcheck="false" /><small>Macros: <code>{localappdata}</code>, <code>{programfiles}</code>, <code>{programdata}</code>, <code>{app.id}</code>, <code>{version}</code>.</small></label>
+              <div class="panel-heading"><div><h2 id="install-dir-heading">Installation directory</h2><p>Defaults used the first time the app installs.</p></div><button id="setup-preview-location" class="button secondary small" type="button">Preview location</button></div>
+              <label for="install-dir">Default folder<input id="install-dir" type="text" placeholder="{localappdata}\Programs\{app.id}" autocomplete="off" spellcheck="false" aria-describedby="install-dir-hint" /></label>
+              <div class="destination-macros"><label for="install-dir-macro">Insert path variable<select id="install-dir-macro"><option value="">Choose a variable…</option><option value="{localappdata}">Local AppData</option><option value="{programfiles}">Program Files</option><option value="{programdata}">ProgramData</option><option value="{app.id}">App ID</option><option value="{version}">Version</option></select></label><button id="install-dir-insert" class="button secondary small" type="button">Insert</button></div>
+              <p class="help" id="install-dir-hint">Variables are resolved on the PC that runs the installer.</p>
               <div class="option-checks">
                 <label class="check-row"><input id="install-dir-readonly" type="checkbox" /> Read-only — users cannot change the install folder</label>
                 <label class="check-row"><input id="install-as-admin" type="checkbox" /> Vista/7-style: always run as administrator (install for all users)</label>
@@ -348,7 +350,7 @@
           <section class="tab-page" id="welcome-step" role="tabpanel" aria-labelledby="tab-welcome" hidden>
             <div class="texts-grid">
             <aside class="panel preview-panel wizard-preview" aria-labelledby="build-heading">
-              <div class="panel-heading"><div><h2 id="build-heading">Welcome page</h2><p>A quick look at this screen.</p></div><button id="setup-preview-button" class="button ghost small" type="button">Preview journey</button></div>
+              <div class="panel-heading"><div><h2 id="build-heading">Welcome page</h2><p>A quick look at this screen.</p></div></div>
               <div class="app-preview-card"><img id="preview-icon" src="icons/128x128.png" alt="" width="56" height="56" /><div class="app-preview-copy"><strong id="preview-name">Sample App</strong><span id="preview-version" class="preview-version">v1.0.0</span><p id="preview-description">A modern desktop application</p><span id="preview-publisher" class="preview-publisher">by AppWrap Tests</span></div></div>
               <div class="preview-details">
                 <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h10l6 6v10H4V4Z" /><path d="M14 4v6h6" /></svg></span><div><span>Output on this build machine</span><strong id="preview-output">Sample-App-Setup.exe</strong></div><button id="copy-output-button" class="icon-button" type="button" aria-label="Copy output installer path"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M15 9V4H4v11h5" /></svg></button></div>
@@ -359,7 +361,7 @@
               <div id="preview-validation" class="validation-banner">Choose Validate in Project to check your app details.</div>
             </aside>
             <aside class="panel pages-panel" aria-labelledby="pages-heading">
-              <div class="panel-heading"><div><h2 id="pages-heading">Pages</h2><p>The wizard shows these screens in order.</p></div></div>
+              <div class="panel-heading"><div><h2 id="pages-heading">Pages</h2><p>The wizard shows these screens in order.</p></div><button id="setup-preview-button" class="button ghost small" type="button">Preview selected page</button></div>
               <label class="sr-only" for="wizard-pages">Wizard pages</label>
               <select id="wizard-pages" class="pages-list" size="7" aria-describedby="page-usage-help">
                 <option value="welcome" selected>Welcome</option>
