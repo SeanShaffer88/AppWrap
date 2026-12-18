@@ -1023,13 +1023,12 @@ async function boot() {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
   }
   $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
-  $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.('welcome', $('toolbar-preview')));
-  $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());
+  $('toolbar-preview').addEventListener('click', (event) => window.AppWrapStudio?.previewForStage?.(event.currentTarget));
+  $('toolbar-test').addEventListener('click', () => window.AppWrapStudio?.rehearse?.());
   $('toolbar-build').addEventListener('click', () => window.AppWrapStudio?.requestBuild?.());
   $('toolbar-help').addEventListener('click', () => $('menu-about').click());
   $('menu-file-new').addEventListener('click', () => $('new-manifest').click());
   $('menu-file-open').addEventListener('click', () => $('toolbar-open').click());
-  $('wizard-cancel').addEventListener('click', () => $('menu-exit').click());
   $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;

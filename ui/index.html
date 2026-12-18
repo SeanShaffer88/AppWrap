@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="ribbon-progress.css" />
   <link rel="stylesheet" href="expert.css" />
+  <link rel="stylesheet" href="studio-layout.css" />
 </head>
 <body data-mode="compiler">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -50,9 +51,9 @@
       <div class="menu" data-menu="view">
         <button class="menu-button" id="menu-view-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-view">View</button>
         <div class="menu-popup" id="menu-view" role="menu" hidden>
-          <button class="menu-item menu-item-check active" id="mode-toggle-basic" role="menuitemradio" aria-checked="true" type="button">Basic mode</button>
-          <button class="menu-item menu-item-check" id="mode-toggle-expert" role="menuitemradio" aria-checked="false" type="button">Expert mode</button>
-          <span id="studio-mode-toggle" class="sr-only" role="switch" aria-checked="false" aria-label="Expert mode"></span>
+          <button class="menu-item menu-item-check active" id="mode-toggle-advanced" role="menuitemradio" aria-checked="true" type="button">Advanced editor</button>
+          <button class="menu-item menu-item-check" id="mode-toggle-basic" role="menuitemradio" aria-checked="false" type="button">Setup wizard</button>
+          <button class="menu-item menu-item-check" id="mode-toggle-expert" role="menuitemradio" aria-checked="false" type="button">Expert pipeline</button>
         </div>
       </div>
       <div class="menu" data-menu="tools">
@@ -107,12 +108,36 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="tb-help" cx="12" cy="12" r="9.5"/><path class="tb-help-q" d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.8.4-1.2 1-1.2 1.9"/><circle class="tb-help-dot" cx="12" cy="16.4" r="0.4"/></svg>
         <span>Help</span>
       </button>
+      <span id="studio-view-label" class="studio-view-label">Advanced</span>
+      <button class="toolbar-button studio-wizard-button" id="toolbar-wizard" type="button">Wizard…</button>
     </div>
 
     <main id="main-content" tabindex="-1">
       <!-- ══════════ The creator workspace ══════════ -->
       <section id="compiler-view" class="compiler-view" aria-label="AppWrap Install Creator workspace">
         <div class="workspace">
+          <nav id="studio-rail" class="studio-rail" aria-label="Advanced sections" hidden>
+            <ul>
+              <li><button class="studio-rail-button" type="button" data-studio-section="files" aria-label="Files" aria-current="page">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 18.5V5.5h7l2.5 3h9.5v10z"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Files</span>
+              </button></li>
+              <li><button class="studio-rail-button" type="button" data-studio-section="welcome" aria-label="Wizard Texts">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 2.5h9l3 3v16H6z M9 9h6m-6 4h6m-6 4h4"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Wizard Texts</span>
+              </button></li>
+              <li><button class="studio-rail-button" type="button" data-studio-section="window" aria-label="Window">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 4.5h19v15h-19z M3 9h18m-15-2h1"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Window</span>
+              </button></li>
+              <li><button class="studio-rail-button" type="button" data-studio-section="options" aria-label="Options">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5.5h10m4 0h4 M3 12h4m4 0h10 M3 18.5h12m4 0h2 M13 3v5m-6 1.5v5m8 1.5v5"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Options</span>
+              </button></li>
+              <li><button class="studio-rail-button" type="button" data-studio-section="uninstaller" aria-label="Uninstaller">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16v13H4z M3 4h18m-13 9.5h8"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Uninstaller</span>
+              </button></li>
+              <li><button class="studio-rail-button" type="button" data-studio-section="build" aria-label="Build">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 21 7.7v8.6l-9 5.2-9-5.2V7.7z M3 7.7l9 5.3 9-5.3m-9 5.3v8.5"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Build</span>
+              </button></li>
+            </ul>
+          </nav>
           <nav class="wizard-nav" aria-label="Setup stages">
             <div class="wizard-nav-header">Setup stages</div>
             <ol class="wizard-steps" role="tablist" aria-label="Setup stages">
@@ -128,6 +153,10 @@
             </ol>
           </nav>
           <div class="wizard-body">
+            <header id="studio-section-header" class="studio-section-header" hidden>
+              <h2 id="studio-section-title" tabindex="-1">Files</h2>
+              <div id="studio-section-options" class="studio-section-options" role="group" aria-label="Section options"></div>
+            </header>
         <div class="tab-pages">
 
           <!-- ─────────── Project ─────────── -->
@@ -222,9 +251,7 @@
             <div class="files-workspace">
               <!-- Source files -->
               <section class="panel source-panel" aria-labelledby="source-heading">
-                <div class="panel-heading"><h2 id="source-heading">Source files</h2>
-                  <div class="inline-actions"><button id="browse-source" class="button secondary small" type="button"><span aria-hidden="true">+</span> Add folder</button></div>
-                </div>
+                <div class="panel-heading"><h2 id="source-heading">Package Files</h2></div>
                 <div id="source-tree" class="source-tree" role="tree" aria-label="Source files" aria-multiselectable="false"><p class="muted empty-note">Add a folder to see the app files here.</p></div>
                 <div class="source-panel-footer">
                   <button id="include-files" class="button secondary small" type="button" disabled>Include all files</button>
@@ -234,7 +261,6 @@
                 <details class="advanced-options compact" id="signing-details" open>
                   <summary><span>Paths, signing &amp; security</span><span id="signing-status" class="status-pill warning">Key required</span></summary>
                   <div class="form-grid advanced-form">
-                    <label class="span-2" for="source-root">App files folder — on this build machine<input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" /><small>Contains App.exe and its resources. This is not the install folder.</small></label>
                     <label class="span-2" for="output-path">Output installer — on this build machine<input id="output-path" type="text" placeholder="C:\Dist\Sample-App-Setup.exe" autocomplete="off" /><small>AppWrap creates the parent folder if needed.</small></label>
                     <div class="span-2 field-actions"><button id="browse-output" class="button ghost small" type="button">Choose output location…</button><button id="copy-output-path" class="button ghost small" type="button">Copy path</button></div>
                     <label class="span-2" for="runtime-template">Runtime template — on this build machine <span class="optional">(advanced)</span><input id="runtime-template" type="text" placeholder="Leave blank to use the running AppWrap.exe" autocomplete="off" /></label>
@@ -249,7 +275,15 @@
 
               <!-- File options -->
               <section class="panel file-options-card" aria-labelledby="file-options-heading">
-                <div class="panel-heading"><h2 id="file-options-heading">File options</h2><span id="file-options-empty" class="help">Select a file on the left to edit it.</span></div>
+                <div class="studio-source-folder">
+                  <label for="source-root">Source Folder</label>
+                  <div class="field-actions">
+                    <input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" aria-describedby="studio-source-folder-hint" />
+                    <button id="browse-source" class="button secondary small" type="button">Browse…</button>
+                  </div>
+                  <small id="studio-source-folder-hint" class="help">App files on this build machine, not the install folder.</small>
+                </div>
+                <div class="panel-heading"><h2 id="file-options-heading">File Options</h2><span id="file-custom-options" class="status-pill" hidden>Custom</span><span id="file-options-empty" class="help">Select a file on the left to edit it.</span></div>
                 <div class="subtabs" role="tablist" aria-label="File option groups">
                   <button class="subtab active" id="subtab-general" role="tab" type="button" data-subtab="general" aria-controls="subpanel-general" aria-selected="true">General</button>
                   <button class="subtab" id="subtab-run" role="tab" type="button" data-subtab="run" aria-controls="subpanel-run" aria-selected="false">Run</button>
@@ -526,7 +560,7 @@
               <button class="button secondary" id="wizard-back" type="button"><span aria-hidden="true">&lt;</span> Back</button>
               <button class="button primary" id="wizard-next" type="button">Next <span aria-hidden="true">&gt;</span></button>
               <button class="button primary" id="wizard-build" type="button" hidden>Build installer</button>
-              <button class="button secondary" id="wizard-cancel" type="button">Cancel</button>
+              <button class="button secondary" id="wizard-cancel" type="button">Close Wizard</button>
             </div>
           </div>
           </div>

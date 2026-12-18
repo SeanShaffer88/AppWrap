@@ -84,7 +84,7 @@ async function load(context, mode) {
   await page.goto(origin + (mode === 'uninstall' ? '/uninstall.html' : '/index.html'));
   await page.locator(selectors[mode][0]).waitFor({ state: 'visible' });
   if (mode === 'compiler') {
-    const welcome = page.getByRole('button', { name: 'Open Installer Studio' });
+    const welcome = page.getByRole('button', { name: 'Start Wizard' });
     await welcome.waitFor({ state: 'visible' });
     await welcome.click();
     await welcome.waitFor({ state: 'hidden' });

@@ -1,0 +1,190 @@
+// Offline browser contract for the Welcome flow and shared Studio editor.
+// The native compiler and filesystem are not invoked.
+import assert from 'node:assert/strict';
+import { mkdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.APPWRAP_PLAYWRIGHT || 'playwright-core');
+const ui = fileURLToPath(new URL('../ui/', import.meta.url));
+const origin = 'https://appwrap-studio.test';
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript',
+  '.toml': 'text/plain', '.json': 'application/json', '.png': 'image/png' };
+const evidence = process.env.APPWRAP_STUDIO_EVIDENCE;
+if (evidence) await mkdir(evidence, { recursive: true });
+const browser = await chromium.launch({
+  executablePath: process.env.APPWRAP_CHROMIUM || undefined,
+  headless: true,
+  args: ['--disable-background-networking', '--disable-component-update', '--no-first-run'],
+});
+
+const sample = {
+  schema_version: 1,
+  package: { id: 'fixture', name: 'FieldNotes', version: '1.0.0', publisher: 'Test', description: 'Synthetic Studio fixture.', main_executable: 'App.exe' },
+  install: { default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', architectures: ['x64'], shortcuts: [] },
+  components: [{ id: 'core', name: 'Application', required: true, default: true }],
+  files: [{ source: 'App.exe', destination: '{app}\\App.exe', size: 16, component: 'core' },
+    { source: 'readme.txt', destination: '{app}\\docs\\readme.txt', size: 4, component: 'core' }],
+  actions: [], prerequisites: [],
+};
+const readOnly = ['app_mode', 'system_appearance', 'validate_manifest', 'studio_environment',
+  'studio_recovery_status', 'studio_project_recovery_status', 'get_window_state', 'app_version',
+  'scan_source_folder', 'analyze_package', 'recommendations'];
+
+async function fixture(options = {}) {
+  const context = await browser.newContext({ viewport: { width: 1080, height: 720 }, colorScheme: 'dark', ...options });
+  await context.route('**/*', async (route) => {
+    try {
+      const url = new URL(route.request().url());
+      assert.equal(url.origin, origin);
+      const file = path.resolve(ui, '.' + decodeURIComponent(url.pathname));
+      const relative = path.relative(ui, file);
+      assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+      await route.fulfill({ body: await readFile(file), contentType: types[path.extname(file)] || 'text/plain' });
+    } catch { await route.abort(); }
+  });
+  await context.addInitScript((manifest) => {
+    const plan = { issues: [], errorCount: 0, warningCount: 0, architecture: 'x64',
+      architectures: ['x64'], osVersion: '11', webview2Available: true, installScope: 'per_user',
+      totalBytes: 20, networkRequired: false, files: manifest.files,
+      changes: manifest.files.map(({ destination }) => ({ action: 'copy', target: destination, detail: 'Synthetic plan only' })),
+      uninstallPlan: [], rollbackPlan: [], output: 'C:\\Fixture\\Setup.exe' };
+    globalThis.fixtureCalls = [];
+    globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
+      fixtureCalls.push({ command, args });
+      if (command === 'validate_manifest') return args.format === 'json' ? JSON.parse(args.manifestText) : manifest;
+      if (command === 'analyze_package') return plan;
+      if (command === 'recommendations') return [];
+      if (command === 'scan_source_folder') return { files: manifest.files, totalBytes: 20 };
+      if (command === 'studio_environment') return { defaultSigningKey: 'C:\\Fixture\\local.key' };
+      if (command === 'studio_recovery_status' || command === 'studio_project_recovery_status') return { drafts: [], unreadableDrafts: [], interruptedBuilds: [] };
+      if (command === 'system_appearance') return { accent: '#b15872' };
+      if (command === 'app_mode') return 'compiler';
+      if (command === 'app_version') return 'fixture';
+      if (command === 'get_window_state') return { maximized: false };
+      throw new Error('Unexpected native action in fixture: ' + command);
+    }}};
+  }, sample);
+  return context;
+}
+
+try {
+  const context = await fixture();
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto(origin + '/index.html');
+  const welcome = page.getByRole('dialog', { name: 'Welcome to AppWrap' });
+  await welcome.waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-mode-level'), 'advanced');
+  if (evidence) await page.screenshot({ path: path.join(evidence, 'welcome.png') });
+  await welcome.getByRole('button', { name: 'Close Welcome and open Advanced' }).click();
+  await welcome.waitFor({ state: 'detached' });
+  await page.locator('#studio-section-header').waitFor();
+  assert.equal(await page.locator('body').getAttribute('aria-current'), null);
+  const rail = page.getByRole('navigation', { name: 'Advanced sections' });
+  assert.deepEqual(await rail.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),
+    ['Files', 'Wizard Texts', 'Window', 'Options', 'Uninstaller', 'Build']);
+  assert.equal(await rail.locator('.studio-rail-tooltip:visible').count(), 0);
+  await rail.getByRole('button', { name: 'Wizard Texts' }).hover();
+  await rail.getByText('Wizard Texts').waitFor();
+  assert.equal(await rail.getByRole('button', { name: 'Files', exact: true }).getAttribute('aria-current'), 'page');
+
+  const mode = () => page.locator('body').getAttribute('data-mode-level');
+  const view = async label => {
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.getByRole('menuitemradio', { name: label }).click();
+  };
+  const select = name => rail.getByRole('button', { name, exact: true }).click();
+  const advancedHeading = () => page.locator('#studio-section-title');
+  await select('Options');
+  await page.getByRole('button', { name: 'Project Definition' }).click();
+  await page.locator('#package-step').waitFor();
+  await page.evaluate((manifest) => {
+    document.querySelector('#manifest-format').value = 'json';
+    document.querySelector('#manifest-editor').value = JSON.stringify(manifest, null, 2);
+    document.querySelector('#source-root').value = 'C:\\Fixture\\Payload';
+    document.querySelector('#output-path').value = 'C:\\Fixture\\Setup.exe';
+    document.querySelector('#signing-key').value = 'C:\\Fixture\\local.key';
+  }, sample);
+  await page.locator('#validate-button').click();
+  await select('Files');
+  await page.locator('#source-root').dispatchEvent('change');
+  await page.locator('#source-tree .tree-file').first().waitFor();
+  const selectedFile = page.getByRole('treeitem', { name: /readme\.txt/ });
+  await selectedFile.click();
+  await page.locator('#file-custom-options').waitFor();
+  if (evidence) await page.screenshot({ path: path.join(evidence, 'advanced-files.png') });
+
+  await select('Wizard Texts');
+  await page.locator('#wizard-pages').selectOption('license');
+  await page.locator('#toolbar-preview').click();
+  await page.getByText('No license file is set. The installer skips this screen.').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#journey-screen').waitFor({ state: 'detached' });
+
+  const getInput = () => page.evaluate(() => ({
+    manifest: JSON.parse(document.querySelector('#manifest-editor').value),
+    key: document.querySelector('#signing-key').value,
+    output: document.querySelector('#output-path').value,
+    scope: document.querySelector('#install-as-admin').checked,
+  }));
+  const before = await getInput();
+  await page.locator('#toolbar-test').click();
+  await page.getByText('No scripts, registry keys, services, or firewall rules were executed.', { exact: true }).waitFor();
+  const analysisCalls = () => page.evaluate(() => fixtureCalls.filter(item => item.command === 'analyze_package').map(item => item.args.request));
+  const analysisBefore = (await analysisCalls()).at(-1);
+  assert.equal(analysisBefore.signingKey, 'C:\\Fixture\\local.key');
+  assert.equal(JSON.parse(analysisBefore.manifestText).files[1].destination, '{app}\\docs\\readme.txt');
+
+  await page.getByRole('button', { name: 'Wizard…' }).click();
+  await welcome.getByRole('button', { name: 'Start Wizard' }).click();
+  assert.equal(await mode(), 'basic');
+  await page.getByRole('button', { name: 'Close Wizard' }).click();
+  assert.equal(await mode(), 'advanced');
+  assert.deepEqual(await getInput(), before);
+  await view('Expert pipeline');
+  assert.equal(await mode(), 'expert');
+  await page.locator('#ide-view').waitFor();
+  await view('Advanced editor');
+  assert.equal(await mode(), 'advanced');
+  assert.deepEqual(await getInput(), before);
+  assert.equal(await page.locator('#source-root').count(), 1);
+  assert.equal(await page.locator('#signing-key').count(), 1);
+  await select('Build');
+  const previousAnalyses = (await analysisCalls()).length;
+  await page.locator('#refresh-review').click();
+  await page.waitForFunction(count => fixtureCalls.filter(item => item.command === 'analyze_package').length > count, previousAnalyses);
+  assert.deepEqual((await analysisCalls()).at(-1), analysisBefore);
+  await page.locator('#toolbar-test').click();
+  await page.locator('#sandbox-results .check-list').waitFor();
+
+  await page.setViewportSize({ width: 760, height: 560 });
+  await page.evaluate(() => { document.documentElement.style.zoom = '125%'; });
+  await rail.getByRole('button', { name: 'Files', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Wizard Texts');
+  await page.keyboard.press('Enter');
+  assert.equal(await advancedHeading().textContent(), 'Wizard Texts');
+  const bounds = await rail.getByRole('button', { name: 'Build', exact: true }).boundingBox();
+  assert.ok(bounds && bounds.y + bounds.height <= 560, 'All six rail buttons must fit at minimum size and 125% zoom');
+  if (evidence) await page.screenshot({ path: path.join(evidence, 'compact-125.png') });
+  const calls = await page.evaluate(() => [...new Set(fixtureCalls.map(item => item.command))]);
+  assert.deepEqual(calls.filter(command => !readOnly.includes(command)), []);
+  assert.deepEqual(errors, []);
+
+  await page.reload();
+  await rail.waitFor();
+  assert.equal(await welcome.count(), 0);
+  await page.getByRole('button', { name: 'Wizard…' }).click();
+  await welcome.waitFor();
+  await page.keyboard.press('Escape');
+  await welcome.waitFor({ state: 'detached' });
+  assert.equal(await mode(), 'advanced');
+  await context.close();
+  console.log('PASS: Welcome X/Escape, Wizard return, six icon links, hover/focus, project and review inputs unchanged, read-only preview/test, compact layout.');
+} finally {
+  await browser.close();
+}

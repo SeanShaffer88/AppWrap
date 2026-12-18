@@ -14,7 +14,7 @@
     complete: 'Build complete',
   };
   const studio = {
-    step: 'package', mode: 'basic', analysis: null, environment: null,
+    step: 'package', mode: 'advanced', advancedStage: 'files', wizardStage: 'package', analysis: null, environment: null,
     sourceScan: null, currentReceipt: null, receiptPath: '', receipts: [],
     templates: [], log: [], unlistenBuild: null, quality: null, initialized: false,
   };
@@ -23,6 +23,56 @@
   const blockingSteps = ['package', 'configure', 'review'];
   const wizardOrder = ['package', 'files', 'options', 'window', 'welcome', 'shortcuts', 'uninstaller', 'portableapps', 'build'];
   const wizardTitles = { package: 'Project', files: 'Files', options: 'Installation Options', window: 'Appearance', welcome: 'Welcome & Text Pages', shortcuts: 'Shortcuts', uninstaller: 'Uninstaller', build: 'Build & Test', portableapps: 'PortableApps' };
+
+  const advancedSections = {
+    files: { label: 'Files', pages: [['files', 'Files']] },
+    welcome: { label: 'Wizard Texts', pages: [['welcome', 'Wizard Texts']] },
+    window: { label: 'Window', pages: [['window', 'Window']] },
+    options: { label: 'Options', pages: [['options', 'Installation'], ['package', 'Project Definition'], ['shortcuts', 'Shortcuts']] },
+    uninstaller: { label: 'Uninstaller', pages: [['uninstaller', 'Uninstaller']] },
+    build: { label: 'Build', pages: [['build', 'Build & Test'], ['portableapps', 'PortableApps']] },
+  };
+  const welcomeSeenKey = 'appwrap.studioWelcomeSeen.v2';
+
+  function advancedSectionFor(page) {
+    return Object.keys(advancedSections).find((id) => advancedSections[id].pages.some(([name]) => name === page));
+  }
+  function updateAdvancedSection(page) {
+    if (studio.mode !== 'advanced') return;
+    const section = advancedSectionFor(page);
+    if (!section) return;
+    studio.advancedStage = page;
+    document.body.dataset.studioSection = section;
+    const { label, pages } = advancedSections[section];
+    $('studio-section-title').textContent = label;
+    document.querySelectorAll('.studio-rail-button[data-studio-section]').forEach((button) => {
+      if (button.dataset.studioSection === section) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+    const group = $('studio-section-options');
+    // Keep the active control alive while moving between pages of one section.
+    if (group.dataset.section !== section) {
+      group.dataset.section = section;
+      group.replaceChildren();
+      if (pages.length > 1) {
+        for (const [name, title] of pages) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'button secondary small';
+          button.dataset.studioPage = name;
+          button.textContent = title;
+          button.setAttribute('aria-controls', name + '-step');
+          button.addEventListener('click', () => requestTab(name));
+          group.append(button);
+        }
+      }
+    }
+    group.querySelectorAll('[data-studio-page]').forEach((button) => {
+      if (button.dataset.studioPage === page) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    });
+  }
+
   const versionPattern = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
   const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
   // Rust dialogs return verbatim Windows paths (\\?\E:\… style prefixes).
@@ -214,13 +264,19 @@
     updateGuidance();
   }
   function activateTab(name, { focusTab = false } = {}) {
+    if (studio.mode === 'basic') studio.wizardStage = name;
+    updateAdvancedSection(name);
     for (const tab of document.querySelectorAll('.wizard-step[data-tab]')) {
       const selected = tab.dataset.tab === name;
       tab.classList.toggle('active', selected);
       tab.setAttribute('aria-selected', String(selected));
-      if (selected && focusTab) tab.focus();
+      if (selected && focusTab && studio.mode === 'basic') tab.focus();
     }
-    for (const page of document.querySelectorAll('.tab-page')) page.hidden = page.id !== `${name}-step`;
+    for (const page of document.querySelectorAll('.tab-page')) {
+      page.hidden = page.id !== `${name}-step`;
+      page.setAttribute('aria-labelledby', studio.mode === 'advanced' ? 'studio-section-title' : `tab-${page.id.slice(0, -5)}`);
+    }
+    if (focusTab && studio.mode === 'advanced') $('studio-section-title').focus();
     if (name === 'shortcuts') renderDeclaredShortcuts();
     syncWizardFooter(name);
   }
@@ -250,6 +306,7 @@
       return;
     }
     activateTab(name, { focusTab });
+    if (name === 'files' && studio.mode === 'advanced') syncSourceTreeFromManifest();
     const step = name === 'package' ? 'package' : name === 'build' ? 'review' : 'configure';
     studio.step = state.studioStep = step;
     if (step === 'review' && studio.portableMode !== 'paf') refreshReview();
@@ -294,6 +351,7 @@
   function refreshGuide() {
     const basic = studio.mode === 'basic';
     updateGuidance();
+    if (studio.mode === 'advanced' && studio.currentStage === 'files') syncSourceTreeFromManifest();
     const earliest = earliestIncompleteIndex();
     document.querySelectorAll('.step-guide[data-guide-panel]').forEach((panel) => {
       const name = panel.dataset.guidePanel;
@@ -351,57 +409,90 @@
     if (studio.mode === 'expert' || reviewReady()) { build(); return; }
     go('review');
   }
+
   function setMode(mode, persist = true) {
-    studio.mode = mode === 'expert' ? 'expert' : 'basic';
+    const priorView = document.body.dataset.modeLevel;
+    if (priorView === 'advanced' && mode !== 'advanced') {
+      studio.advancedSigningOpen = $('signing-details').open;
+    }
+    studio.mode = ['basic', 'advanced', 'expert'].includes(mode) ? mode : 'advanced';
     const expert = studio.mode === 'expert';
+    const advanced = studio.mode === 'advanced';
     document.body.dataset.modeLevel = studio.mode;
     ideApplyMode(expert);
-    $('studio-mode-toggle').setAttribute('aria-checked', String(expert));
-    $('mode-toggle-basic').classList.toggle('active', !expert);
-    $('mode-toggle-expert').classList.toggle('active', expert);
-    $('mode-toggle-basic').setAttribute('aria-checked', String(!expert));
-    $('mode-toggle-expert').setAttribute('aria-checked', String(expert));
-    document.querySelectorAll('.expert-only').forEach((node) => { node.open = expert; });
+    $('studio-rail').hidden = !advanced;
+    $('studio-section-header').hidden = !advanced;
+    document.querySelector('.wizard-nav').hidden = advanced;
+    document.querySelector('.wizard-footer').hidden = advanced;
+    $('studio-view-label').textContent = advanced ? 'Advanced' : expert ? 'Expert Pipeline' : 'Setup Wizard';
+    $('toolbar-wizard').hidden = studio.mode === 'basic';
+    for (const name of ['basic', 'advanced', 'expert']) {
+      const active = name === studio.mode;
+      $('mode-toggle-' + name).classList.toggle('active', active);
+      $('mode-toggle-' + name).setAttribute('aria-checked', String(active));
+    }
     if (expert && studio.step === 'package') setEditorMode('code');
-    if (!expert && persist) {
+    if (advanced) {
+      if (priorView !== 'advanced') $('signing-details').open = studio.advancedSigningOpen ?? false;
+      requestTab(studio.advancedStage || 'files');
+    } else if (!expert) {
+      $('signing-details').open = true;
       $('header-build-label').textContent = outputAction();
       setEditorMode('visual');
-      syncWizardFooter(studio.currentStage || 'package');
+      activateTab(studio.wizardStage || 'package');
     }
     if (persist) storageSet('appwrap.studioMode', studio.mode);
     refreshGuide();
   }
-  function firstRun() {
-    if (storageGet('appwrap.studioMode')) return;
+
+  function showWelcome() {
     const root = $('modal-root');
-    root.innerHTML = `<div class="first-run-backdrop"><section class="first-run" role="dialog" aria-modal="true" aria-labelledby="first-run-title" aria-describedby="first-run-description">
-      <div class="first-run-header"><img src="icons/128x128.png" alt="" width="52" height="52" /><div><p class="eyebrow">Welcome to AppWrap</p><h2 id="first-run-title">How would you like to work?</h2></div></div>
-      <p id="first-run-description">Choose a starting point. You can switch anytime from View.</p>
-      <div class="mode-cards">
-        <label class="mode-card"><input type="radio" name="first-mode" value="basic" checked /><strong>Basic</strong><span>Follow one step at a time. AppWrap shows what to fill in next.</span><small>Recommended</small></label>
-        <label class="mode-card"><input type="radio" name="first-mode" value="expert" /><strong>Expert</strong><span>Edit the package code, preview the installer and track each build stage.</span><small>Full workspace</small></label>
-      </div>
-      <div class="callout"><strong>Your files stay on this computer.</strong><p>Windows Setup uses a local key you can create in AppWrap. No certificate needed.</p></div>
-      <div class="first-run-footer"><span class="help">No account or network connection required.</span><button id="finish-first-run" class="button primary" type="button">Open Installer Studio</button></div>
-    </section></div>`;
-    const selected = () => root.querySelector('input[name="first-mode"]:checked')?.value || 'basic';
-    $('finish-first-run').addEventListener('click', () => {
-      const mode = selected();
-      setMode(mode);
-      root.innerHTML = '';
-      if (mode === 'expert') document.querySelector('.ide-tab.active')?.focus();
-      else $('package-name').focus();
-      toast(mode === 'expert' ? 'Expert mode is ready.' : 'Basic mode is ready.');
-    });
-    root.querySelector('input[name="first-mode"]')?.focus();
-    root.onkeydown = (event) => {
-      if (event.key !== 'Tab') return;
-      const focusable = [...root.querySelectorAll('button, input, [tabindex="0"]')].filter((node) => !node.disabled);
-      const first = focusable[0], last = focusable.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    if (state.busy || root.firstElementChild) return;
+    root.innerHTML = '<dialog class="first-run studio-welcome" aria-labelledby="first-run-title" aria-describedby="first-run-description">' +
+      '<header class="first-run-header"><h2 id="first-run-title">Welcome to AppWrap</h2><button id="welcome-close" class="dialog-close" type="button" aria-label="Close Welcome and open Advanced">×</button></header>' +
+      '<div class="studio-welcome-body"><div class="studio-welcome-illustration"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 21 7.7v8.6l-9 5.2-9-5.2V7.7z M3 7.7l9 5.3 9-5.3m-9 5.3v8.5"/></svg></div>' +
+      '<div><h3>Make your first installer</h3><p id="first-run-description">The wizard helps you choose your app files, set the install folder, and preview the result.</p><p><strong>Close this prompt to work directly in Advanced.</strong></p></div></div>' +
+      '<footer class="first-run-footer"><button id="welcome-advanced" class="button secondary" type="button">Open Advanced</button><button id="welcome-start" class="button primary" type="button" autofocus>Start Wizard</button></footer></dialog>';
+    const dialog = root.firstElementChild;
+    const finish = (guided) => {
+      if (!dialog.isConnected) return;
+      dialog.close();
+      dialog.remove();
+      storageSet(welcomeSeenKey, true);
+      if (guided) {
+        setMode('basic');
+        document.querySelector('.wizard-step.active')?.focus();
+      } else {
+        setMode('advanced');
+        $('studio-section-title').focus();
+      }
     };
+    $('welcome-start').addEventListener('click', () => finish(true));
+    $('welcome-advanced').addEventListener('click', () => finish(false));
+    $('welcome-close').addEventListener('click', () => finish(false));
+    dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(false); });
+    dialog.showModal();
   }
+
+  function previewForStage(trigger) {
+    const stage = studio.currentStage;
+    const selected = stage === 'welcome' ? $('wizard-pages').value :
+      stage === 'options' ? 'location' : stage === 'build' ? 'ready' : 'welcome';
+    return setupPreview(selected === 'location' ? 'path' : selected, trigger);
+  }
+
+  async function rehearse() {
+    if (state.busy || $('modal-root').firstElementChild) return;
+    if (studio.mode === 'expert') {
+      ideActivateTab('rehearsal');
+    } else {
+      studio.step = state.studioStep = 'review';
+      activateTab('build');
+    }
+    await runSandbox();
+    $('sandbox-results').scrollIntoView({ block: 'nearest' });
+  }
+
   function tomlRange(text, section) {
     const lines = text.split(/\r?\n/);
     const start = lines.findIndex((line) => line.trim() === `[${section}]`);
@@ -563,15 +654,38 @@
     }
     return root;
   }
+  function fileHasOverride(source, file) {
+    const normalize = (value) => String(value || '').replaceAll('/', '\\');
+    return Boolean(studio.fileEdits?.[source]) ||
+      Boolean(file?.destination && normalize(file.destination) !== normalize('{app}\\' + source));
+  }
+  function refreshFileMarkers() {
+    const files = new Map((state.manifest?.files || []).map((file) => [file.source, file]));
+    $('source-tree')?.querySelectorAll('.tree-file').forEach((row) => {
+      const source = row.dataset.source;
+      row.querySelector('.studio-file-custom').hidden = !fileHasOverride(source, files.get(source));
+    });
+    const selected = studio.selectedFile;
+    $('file-custom-options').hidden = !selected || !fileHasOverride(selected, files.get(selected));
+  }
+  function syncSourceTreeFromManifest() {
+    if (studio.sourceScan || studio.manifestTreeFiles === state.manifest?.files) return;
+    renderSourceTree();
+  }
   function renderSourceTree() {
     const host = $('source-tree');
     if (!host) return;
-    const files = studio.sourceScan?.files || [];
+    const manifestFiles = studio.mode === 'advanced' && !studio.sourceScan ? state.manifest?.files : undefined;
+    studio.manifestTreeFiles = manifestFiles;
+    const files = studio.sourceScan?.files || manifestFiles || [];
     if (!files.length) {
       host.innerHTML = '<p class="muted empty-note">Add a folder to see the app files here.</p>';
       studio.selectedFile = null;
       updateFileOptions();
       return;
+    }
+    if (studio.mode === 'advanced' && !files.some((file) => file.source === studio.selectedFile)) {
+      studio.selectedFile = files[0].source;
     }
     const rows = [];
     const emit = (node, depth) => {
@@ -585,12 +699,13 @@
       }
       for (const file of fileNodes) {
         const selected = file.source === studio.selectedFile;
-        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span></button>`);
+        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span><span class="studio-file-custom" hidden>Custom</span></button>`);
       }
     };
     emit(buildSourceTree(files), 0);
     host.innerHTML = rows.join('');
-    host.querySelector('.tree-row')?.setAttribute('tabindex', '0');
+    (host.querySelector('.tree-file.selected') || host.querySelector('.tree-row'))?.setAttribute('tabindex', '0');
+    updateFileOptions();
   }
   function selectTreeFile(source) {
     studio.selectedFile = source;
@@ -612,6 +727,7 @@
     for (const id of ['file-destination', 'file-name', 'file-role']) $(id).disabled = !enable;
     $('file-options-empty').hidden = enable;
     $('file-status').hidden = !enable;
+    refreshFileMarkers();
     if (!enable) { $('file-source-path').textContent = '—'; return; }
     const manifestFile = state.manifest?.files?.find((file) => file.source === source);
     const base = source.split(/[\\/]/).pop();
@@ -1970,7 +2086,7 @@
     });
 
     $('shortcut-window-button')?.addEventListener('click', () => {
-      if (studio.mode === 'basic') { activateTab('window', { focusTab: true }); return; }
+      if (studio.mode !== 'expert') { requestTab('window', { focusTab: true }); return; }
       $('ide-window').open = true;
       $('ide-window').querySelector('summary').focus();
     });
@@ -2005,9 +2121,23 @@
     }
     for (const radio of document.querySelectorAll('input[name="theme-mode"]')) radio.addEventListener('change', () => writeSection('theme', 'mode', radio.value));
     $('use-system-accent').addEventListener('change', () => writeSection('theme', 'use_system_accent', $('use-system-accent').checked));
-    $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
-    $('mode-toggle-basic').addEventListener('click', () => setMode('basic'));
-    $('mode-toggle-expert').addEventListener('click', () => setMode('expert'));
+    $('toolbar-wizard').addEventListener('click', showWelcome);
+    $('mode-toggle-basic').addEventListener('click', () => { setMode('basic'); document.querySelector('.wizard-step.active')?.focus(); });
+    $('mode-toggle-advanced').addEventListener('click', () => { setMode('advanced'); $('studio-section-title').focus(); });
+    $('mode-toggle-expert').addEventListener('click', () => { setMode('expert'); document.querySelector('.ide-tab.active')?.focus(); });
+    $('wizard-cancel').addEventListener('click', () => { setMode('advanced'); $('studio-section-title').focus(); });
+    const rail = [...document.querySelectorAll('.studio-rail-button[data-studio-section]')];
+    for (const button of rail) {
+      button.addEventListener('click', () => requestTab(advancedSections[button.dataset.studioSection].pages[0][0]));
+    }
+    $('studio-rail').addEventListener('keydown', (event) => {
+      const index = rail.indexOf(event.target.closest('.studio-rail-button[data-studio-section]'));
+      if (index < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? rail.length - 1 :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + rail.length) % rail.length;
+      rail[next].focus();
+    });
     let guideTimer = null;
     const queueGuideRefresh = () => { clearTimeout(guideTimer); guideTimer = setTimeout(refreshGuide, 120); };
     document.addEventListener('input', queueGuideRefresh);
@@ -2144,12 +2274,11 @@
     $('paf-browse-folder')?.addEventListener('click', async () => { try { const path = await invoke('choose_directory'); if (path) { $('paf-folder').value = displayPath(path); $('paf-folder').dispatchEvent(new Event('input', { bubbles: true })); } } catch (error) { toast(errorMessage(error), true); } });
     ideInit();
     wire();
-    const savedMode = storageGet('appwrap.studioMode', 'basic');
-    setMode(savedMode, false);
-    firstRun();
+    const seen = storageGet(welcomeSeenKey, false);
+    setMode(seen ? storageGet('appwrap.studioMode', 'advanced') : 'advanced', false);
+    if (!seen) showWelcome();
     syncInstallFields();
     updateConfigureSummary();
-    activateTab('package');
     refreshGuide();
     invoke('studio_environment').then((environment) => {
       studio.environment = environment;
@@ -2159,9 +2288,10 @@
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
   }
   window.AppWrapStudio = {
-    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, resetDerivedProjectState,
+    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, previewForStage, rehearse, resetDerivedProjectState,
     onPreviewUpdate: updateConfigureSummary,
     onDocumentEdited() {
+      refreshFileMarkers();
       if (!state.busy) { studio.analysis = null; studio.reviewError = null; }
       if (!studio.currentReceipt || state.busy) return;
       $('build-state').textContent = 'Edits pending';

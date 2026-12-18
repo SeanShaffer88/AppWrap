@@ -1,0 +1,97 @@
+/* Clickteam-inspired Studio shell; generated Setup does not use this layout. */
+body[data-mode="compiler"][data-mode-level="advanced"] .workspace { grid-template-columns: 64px minmax(0, 1fr); }
+body[data-mode="compiler"][data-mode-level="advanced"] :is(.wizard-nav, .wizard-footer, .step-guide),
+body:not([data-mode="compiler"]) :is(.studio-view-label, .studio-wizard-button),
+.studio-rail[hidden], .studio-section-header[hidden], .studio-wizard-button[hidden], #file-custom-options[hidden] { display: none; }
+
+.studio-rail {
+  min-height: 0;
+  z-index: 4;
+  background: var(--face);
+  border-right: 1px solid var(--border);
+  padding: 7px;
+}
+.studio-rail ul { list-style: none; display: grid; gap: 5px; }
+.studio-rail-button {
+  position: relative; display: grid; place-items: center; width: 48px; min-height: 45px;
+  background: transparent; color: var(--text); border: 1px solid transparent;
+  border-radius: var(--radius); cursor: pointer;
+}
+.studio-rail-button:hover { background: var(--panel); border-color: var(--border); }
+.studio-rail-button[aria-current="page"] {
+  background: var(--stage-active-bg); color: var(--stage-active-text);
+  border-color: var(--stage-active-border); box-shadow: inset 3px 0 0 var(--amber);
+}
+.studio-rail-button svg {
+  width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.studio-rail-tooltip {
+  display: none; position: absolute; inset-inline-start: calc(100% + 8px); top: 50%;
+  transform: translateY(-50%); z-index: 6; white-space: nowrap; padding: 6px 10px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--border-strong);
+  border-radius: var(--radius); box-shadow: var(--shadow); pointer-events: none;
+}
+.studio-rail-button:hover .studio-rail-tooltip { display: block; }
+.studio-section-header { flex: 0 0 auto; padding: 10px 14px 9px; background: var(--bg); }
+.studio-section-header h2 { color: var(--text); font-size: 23px; line-height: 1.2; }
+.studio-section-options { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.studio-section-options:empty { display: none; }
+.studio-section-options [aria-current="true"] {
+  background: var(--stage-active-bg); border-color: var(--stage-active-border); color: var(--stage-active-text);
+}
+body[data-mode-level="advanced"] .tab-page { padding-top: 6px; }
+.studio-view-label { font-size: 13px; color: var(--text-muted); padding-inline: 4px; }
+.studio-wizard-button { min-width: max-content; }
+.studio-source-folder {
+  display: grid; gap: 4px; padding-bottom: 10px; margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.studio-source-folder label { font-weight: 700; }
+.studio-source-folder .field-actions { display: flex; gap: 6px; margin: 0; flex-wrap: wrap; }
+.studio-source-folder input { flex: 1 1 180px; min-width: 0; }
+.studio-source-folder .help { margin: 0; }
+.studio-file-custom { font-size: 11px; color: var(--info); flex: 0 0 auto; }
+.studio-welcome {
+  margin: auto; padding: 0; width: min(640px, calc(100vw - 32px));
+  max-height: calc(100dvh - 36px); color: var(--text); border: 1px solid var(--border-strong);
+}
+.studio-welcome::backdrop { background: #070b14b0; }
+.studio-welcome .first-run-header { justify-content: space-between; }
+.studio-welcome .first-run-header h2 { font-size: 17px; }
+.studio-welcome-body { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 17px; padding: 16px; }
+.studio-welcome-illustration {
+  display: grid; place-items: center; background: var(--stage-active-bg); color: var(--stage-active-text);
+  border: 1px solid var(--stage-active-border); border-radius: var(--radius);
+}
+.studio-welcome-illustration svg { width: 39px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.studio-welcome-body h3 { font-size: 22px; line-height: 1.15; margin: 4px 0 9px; }
+.studio-welcome-body p { margin-bottom: 9px; }
+.studio-welcome .first-run-footer { justify-content: flex-end; }
+@media (max-height: 440px) { .studio-rail-button { min-height: 37px; } }
+@media (max-height: 355px) { .studio-rail { overflow-y: auto; scrollbar-width: thin; } }
+@media (max-width: 540px) {
+  .studio-view-label { display: none; }
+  .studio-welcome-body { grid-template-columns: minmax(0,1fr); }
+  .studio-welcome-illustration { display: none; }
+}
+@media (forced-colors: active) {
+  .studio-rail-button[aria-current="page"], .studio-section-options [aria-current="true"] { border: 2px solid Highlight; }
+}
+
+/* Keep File Options beside the list at normal desktop widths. At enlarged
+   text or narrow panes, stack the same controls rather than shrink labels. */
+body[data-mode-level="advanced"]:not([data-studio-section="build"]) .output-bar { display: none; }
+body[data-mode-level="advanced"] #files-step .files-workspace {
+  grid-template-columns: minmax(210px, 5fr) minmax(245px, 7fr);
+  align-items: start;
+  gap: 10px;
+}
+body[data-mode-level="advanced"] #files-step :is(.source-panel, .file-options-card) { min-height: 0; }
+body[data-mode-level="advanced"] #files-step .source-tree {
+  min-height: 120px;
+  max-height: clamp(140px, 38vh, 390px);
+}
+@container editor (max-width: 610px) {
+  body[data-mode-level="advanced"] #files-step .files-workspace { grid-template-columns: minmax(0, 1fr); }
+}

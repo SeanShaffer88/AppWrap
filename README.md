@@ -31,9 +31,9 @@ AppWrap is an offline-first Windows installer compiler and generated-installer r
 
 ## Guided studio
 
-In the current source, choose **Basic** or **Expert** from **View**. Both edit the same project and apply the same build safeguards. Basic walks through the numbered setup stages, shows the next action beside the navigation buttons and checks the package before enabling Files and Build.
+On the first launch of the new Studio layout, **Welcome** opens over the Advanced editor. Choose **Start Wizard** for guided setup, or close Welcome to work in **Advanced**. The six left-hand icons are Files, Wizard Texts, Window, Options, Uninstaller, and Build. Hover to see a label; keyboard focus and the page heading identify the current section. **Wizard…** reopens guidance without changing the project.
 
-**Expert** opens a pipeline beside a simulated installer preview. Select a node to edit its inputs or run checks. The bottom tabs open Manifest, Assets, Pipeline, Rehearsal, PortableApps, Build and Receipt. The timeline shows stage order. Its bars do not measure elapsed time. Read actual build messages and receipts in the output console.
+**View → Expert Pipeline** opens the existing pipeline beside a simulated installer preview. It shares the same project and build safeguards as Advanced and the setup wizard. Select a node to edit its inputs or run checks. The bottom tabs open Manifest, Assets, Pipeline, Rehearsal, PortableApps, Build and Receipt. The timeline shows stage order. Its bars do not measure elapsed time. Read actual build messages and receipts in the output console.
 
 Drag a divider or use the arrow keys to resize panes. Toggle the explorer with **Ctrl+B**, inspector with **Ctrl+Alt+B**, and timeline and console with **Ctrl+J**. In small windows, use the same controls to open the side panels over the editor. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Manifest, Build and Receipt. **Ctrl+Shift+B** starts the build workflow.
 
