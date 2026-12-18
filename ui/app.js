@@ -49,19 +49,31 @@ const themeTokens = {
   accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger',
 };
 
-function resetBuiltInAppearance() {
-  document.getElementById('custom-theme-style')?.remove();
-  state.currentTheme = 'classic';
-  const root = document.documentElement;
-  root.dataset.theme = 'classic';
-  for (const token of Object.values(themeTokens)) root.style.removeProperty(token);
-  root.style.removeProperty('--system-accent');
-  window.AppWrapTheme?.setMode('system');
+function updateStudioAppearancePicker() {
+  const picker = $('studio-appearance');
+  if (!picker) return;
+  const theme = document.documentElement.dataset.theme;
+  const custom = theme === 'custom-json' || Boolean($('custom-theme-style'));
+  picker.options[2].hidden = !custom;
+  picker.value = custom ? 'custom' : theme;
 }
 
-function setTheme() {
-  resetBuiltInAppearance();
-  try { localStorage.removeItem('appwrap.theme'); } catch { /* storage is optional */ }
+function resetBuiltInAppearance(theme = 'classic') {
+  document.getElementById('custom-theme-style')?.remove();
+  state.currentTheme = theme;
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  for (const token of Object.values(themeTokens)) root.style.removeProperty(token);
+  root.style.removeProperty('--system-accent');
+  window.AppWrapTheme?.setMode(theme === 'amoled' ? 'dark' : 'system');
+  updateStudioAppearancePicker();
+}
+
+function setStudioAppearance(theme) {
+  if (theme !== 'classic' && theme !== 'amoled') return;
+  resetBuiltInAppearance(theme);
+  try { localStorage.setItem('appwrap.theme', theme); } catch { /* storage is optional */ }
+  if (theme === 'classic') void applySystemAppearance();
 }
 
 function applyCustomTheme(theme) {
@@ -76,16 +88,16 @@ function applyCustomTheme(theme) {
   root.dataset.theme = 'custom-json';
   window.AppWrapTheme?.setMode(theme.mode === 'dark' ? 'dark' : 'light');
   state.currentTheme = theme.name || 'custom';
+  updateStudioAppearancePicker();
   try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
 }
 
 function restoreTheme() {
   try {
     const saved = localStorage.getItem('appwrap.theme');
-    if (!saved) return setTheme();
-    if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
-    setTheme();
-  } catch { setTheme(); }
+    if (saved?.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
+    resetBuiltInAppearance(saved === 'classic' ? 'classic' : 'amoled');
+  } catch { resetBuiltInAppearance('amoled'); }
 }
 
 async function applySystemAppearance() {
@@ -93,7 +105,7 @@ async function applySystemAppearance() {
     const appearance = await invoke('system_appearance');
     // Never replace a custom JSON accent or use a system color as the
     // foreground, action-button fill, or keyboard-focus indicator.
-    if (/^#[0-9a-f]{6}$/i.test(appearance.accent || '')) {
+    if (document.documentElement.dataset.theme === 'classic' && /^#[0-9a-f]{6}$/i.test(appearance.accent || '')) {
       document.documentElement.style.setProperty('--system-accent', appearance.accent);
     }
   } catch { /* compiler mode tolerates browsers */ }
@@ -220,7 +232,11 @@ function updatePreview() {
   $('preview-publisher').textContent = `by ${publisher}`;
   $('preview-output').textContent = output.split(/[\\/]/).pop() || output;
   $('preview-output').title = output;
-  $('preview-location').textContent = `${$('install-as-admin')?.checked ? 'All users' : 'Current user'}/Programs/${id}`;
+  const locationForm = { package: { id }, install: {
+    default_scope: $('install-as-admin').checked ? 'per_machine' : 'per_user',
+    default_dir: $('install-dir').value.trim(),
+  } };
+  renderInstallLocation(locationForm);
   $('preview-hardware').textContent = $('hardware-id').value.trim() || 'Not enabled';
   $('preview-signing').textContent = $('signing-key').value.trim() ? 'Local signing key selected' : 'Key required';
   $('description-count').textContent = `${$('package-description').value.length}/200`;
@@ -246,6 +262,7 @@ async function validateManifest(quiet = false) {
     state.manifest = manifest;
     state.fileBodies = {};
     state.virtualPreview = buildVirtualPreview(manifest, text, format);
+    renderInstallLocation(manifest);
     renderPreview();
     await renderRecommendations(manifest, text, format);
     const node = $('validation-result');
@@ -276,6 +293,12 @@ function defaultInstallDirectory(manifest, scope) {
   const fallback = scope === 'per_machine' ? 'C:\\Program Files\\{app.id}' : '{localappdata}\\Programs\\{app.id}';
   // {localappdata}/{programfiles}/{programdata}/{app.id} are expanded by the runtime when the install resolves its paths.
   return (manifest.install?.default_dir || fallback).replaceAll('{app.id}', manifest.package.id);
+}
+function renderInstallLocation(manifest) {
+  const scope = scopeValue(manifest.install?.default_scope);
+  const target = $('preview-location');
+  target.textContent = defaultInstallDirectory(manifest, scope);
+  $('preview-location-label').textContent = scope === 'per_machine' ? 'Default Folder · All Users' : 'Default Folder · Current User';
 }
 function finishActions() {
   const configured = state.manifest.install.finish || state.manifest.finish || [];
@@ -370,7 +393,7 @@ async function loadFile(id) {
 
 async function showCompiler() {
   restoreTheme();
-  void applySystemAppearance();
+  if (state.currentTheme === 'classic') void applySystemAppearance();
   document.body.dataset.mode = 'compiler';
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
@@ -381,12 +404,15 @@ async function showCompiler() {
     try {
       const response = await fetch('examples/minimal.toml', { cache: 'no-store' });
       $('manifest-editor').value = response.ok ? await response.text() : '';
+      state.starterManifestText = $('manifest-editor').value;
     } catch { /* remain empty */ }
   }
   syncVisualFromEditor();
   window.AppWrapStudio?.init();
   void validateManifest(true).catch(() => {});
-  void window.AppWrapProject?.checkRecovery();
+  // Recovery takes precedence over the startup wizard. Do not stack the two.
+  const recovering = await window.AppWrapProject?.checkRecovery();
+  if (!recovering) window.AppWrapStudio?.showStartupWizard();
 }
 
 async function showInstaller(pkg) {
@@ -896,7 +922,15 @@ function initMenuBar() {
   const setOpen = (menu, open) => {
     menu.classList.toggle('open', open);
     menu.querySelector('.menu-button').setAttribute('aria-expanded', String(open));
-    menu.querySelector('.menu-popup').hidden = !open;
+    const popup = menu.querySelector('.menu-popup');
+    popup.hidden = !open;
+    popup.style.translate = '';
+    if (open) {
+      const box = popup.getBoundingClientRect();
+      const width = document.documentElement.clientWidth;
+      const offset = box.left < 4 ? 4 - box.left : box.right > width - 4 ? width - 4 - box.right : 0;
+      if (offset) popup.style.translate = offset + 'px';
+    }
   };
   const closeAll = (refocus = false) => {
     const wasOpen = openMenu;
@@ -947,7 +981,7 @@ function initMenuBar() {
         target.querySelector('.menu-item')?.focus();
       }
     });
-    popup.addEventListener('click', (event) => { if (event.target.closest('.menu-item')) closeAll(true); });
+    popup.addEventListener('click', (event) => { if (event.target.closest('.menu-item')) closeAll(popup.contains(document.activeElement)); });
   }
   document.addEventListener('click', (event) => { if (openMenu && !event.target.closest('.menu')) closeAll(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAll(); });
@@ -1004,6 +1038,7 @@ async function boot() {
   initDialogs();
   $('language').value = state.currentLanguage;
 
+  $('studio-appearance').addEventListener('change', (event) => setStudioAppearance(event.target.value));
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
     catch (error) { toast(errorMessage(error), true); }
@@ -1011,28 +1046,37 @@ async function boot() {
   $('theme-css').addEventListener('change', async () => {
     try {
       const file = await loadFile('theme-css');
+      if (document.documentElement.dataset.theme === 'amoled') resetBuiltInAppearance('classic');
       document.getElementById('custom-theme-style')?.remove();
       const style = document.createElement('style'); style.id = 'custom-theme-style'; style.textContent = file.text; document.head.append(style);
-      state.currentTheme = 'custom'; toast(`Applied ${file.name}.`);
+      state.currentTheme = 'custom'; updateStudioAppearancePicker(); toast(`Applied ${file.name}.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('language').addEventListener('change', () => setLanguage($('language').value).catch((error) => toast(errorMessage(error), true)));
   $('visual-tab').addEventListener('click', () => setEditorMode('visual'));
   $('toml-tab').addEventListener('click', () => setEditorMode('toml'));
-  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'package-copyright', 'package-homepage', 'source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
+  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'package-copyright', 'package-homepage']) {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
   }
+  // Build-machine paths are not manifest fields. Do not rewrite unrelated
+  // package keys just because someone typed a source or output folder.
+  for (const id of ['source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
+    $(id).addEventListener('input', () => {
+      if (id === 'source-root' && window.AppWrapStudio?.isStarterSourceSelection?.()) { updatePreview(); return; }
+      markUnsaved();
+    });
+  }
   $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
-  $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.('welcome', $('toolbar-preview')));
-  $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());
+  $('toolbar-preview').addEventListener('click', (event) => window.AppWrapStudio?.previewForStage?.(event.currentTarget));
+  $('toolbar-test').addEventListener('click', () => window.AppWrapStudio?.rehearse?.());
   $('toolbar-build').addEventListener('click', () => window.AppWrapStudio?.requestBuild?.());
   $('toolbar-help').addEventListener('click', () => $('menu-about').click());
   $('menu-file-new').addEventListener('click', () => $('new-manifest').click());
   $('menu-file-open').addEventListener('click', () => $('toolbar-open').click());
-  $('wizard-cancel').addEventListener('click', () => $('menu-exit').click());
   $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
   document.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || state.busy || document.body.dataset.mode !== 'compiler' ||
+        document.querySelector('dialog[open], .dialog-backdrop:not([hidden]), #modal-root > *')) return;
     const target = event.target;
     const editable = target instanceof window.Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
     const mod = event.ctrlKey || event.metaKey;
@@ -1042,10 +1086,14 @@ async function boot() {
       else if (key === 'o') { event.preventDefault(); $('toolbar-open').click(); }
       return;
     }
-    if (event.key === 'F7') { event.preventDefault(); window.AppWrapStudio?.requestBuild?.(); }
+    if (mod || event.shiftKey || event.altKey || event.repeat) return;
+    const tool = { F6: 'toolbar-test', F7: 'toolbar-build', F8: 'toolbar-preview' }[event.key];
+    if (tool) { event.preventDefault(); $(tool).click(); }
   });
   $('menu-review').addEventListener('click', () => window.AppWrapStudio?.go('review'));
-  $('menu-sandbox').addEventListener('click', () => $('run-sandbox').click());
+  $('menu-preview').addEventListener('click', () => $('toolbar-preview').click());
+  $('menu-sandbox').addEventListener('click', () => $('toolbar-test').click());
+  $('menu-build-selected').addEventListener('click', () => $('toolbar-build').click());
   $('menu-quality').addEventListener('click', () => $('run-quality').click());
   $('menu-preferences').addEventListener('click', () => openDialog('preferences-dialog'));
   $('menu-about').addEventListener('click', () => openDialog('about-dialog'));
@@ -1067,8 +1115,9 @@ async function boot() {
       await validateManifest(true); markUnsaved(); toast(`Loaded ${file.name}. Use Save As to keep changes in a project file.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
-  $('new-manifest').addEventListener('click', async () => {
-    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); }
+  $('new-manifest').addEventListener('click', async (event) => {
+    const trigger = event.currentTarget;
+    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; state.starterManifestText = $('manifest-editor').value; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); window.AppWrapStudio?.maybeShowWizardForNew?.({ currentTarget: trigger }); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {

@@ -293,7 +293,7 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
         issues.push(issue(
             "error",
             "signing-key-required",
-            "A local signing key is required so Windows can verify the installer's publisher.",
+            "Create or select an AppWrap signing key to verify the package contents. This does not sign the Windows executable.",
             "configure.signingKey",
             "Choose Create signing key. The private key stays on this build machine and is never embedded in the package.",
         ));
@@ -336,12 +336,16 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
             "Enter the target hardware ID, or disable hardware binding for a general-release package.",
         ));
     }
-    let output = PathBuf::from(if request.output.trim().is_empty() {
-        format!("C:\\Dist\\{}-Setup.exe", manifest.package.name)
-    } else {
-        request.output.clone()
-    });
-    if !output
+    let output = PathBuf::from(request.output.trim());
+    if output.as_os_str().is_empty() {
+        issues.push(issue(
+            "error",
+            "output-required",
+            "Choose where to save the installer.",
+            "configure.output",
+            "Select Choose Setup output and pick a filename.",
+        ));
+    } else if !output
         .to_string_lossy()
         .to_ascii_lowercase()
         .ends_with(".exe")

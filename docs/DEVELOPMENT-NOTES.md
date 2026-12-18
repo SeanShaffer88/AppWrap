@@ -64,7 +64,10 @@ Do not add files to an existing tagged release to make this change.
 Run `node --test scripts/test-ribbon-setup.mjs` for UI contracts and use a
 disposable Windows account to verify real install, cancellation and removal.
 
-## Draft: Classic Desktop House Style
+## Draft: Studio AMOLED and Classic Desktop
+
+- A new Studio profile starts in AMOLED. The canvas is pure black. Text stays white, including help, placeholders and disabled controls. Deep reds mark actions and selection; a lighter red makes keyboard focus easy to see. Windows contrast themes can still take over.
+- Change Editor theme in Preferences. Classic Desktop follows the system light/dark choice; a saved Classic or imported JSON preference still takes effect. CSS imports last only for the session. These controls affect Studio only, not generated Setup or Uninstall.
 
 - Studio, Setup, and Uninstall use the same surface and control tokens in `ui/house-theme.css`. Raised buttons have visible edges. Fields have a recessed edge. The built-in style follows the Windows light or dark setting. Setup also accepts an explicit light or dark mode from the package manifest.
 - Studio can still read local JSON themes and local CSS. JSON preferences stay in Studio. CSS lasts for the current session. Neither can change a generated Setup or Uninstall window. A Windows accent can add a decorative line. It does not set action text, trust text, or focus colors.

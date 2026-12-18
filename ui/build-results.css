@@ -1,0 +1,9 @@
+/* Authoring-only table; token values come from the selected Studio theme. */
+.build-artifacts[hidden], #view-portable-build-results[hidden] { display: none; }
+.build-artifact-scroll { overflow: auto; max-block-size: 18rem; border: 1px solid var(--border); }
+.build-artifact-table { inline-size: 100%; border-collapse: collapse; text-align: start; }
+.build-artifact-table th, .build-artifact-table td { padding: 7px 9px; border-block-end: 1px solid var(--border); text-align: start; }
+.build-artifact-table :is(th, td):nth-child(2) { text-align: end; white-space: nowrap; }
+.build-artifact-table thead { position: sticky; inset-block-start: 0; background: var(--panel); }
+.build-artifact-table :is(td, code) { overflow-wrap: anywhere; }
+.build-artifact-table small { display: block; color: var(--text-muted); }

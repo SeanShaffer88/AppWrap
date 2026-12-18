@@ -58,7 +58,10 @@
   // which local compilers to execute and supply the hashes that authorize them.
   function portableProjectData(value) {
     const fields = ['outputMode', 'sourceRoot', 'appIcon', 'pngIcons', 'leftPane',
-      'installerIcon', 'output', 'launcherIni', 'installerIni'];
+      'installerIcon', 'output', 'launcherIni', 'installerIni',
+      'appId', 'displayVersion', 'packageVersion', 'name', 'publisher', 'homepage',
+      'category', 'language', 'launcherExe', 'licenseShareable', 'licenseOpenSource',
+      'licenseFreeware', 'licenseCommercialUse'];
     return Object.fromEntries(fields.filter((key) => typeof value?.[key] === 'string')
       .map((key) => [key, value[key]]));
   }
@@ -351,13 +354,14 @@
     if (!candidate) return;
     await whenModalFree();
     showRecovery(candidate, status.drafts.length);
+    return true;
   }
 
   function showRecovery(candidate, draftCount) {
     const draft = candidate.draft;
     const where = draft.projectPath ? fileName(draft.projectPath) : 'an unsaved project';
     const more = draftCount > 1 ? ` ${draftCount - 1} older recovery cop${draftCount === 2 ? 'y is' : 'ies are'} also kept.` : '';
-    const options = [['later', 'Not now', 'secondary'], ['review', 'Review changes', 'secondary'], ['discard', 'Discard', 'secondary'], ['copy', 'Save as a copy…', 'secondary']];
+    const options = [['later', 'Not now', 'secondary'], ['review', 'Review changes', 'secondary'], ['discard', 'Discard', 'secondary'], ['copy', 'Save a copy…', 'secondary']];
     if (candidate.state !== 'saved_changed_since') options.push(['reopen', 'Reopen these edits', 'primary']);
     choose('Recover unsaved work', `AppWrap kept your edits to ${where} from ${new Date(draft.updatedAtMs).toLocaleString()}. ${STATE_TEXT[candidate.state] || ''}${more}`, options, async (choice) => {
       if (choice === 'later') return;
@@ -539,7 +543,7 @@
     const root = $('modal-root');
     const previous = document.activeElement;
     const summary = details.length ? `<div class="panel"><dl class="info-rows">${details.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join('')}</dl></div>` : '';
-    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="alertdialog" aria-modal="true" aria-labelledby="choice-title" aria-describedby="choice-description"><h2 id="choice-title">${escapeHtml(title)}</h2><p id="choice-description">${escapeHtml(message)}</p>${summary}<div class="modal-actions">${options.map(([value, label, kind]) => `<button class="button ${escapeHtml(kind)}" type="button" data-choice="${escapeHtml(value)}">${escapeHtml(label)}</button>`).join('')}</div></section></div>`;
+    root.innerHTML = `<div class="modal-backdrop"><section class="modal project-choice" role="alertdialog" aria-modal="true" aria-labelledby="choice-title" aria-describedby="choice-description"><header class="panel-heading"><h2 id="choice-title">${escapeHtml(title)}</h2></header><p id="choice-description">${escapeHtml(message)}</p>${summary}<div class="modal-actions">${options.map(([value, label, kind]) => `<button class="button ${escapeHtml(kind)}" type="button" data-choice="${escapeHtml(value)}">${escapeHtml(label)}</button>`).join('')}</div></section></div>`;
     let settled = false;
     const finish = (value) => {
       if (settled) return;
