@@ -1,0 +1,45 @@
+# Changelog
+
+Full notes and checksums for older releases are in [GitHub Releases](https://github.com/SeanShaffer88/AppWrap/releases).
+
+## [1.15.1] - 2026-12-18
+
+### Added
+- Add explicit recovery for a signed, single-file reinstall into a retained folder.
+
+### Changed
+- Check the expanded installation folder before adopting a verified CrimsonInstall installation.
+
+### Deprecated
+-
+
+### Removed
+-
+
+### Fixed
+- Restore the previous registration and files when a migration fails.
+- Retry temporary Windows file locks when Portable Studio closes.
+
+### Security
+- Refuse unknown recovery states and do not replace files during retained-folder recovery.
+
+## [1.15.0] - 2026-12-15
+
+### Added
+- Add a guided Basic mode and a full Expert mode for installer and PortableApps configuration.
+
+### Changed
+- Publish the per-user x64 MSI alongside the PortableApps installer and signed, inert Sample Setup.
+- Keep project edits when switching between Basic and Expert modes.
+
+### Deprecated
+-
+
+### Removed
+-
+
+### Fixed
+-
+
+### Security
+-

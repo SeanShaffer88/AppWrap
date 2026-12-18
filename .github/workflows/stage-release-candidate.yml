@@ -103,6 +103,19 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Validate and extract the versioned changelog
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.reviewed.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $checker = Join-Path $env:RUNNER_TEMP 'release_changelog.py'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/SeanShaffer88/aitools/16b48394445ab9a57da8a25197fe002f05164c76/workflow_tools/release_changelog/release_changelog.py' -OutFile $checker
+          if ((Get-FileHash -LiteralPath $checker).Hash -ne 'dff8cb41c91f8d029023e3dd102b0f46f6a1ae1d2e45e8d1c55f531a556a5a03') { throw 'Changelog checker hash mismatch' }
+          python $checker $env:RELEASE_VERSION --file CHANGELOG.md --extract (Join-Path $env:RUNNER_TEMP 'changelog-entry.md')
+
+
       - name: Verify packaging inputs and build tools
         shell: pwsh
         run: |
@@ -268,7 +281,7 @@ jobs:
             "AppWrap-$tag-x64-Portable.paf.exe",
             "AppWrap-$tag-x64-Sample-Setup.exe"
           )
-          $notes = (Get-Content packaging/RELEASE-NOTES.md -Raw).TrimEnd()
+          $notes = (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'changelog-entry.md') -Raw).TrimEnd()
           $notes += "`n`n## SHA-256`n`n"
           foreach ($name in $allowed) {
             $hash = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
