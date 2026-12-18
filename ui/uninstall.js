@@ -8,6 +8,7 @@
   const close = document.getElementById('close-uninstaller');
   const confirm = document.getElementById('confirm-uninstall');
   const error = document.getElementById('remove-error');
+  const note = document.getElementById('remove-note');
   const progressSlot = document.getElementById('removal-progress-slot');
   const native = document.getElementById('removal-progress');
   const mount = document.getElementById('removal-ribbon-mount');
@@ -92,6 +93,13 @@
       status.textContent = count === 1 ? 'Uninstall complete. Removed 1 file.' : 'Uninstall complete. Removed ' + count + ' files.';
       phase = 'done';
       showProgress(100, status.textContent);
+      const warnings = Array.isArray(result.cleanup_warnings)
+        ? result.cleanup_warnings.filter((value) => typeof value === 'string' && value.trim())
+        : [];
+      if (warnings.length) {
+        note.hidden = false;
+        note.textContent = warnings.join('\n');
+      }
     } catch (message) {
       phase = 'failed';
       progressSlot.hidden = true;

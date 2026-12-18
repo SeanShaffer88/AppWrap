@@ -124,10 +124,25 @@ test('only a user click starts one removal; actual counts unwind the ribbon and 
   worker.resolve({ removed_files: 3, is_dry_run: false });
   await removing;
   assert.equal(bus.get('remove-status').textContent, 'Uninstall complete. Removed 3 files.');
+  assert.equal(bus.get('remove-note').hidden, true);
   assert.equal(bus.get('removal-progress-slot').hidden, false);
   assert.equal(ribbon.querySelector('progress').value, 100);
   channel.deliver({ type: 'files', removed: 1, total: 3 });
   assert.equal(ribbon.querySelector('progress').value, 100);
+  assert.equal(bus.get('close-uninstaller').focused, true);
+});
+
+test('completed removal displays retained-entry warnings as text, not failure or markup', async () => {
+  const warning = 'An old <b>sign-in</b> entry may remain.';
+  const bus = windowFixture({
+    confirm_uninstall: () => ({ removed_files: 1, is_dry_run: false, cleanup_warnings: [warning, null, ' ', 15] }),
+  });
+  await tick();
+  await bus.get('confirm-uninstall').click({ isTrusted: true });
+  assert.equal(bus.get('remove-status').textContent, 'Uninstall complete. Removed 1 file.');
+  assert.equal(bus.get('remove-note').textContent, warning);
+  assert.equal(bus.get('remove-note').hidden, false);
+  assert.equal(bus.get('remove-error').hidden, true);
   assert.equal(bus.get('close-uninstaller').focused, true);
 });
 
