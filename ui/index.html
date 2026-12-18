@@ -749,6 +749,36 @@
     </footer>
   </div>
 
+  <dialog class="setup-wizard" id="setup-wizard" aria-labelledby="setup-wizard-title">
+    <header class="first-run-header">
+      <h2 id="setup-wizard-title">Setup Wizard</h2>
+      <button id="welcome-close" class="dialog-close" type="button" aria-label="Close Setup Wizard">&times;</button>
+    </header>
+    <div id="setup-wizard-intro">
+      <div class="studio-welcome-body">
+        <div class="studio-welcome-illustration"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 21 7.7v8.6l-9 5.2-9-5.3V7.7z M3 7.7l9 5.3 9-5.3m-9 5.3v8.5"/></svg></div>
+        <div>
+          <h3>Make an Installer</h3>
+          <p>Choose your app files, tell AppWrap where they go, then review and build your installer.</p>
+          <p>Close the wizard to edit the same project in Advanced.</p>
+          <label class="check-row"><input id="wizard-skip-startup" type="checkbox" /> Do not open Setup Wizard at startup</label>
+        </div>
+      </div>
+      <footer class="first-run-footer">
+        <button id="welcome-advanced" class="button secondary" type="button">Open Advanced</button>
+        <button id="welcome-start" class="button primary" type="button" autofocus>Next</button>
+      </footer>
+    </div>
+    <div id="setup-wizard-main" hidden>
+      <div class="setup-wizard-heading">
+        <h3 id="setup-wizard-stage-title" tabindex="-1">Project</h3>
+        <button class="button secondary small" id="setup-wizard-preview" type="button">Preview Setup</button>
+      </div>
+      <div class="setup-wizard-pages" id="setup-wizard-pages"></div>
+      <div id="setup-wizard-output" hidden></div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <div id="modal-root"></div>
 

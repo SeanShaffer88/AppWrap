@@ -84,11 +84,11 @@ async function load(context, mode) {
   await page.goto(origin + (mode === 'uninstall' ? '/uninstall.html' : '/index.html'));
   await page.locator(selectors[mode][0]).waitFor({ state: 'visible' });
   if (mode === 'compiler') {
-    const welcome = page.getByRole('button', { name: 'Start Wizard' });
-    await welcome.waitFor({ state: 'visible' });
-    await welcome.click();
+    const welcome = page.getByRole('dialog', { name: 'Setup Wizard', exact: true });
+    await welcome.getByRole('button', { name: 'Open Advanced' }).click();
     await welcome.waitFor({ state: 'hidden' });
-    await page.locator('body[data-mode-level="basic"] #wizard-guidance').waitFor({ state: 'visible' });
+    await page.getByRole('button', {name: 'Options', exact: true}).click();
+    await page.getByRole('button', {name: 'Project Definition', exact: true}).click();
     assert.equal(await page.locator('.layout-gallery').count(), 0);
   }
   if (mode === 'installer') await page.locator('#installer-step h1').waitFor({ state: 'visible' });
@@ -173,12 +173,12 @@ try {
     if (mode === 'compiler' || mode === 'uninstall') assert.notEqual(colors.appearance, 'none', JSON.stringify(colors));
     if (mode === 'compiler') {
       const selection = await page.evaluate(() => {
-        const active = document.querySelector('.wizard-step.active');
+        const active = document.querySelector('.studio-rail-button[aria-current]');
         return {
-          text: getComputedStyle(active.querySelector('.step-title')).color,
+          text: getComputedStyle(active.querySelector('svg')).color,
           fill: getComputedStyle(active).backgroundColor,
-          childFill: getComputedStyle(active.querySelector('.step-title')).backgroundColor,
-          forcedAdjust: getComputedStyle(active.querySelector('.step-title')).forcedColorAdjust,
+          childFill: getComputedStyle(active.querySelector('svg')).backgroundColor,
+          forcedAdjust: getComputedStyle(active.querySelector('svg')).forcedColorAdjust,
         };
       });
       assert.ok(contrast(selection.text, selection.fill) >= 4.5, JSON.stringify(selection));
@@ -221,7 +221,7 @@ try {
 
   const authoring = await fixture('compiler', { colorScheme: 'dark' });
   const author = await load(authoring, 'compiler');
-  await author.locator('#tab-options').click();
+  await author.getByRole('button', { name: 'Installation', exact: true }).click();
   const directory = author.locator('#install-dir');
   await directory.waitFor({ state: 'visible' });
   await directory.fill('{localappdata}\\Programs\\Old');
@@ -251,7 +251,7 @@ try {
   await author.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   assert.ok(await location.evaluate((node) => document.activeElement === node));
-  await author.locator('#tab-welcome').click();
+  await author.getByRole('button', { name: 'Wizard Texts', exact: true }).click();
   await author.locator('#wizard-pages').selectOption('finish');
   await author.getByRole('button', { name: 'Preview selected page' }).click();
   await dialog.getByRole('heading', { name: 'Installation complete' }).waitFor();

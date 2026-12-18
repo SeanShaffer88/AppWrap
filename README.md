@@ -31,7 +31,7 @@ AppWrap is an offline-first Windows installer compiler and generated-installer r
 
 ## Guided studio
 
-On the first launch of the new Studio layout, **Welcome** opens over the Advanced editor. Choose **Start Wizard** for guided setup, or close Welcome to work in **Advanced**. The six left-hand icons are Files, Wizard Texts, Window, Options, Uninstaller, and Build. Hover to see a label; keyboard focus and the page heading identify the current section. **Wizard…** reopens guidance without changing the project.
+**Setup Wizard** opens over **Advanced** at each launch by default. On the first page, select **Do not open Setup Wizard at startup** to go directly to Advanced next time. Use **Next** and **Back** to work through the same project without leaving the wizard. Close it at any time to return to Advanced; **Wizard…** reopens it and lets you change the startup preference. The six Advanced icons are Files, Wizard Texts, Window, Options, Uninstaller, and Build. Hover to see a label.
 
 **View → Expert Pipeline** opens the existing pipeline beside a simulated installer preview. It shares the same project and build safeguards as Advanced and the setup wizard. Select a node to edit its inputs or run checks. The bottom tabs open Manifest, Assets, Pipeline, Rehearsal, PortableApps, Build and Receipt. The timeline shows stage order. Its bars do not measure elapsed time. Read actual build messages and receipts in the output console.
 

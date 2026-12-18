@@ -1,5 +1,5 @@
 /* Clickteam-inspired Studio shell; generated Setup does not use this layout. */
-body[data-mode="compiler"][data-mode-level="advanced"] .workspace { grid-template-columns: 64px minmax(0, 1fr); }
+body[data-mode="compiler"]:is([data-mode-level="advanced"],[data-setup-wizard]) #compiler-view .workspace { grid-template-columns: 64px minmax(0, 1fr); }
 body[data-mode="compiler"][data-mode-level="advanced"] :is(.wizard-nav, .wizard-footer, .step-guide),
 body:not([data-mode="compiler"]) :is(.studio-view-label, .studio-wizard-button),
 .studio-rail[hidden], .studio-section-header[hidden], .studio-wizard-button[hidden], #file-custom-options[hidden] { display: none; }
@@ -52,13 +52,42 @@ body[data-mode-level="advanced"] .tab-page { padding-top: 6px; }
 .studio-source-folder input { flex: 1 1 180px; min-width: 0; }
 .studio-source-folder .help { margin: 0; }
 .studio-file-custom { font-size: 11px; color: var(--info); flex: 0 0 auto; }
-.studio-welcome {
-  margin: auto; padding: 0; width: min(640px, calc(100vw - 32px));
-  max-height: calc(100dvh - 36px); color: var(--text); border: 1px solid var(--border-strong);
+#setup-wizard:not([open]), #setup-wizard [hidden], .wizard-nav[hidden] { display: none !important; }
+.setup-wizard {
+  position: fixed; inset: 0; margin: auto; padding: 0;
+  width: min(710px, calc(100vw - 40px)); max-width: none;
+  max-height: calc(100dvh - 48px); color: var(--text);
+  background: var(--panel); border: 1px solid var(--border-strong);
+  border-radius: var(--radius); box-shadow: var(--shadow);
 }
-.studio-welcome::backdrop { background: #070b14b0; }
-.studio-welcome .first-run-header { justify-content: space-between; }
-.studio-welcome .first-run-header h2 { font-size: 17px; }
+.setup-wizard[open] { display: flex; flex-direction: column; }
+.setup-wizard::backdrop { background: #070b1477; }
+.setup-wizard .first-run-header { justify-content: space-between; }
+.setup-wizard .first-run-header h2 { font-size: 17px; }
+.setup-wizard .first-run-footer { justify-content: flex-end; }
+.setup-wizard #setup-wizard-intro { overflow: auto; }
+.setup-wizard #setup-wizard-main { display: flex; flex-direction: column; min-height: 0; }
+.setup-wizard-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 9px 14px; border-bottom: 1px solid var(--border);
+}
+.setup-wizard-heading h3 { margin: 0; font-size: 18px; }
+.setup-wizard-pages { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.setup-wizard .tab-pages { overflow: visible; flex: 0 0 auto; }
+.setup-wizard #output-build-button,
+.setup-wizard #package-step .editor-tabs, .setup-wizard .step-guide { display: none; }
+.setup-wizard .wizard-footer { flex-wrap: wrap; }
+.setup-wizard .wizard-footer-actions { flex-wrap: wrap; margin-inline-start: auto; }
+.setup-wizard .wizard-footer-status { min-width: min(100%, 185px); }
+.setup-wizard .output-bar { flex-wrap: wrap !important; }
+.setup-wizard .check-row { margin-top: 15px; }
+.wizard-background { padding: 14px; }
+body[data-setup-wizard] .studio-rail { grid-column: 1; }
+body[data-setup-wizard] #compiler-view .wizard-body { grid-column: 2; }
+@media (max-width: 720px) {
+  .setup-wizard { width: calc(100vw - 24px); max-height: calc(100dvh - 28px); }
+  .setup-wizard .file-options-grid, .setup-wizard .files-workspace { grid-template-columns: minmax(0, 1fr); }
+}
 .studio-welcome-body { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 17px; padding: 16px; }
 .studio-welcome-illustration {
   display: grid; place-items: center; background: var(--stage-active-bg); color: var(--stage-active-text);
@@ -67,7 +96,6 @@ body[data-mode-level="advanced"] .tab-page { padding-top: 6px; }
 .studio-welcome-illustration svg { width: 39px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .studio-welcome-body h3 { font-size: 22px; line-height: 1.15; margin: 4px 0 9px; }
 .studio-welcome-body p { margin-bottom: 9px; }
-.studio-welcome .first-run-footer { justify-content: flex-end; }
 @media (max-height: 440px) { .studio-rail-button { min-height: 37px; } }
 @media (max-height: 355px) { .studio-rail { overflow-y: auto; scrollbar-width: thin; } }
 @media (max-width: 540px) {

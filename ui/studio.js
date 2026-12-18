@@ -32,7 +32,7 @@
     uninstaller: { label: 'Uninstaller', pages: [['uninstaller', 'Uninstaller']] },
     build: { label: 'Build', pages: [['build', 'Build & Test'], ['portableapps', 'PortableApps']] },
   };
-  const welcomeSeenKey = 'appwrap.studioWelcomeSeen.v2';
+  const wizardStartupKey = 'appwrap.skipSetupWizardOnLaunch';
 
   function advancedSectionFor(page) {
     return Object.keys(advancedSections).find((id) => advancedSections[id].pages.some(([name]) => name === page));
@@ -249,10 +249,11 @@
     const index = wizardOrder.indexOf(name);
     if (index === -1) return;
     studio.currentStage = name;
+    $('setup-wizard-output').hidden = !['portableapps', 'build'].includes(name);
     const position = $('wizard-position');
     if (position) position.textContent = `Stage ${index + 1} of ${wizardOrder.length} — ${wizardTitles[name]}`;
     const back = $('wizard-back');
-    if (back) back.disabled = index === 0;
+    if (back) back.disabled = index === 0 && !wizard.active;
     const next = $('wizard-next');
     const buildButton = $('wizard-build');
     const isBuild = name === 'build';
@@ -274,7 +275,12 @@
     }
     for (const page of document.querySelectorAll('.tab-page')) {
       page.hidden = page.id !== `${name}-step`;
-      page.setAttribute('aria-labelledby', studio.mode === 'advanced' ? 'studio-section-title' : `tab-${page.id.slice(0, -5)}`);
+      page.setAttribute('aria-labelledby', studio.mode === 'advanced' ? 'studio-section-title' : 'setup-wizard-stage-title');
+    }
+    if (studio.mode === 'basic' && wizard.guided) {
+      $('setup-wizard-stage-title').textContent = wizardTitles[name];
+      $('setup-wizard-pages').scrollTop = 0;
+      if (focusTab) $('setup-wizard-stage-title').focus();
     }
     if (focusTab && studio.mode === 'advanced') $('studio-section-title').focus();
     if (name === 'shortcuts') renderDeclaredShortcuts();
@@ -410,7 +416,7 @@
     go('review');
   }
 
-  function setMode(mode, persist = true) {
+  function setMode(mode) {
     const priorView = document.body.dataset.modeLevel;
     if (priorView === 'advanced' && mode !== 'advanced') {
       studio.advancedSigningOpen = $('signing-details').open;
@@ -420,12 +426,12 @@
     const advanced = studio.mode === 'advanced';
     document.body.dataset.modeLevel = studio.mode;
     ideApplyMode(expert);
-    $('studio-rail').hidden = !advanced;
-    $('studio-section-header').hidden = !advanced;
-    document.querySelector('.wizard-nav').hidden = advanced;
-    document.querySelector('.wizard-footer').hidden = advanced;
-    $('studio-view-label').textContent = advanced ? 'Advanced' : expert ? 'Expert Pipeline' : 'Setup Wizard';
-    $('toolbar-wizard').hidden = studio.mode === 'basic';
+    $('studio-rail').hidden = expert;
+    $('studio-section-header').hidden = expert;
+    document.querySelector('.wizard-nav').hidden = true;
+    document.querySelector('.wizard-footer').hidden = studio.mode !== 'basic';
+    $('studio-view-label').textContent = expert ? 'Expert Pipeline' : 'Advanced';
+    $('toolbar-wizard').hidden = false;
     for (const name of ['basic', 'advanced', 'expert']) {
       const active = name === studio.mode;
       $('mode-toggle-' + name).classList.toggle('active', active);
@@ -441,37 +447,83 @@
       setEditorMode('visual');
       activateTab(studio.wizardStage || 'package');
     }
-    if (persist) storageSet('appwrap.studioMode', studio.mode);
     refreshGuide();
   }
 
-  function showWelcome() {
-    const root = $('modal-root');
-    if (state.busy || root.firstElementChild) return;
-    root.innerHTML = '<dialog class="first-run studio-welcome" aria-labelledby="first-run-title" aria-describedby="first-run-description">' +
-      '<header class="first-run-header"><h2 id="first-run-title">Welcome to AppWrap</h2><button id="welcome-close" class="dialog-close" type="button" aria-label="Close Welcome and open Advanced">×</button></header>' +
-      '<div class="studio-welcome-body"><div class="studio-welcome-illustration"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 21 7.7v8.6l-9 5.2-9-5.2V7.7z M3 7.7l9 5.3 9-5.3m-9 5.3v8.5"/></svg></div>' +
-      '<div><h3>Make your first installer</h3><p id="first-run-description">The wizard helps you choose your app files, set the install folder, and preview the result.</p><p><strong>Close this prompt to work directly in Advanced.</strong></p></div></div>' +
-      '<footer class="first-run-footer"><button id="welcome-advanced" class="button secondary" type="button">Open Advanced</button><button id="welcome-start" class="button primary" type="button" autofocus>Start Wizard</button></footer></dialog>';
-    const dialog = root.firstElementChild;
-    const finish = (guided) => {
-      if (!dialog.isConnected) return;
-      dialog.close();
-      dialog.remove();
-      storageSet(welcomeSeenKey, true);
-      if (guided) {
-        setMode('basic');
-        document.querySelector('.wizard-step.active')?.focus();
-      } else {
-        setMode('advanced');
-        $('studio-section-title').focus();
-      }
-    };
-    $('welcome-start').addEventListener('click', () => finish(true));
-    $('welcome-advanced').addEventListener('click', () => finish(false));
-    $('welcome-close').addEventListener('click', () => finish(false));
-    dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(false); });
+  // Move the live controls, never duplicate the editable project state.
+  // The modal owns keyboard focus while Advanced remains visible behind it.
+  const wizard = { moves: [], active: false, guided: false };
+  function moveIntoWizard(el, destination) {
+    const anchor = document.createComment('Setup Wizard control');
+    el.before(anchor);
+    wizard.moves.push({ el, anchor });
+    destination.append(el);
+  }
+  function enterWizardPages() {
+    wizard.guided = true;
+    $('setup-wizard-intro').hidden = true;
+    $('setup-wizard-main').hidden = false;
+    setMode('basic');
+    $('setup-wizard-stage-title').focus();
+  }
+  function showWizardIntro() {
+    wizard.guided = false;
+    $('setup-wizard-main').hidden = true;
+    $('setup-wizard-intro').hidden = false;
+    $('welcome-start').focus();
+  }
+  function closeSetupWizard() {
+    if (!wizard.active) return;
+    if (state.busy || $('modal-root').firstElementChild) {
+      toast('Finish the current task or dialog before closing Setup Wizard.');
+      return;
+    }
+    const dialog = $('setup-wizard');
+    dialog.close();
+    for (const { el, anchor } of wizard.moves.splice(0).reverse()) anchor.replaceWith(el);
+    $('studio-wizard-background').remove();
+    delete document.body.dataset.setupWizard;
+    wizard.active = false;
+    wizard.guided = false;
+    setMode('advanced');
+    if (wizard.trigger?.isConnected && !wizard.trigger.closest('[hidden]')) wizard.trigger.focus();
+    else $('studio-section-title').focus();
+  }
+  function showSetupWizard(event) {
+    if (wizard.active || state.busy || $('modal-root').firstElementChild) return;
+    wizard.trigger = event?.currentTarget;
+    setMode('advanced');
+    studio.wizardStage = 'package';
+    const body = document.querySelector('#compiler-view .wizard-body');
+    const pages = body.querySelector('.tab-pages');
+    // Advanced retains its real header and navigation. Its non-interactive
+    // background keeps the last section visible while the live form is in Setup.
+    const background = document.createElement('div');
+    background.id = 'studio-wizard-background';
+    background.className = 'tab-pages wizard-background';
+    background.inert = true;
+    background.setAttribute('aria-hidden', 'true');
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    const title = document.createElement('h3');
+    title.textContent = $('studio-section-title').textContent;
+    const detail = document.createElement('p');
+    detail.textContent = $('package-name').value;
+    panel.append(title, detail);
+    background.append(panel);
+    pages.before(background);
+    document.body.dataset.setupWizard = 'open';
+    wizard.active = true;
+    moveIntoWizard(pages, $('setup-wizard-pages'));
+    moveIntoWizard(document.querySelector('.output-bar'), $('setup-wizard-output'));
+    moveIntoWizard(document.querySelector('.wizard-footer'), $('setup-wizard-main'));
+    moveIntoWizard($('modal-root'), $('setup-wizard'));
+    moveIntoWizard($('toast'), $('setup-wizard'));
+    $('wizard-skip-startup').checked = storageGet(wizardStartupKey, false) === true;
+    const dialog = $('setup-wizard');
+    showWizardIntro();
     dialog.showModal();
+    $('welcome-start').focus();
   }
 
   function previewForStage(trigger) {
@@ -2051,20 +2103,21 @@
     });
     $('wizard-back')?.addEventListener('click', () => {
       const index = wizardOrder.indexOf(studio.currentStage || 'package');
-      if (index > 0) requestTab(wizardOrder[index - 1]);
+      if (index === 0) showWizardIntro();
+      if (index > 0) requestTab(wizardOrder[index - 1], { focusTab: true });
     });
     $('wizard-next')?.addEventListener('click', () => {
       const index = wizardOrder.indexOf(studio.currentStage || 'package');
       if (studio.currentStage === 'package' && studio.portableMode === 'paf') {
         if (!stepStatus('package').complete) guideMissing('package');
-        else requestTab('portableapps');
+        else requestTab('portableapps', { focusTab: true });
         return;
       }
       if (studio.currentStage === 'files' && studio.portableMode !== 'paf' && !stepStatus('configure').complete) {
         guideMissing('configure');
         return;
       }
-      if (index !== -1 && index < wizardOrder.length - 1) requestTab(wizardOrder[index + 1]);
+      if (index !== -1 && index < wizardOrder.length - 1) requestTab(wizardOrder[index + 1], { focusTab: true });
     });
     $('wizard-build')?.addEventListener('click', () => requestBuild());
     document.querySelectorAll('.subtab[data-subtab]').forEach((tab) => {
@@ -2121,11 +2174,23 @@
     }
     for (const radio of document.querySelectorAll('input[name="theme-mode"]')) radio.addEventListener('change', () => writeSection('theme', 'mode', radio.value));
     $('use-system-accent').addEventListener('change', () => writeSection('theme', 'use_system_accent', $('use-system-accent').checked));
-    $('toolbar-wizard').addEventListener('click', showWelcome);
-    $('mode-toggle-basic').addEventListener('click', () => { setMode('basic'); document.querySelector('.wizard-step.active')?.focus(); });
+    $('toolbar-wizard').addEventListener('click', showSetupWizard);
+    $('mode-toggle-basic').addEventListener('click', showSetupWizard);
+    $('welcome-start').addEventListener('click', enterWizardPages);
+    $('welcome-close').addEventListener('click', closeSetupWizard);
+    $('welcome-advanced').addEventListener('click', closeSetupWizard);
+    $('wizard-skip-startup').addEventListener('change', (event) => storageSet(wizardStartupKey, event.target.checked));
+    $('setup-wizard').addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeSetupWizard();
+    });
+    $('setup-wizard').addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && $('modal-root').firstElementChild) event.preventDefault();
+    }, { capture: true });
+    $('setup-wizard-preview').addEventListener('click', (event) => previewForStage(event.currentTarget));
     $('mode-toggle-advanced').addEventListener('click', () => { setMode('advanced'); $('studio-section-title').focus(); });
     $('mode-toggle-expert').addEventListener('click', () => { setMode('expert'); document.querySelector('.ide-tab.active')?.focus(); });
-    $('wizard-cancel').addEventListener('click', () => { setMode('advanced'); $('studio-section-title').focus(); });
+    $('wizard-cancel').addEventListener('click', closeSetupWizard);
     const rail = [...document.querySelectorAll('.studio-rail-button[data-studio-section]')];
     for (const button of rail) {
       button.addEventListener('click', () => requestTab(advancedSections[button.dataset.studioSection].pages[0][0]));
@@ -2274,9 +2339,8 @@
     $('paf-browse-folder')?.addEventListener('click', async () => { try { const path = await invoke('choose_directory'); if (path) { $('paf-folder').value = displayPath(path); $('paf-folder').dispatchEvent(new Event('input', { bubbles: true })); } } catch (error) { toast(errorMessage(error), true); } });
     ideInit();
     wire();
-    const seen = storageGet(welcomeSeenKey, false);
-    setMode(seen ? storageGet('appwrap.studioMode', 'advanced') : 'advanced', false);
-    if (!seen) showWelcome();
+    setMode('advanced');
+    if (storageGet(wizardStartupKey, false) !== true) showSetupWizard();
     syncInstallFields();
     updateConfigureSummary();
     refreshGuide();

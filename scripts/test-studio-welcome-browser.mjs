@@ -76,12 +76,13 @@ try {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(origin + '/index.html');
-  const welcome = page.getByRole('dialog', { name: 'Welcome to AppWrap' });
+  const welcome = page.getByRole('dialog', { name: 'Setup Wizard', exact: true });
+  const skip = welcome.getByRole('checkbox', { name: 'Do not open Setup Wizard at startup' });
   await welcome.waitFor();
   assert.equal(await page.locator('body').getAttribute('data-mode-level'), 'advanced');
   if (evidence) await page.screenshot({ path: path.join(evidence, 'welcome.png') });
-  await welcome.getByRole('button', { name: 'Close Welcome and open Advanced' }).click();
-  await welcome.waitFor({ state: 'detached' });
+  await welcome.getByRole('button', { name: 'Close Setup Wizard' }).click();
+  await welcome.waitFor({ state: 'hidden' });
   await page.locator('#studio-section-header').waitFor();
   assert.equal(await page.locator('body').getAttribute('aria-current'), null);
   const rail = page.getByRole('navigation', { name: 'Advanced sections' });
@@ -140,9 +141,26 @@ try {
   assert.equal(JSON.parse(analysisBefore.manifestText).files[1].destination, '{app}\\docs\\readme.txt');
 
   await page.getByRole('button', { name: 'Wizard…' }).click();
-  await welcome.getByRole('button', { name: 'Start Wizard' }).click();
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
   assert.equal(await mode(), 'basic');
-  await page.getByRole('button', { name: 'Close Wizard' }).click();
+  const project = welcome.locator('#package-name');
+  await project.waitFor();
+  assert.ok(await welcome.evaluate(node => node.matches(':modal')));
+  await page.locator('#studio-rail').waitFor({ state: 'visible' });
+  assert.ok(await project.evaluate(node => !!node.closest('#setup-wizard')));
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  await welcome.getByRole('heading', { name: 'Files', exact: true }).waitFor();
+  await welcome.getByRole('button', { name: 'Preview Setup' }).click();
+  await page.getByRole('dialog', { name: 'Setup preview' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Setup preview' }).waitFor({state:'hidden'});
+  assert.ok(await welcome.isVisible(), 'Escape closes the nested preview before Setup Wizard');
+  await welcome.getByRole('button', { name: 'Back', exact: true }).click();
+  await project.waitFor();
+  await welcome.getByRole('button', { name: 'Back', exact: true }).click();
+  await skip.waitFor();
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  await welcome.getByRole('button', { name: 'Close Wizard', exact: true }).click();
   assert.equal(await mode(), 'advanced');
   assert.deepEqual(await getInput(), before);
   await view('Expert pipeline');
@@ -181,10 +199,10 @@ try {
   await page.getByRole('button', { name: 'Wizard…' }).click();
   await welcome.waitFor();
   await page.keyboard.press('Escape');
-  await welcome.waitFor({ state: 'detached' });
+  await welcome.waitFor({ state: 'hidden' });
   assert.equal(await mode(), 'advanced');
   await context.close();
-  console.log('PASS: Welcome X/Escape, Wizard return, six icon links, hover/focus, project and review inputs unchanged, read-only preview/test, compact layout.');
+  console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {
   await browser.close();
 }
