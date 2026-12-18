@@ -1735,6 +1735,9 @@ fn uninstall_inner(
         }
         None => None,
     };
+    if !retention.legacy_files.is_empty() {
+        cleanup_warnings.push(migration::LEGACY_STARTUP_WARNING.into());
+    }
     for warning in &cleanup_warnings {
         sink.emit(InstallEvent::Log {
             level: "warning".into(),

@@ -202,6 +202,8 @@ pub struct MigrationPreview {
     pub rollback: String,
 }
 
+pub(crate) const LEGACY_STARTUP_WARNING: &str = "A sign-in entry from CrimsonInstall can remain after uninstall. In Windows Settings > Apps > Startup, turn off the old entry only if you recognize it.";
+
 impl CrimsonInstallCandidate {
     pub fn preview(&self) -> MigrationPreview {
         MigrationPreview {
@@ -221,7 +223,8 @@ impl CrimsonInstallCandidate {
                 ),
                 "All files and data stored in the install folder".into(),
                 "Existing main program shortcuts are kept. An old Start Menu shortcut can remain after uninstall. Remove it manually only if you recognize it.".into(),
-                "The Start-at-login entry (HKCU Run), if one exists".into(),
+                "The existing Start-at-login choice is kept during migration.".into(),
+                LEGACY_STARTUP_WARNING.into(),
                 "File associations and Open With registration".into(),
                 "Component selection recorded by the CrimsonInstall installer".into(),
             ],
@@ -833,12 +836,16 @@ mod tests {
     }
 
     #[test]
-    fn adoption_preview_warns_that_legacy_app_shortcuts_are_preserved() {
+    fn adoption_preview_warns_that_legacy_integrations_are_preserved() {
         let preview = test_candidate().preview();
         assert!(preview.keeps.iter().any(|entry| {
             entry.contains("Start Menu shortcut can remain after uninstall")
                 && entry.contains("only if you recognize it")
         }));
+        assert!(preview
+            .keeps
+            .iter()
+            .any(|entry| entry == LEGACY_STARTUP_WARNING));
         assert_eq!(preview.removes.len(), 1);
         assert!(preview.removes[0].contains("'Uninstall TrayNote.lnk'"));
     }
