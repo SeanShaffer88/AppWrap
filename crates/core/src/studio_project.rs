@@ -258,6 +258,7 @@ pub struct BuildAttempt {
 }
 
 static ACTIVE_BUILD_ATTEMPTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static KNOWN_GOOD_WRITE: Mutex<()> = Mutex::new(());
 
 fn active_build_attempts() -> MutexGuard<'static, BTreeSet<String>> {
     ACTIVE_BUILD_ATTEMPTS
@@ -454,21 +455,41 @@ impl ProjectStore {
     }
 
     fn keep_known_good(&self, path: &Path, bytes: &[u8], saved_at_ms: u64) -> std::io::Result<()> {
+        // Millisecond clocks can tie and can move backwards. Allocate a
+        // monotonically increasing filename stamp from the existing copies
+        // instead of letting hash text decide which copy survives pruning.
+        // This lock serializes copy bookkeeping within this Studio process.
+        let _guard = KNOWN_GOOD_WRITE
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let directory = self.known_good_dir(path);
         fs::create_dir_all(&directory)?;
-        let name = format!(
-            "{saved_at_ms:016}-{}.copy",
-            &hex::encode(sha256(bytes))[..12]
-        );
+        let stamp = match list_copies(&directory)
+            .iter()
+            .filter_map(|copy| known_good_parts(copy).map(|(stamp, _)| stamp))
+            .max()
+        {
+            Some(latest) => saved_at_ms.max(latest.checked_add(1).ok_or_else(|| {
+                std::io::Error::other("known-good copy timestamp is out of range")
+            })?),
+            None => saved_at_ms,
+        };
+        let name = format!("{stamp:016}-{}.copy", &hex::encode(sha256(bytes))[..12]);
         atomic_write(&directory.join(name), bytes)?;
         fs::write(
             directory.join("source.txt"),
             path.to_string_lossy().as_bytes(),
         )?;
-        let mut copies = list_copies(&directory);
+        let mut copies: Vec<_> = list_copies(&directory)
+            .into_iter()
+            .filter_map(|copy| {
+                let stamp = known_good_parts(&copy)?.0;
+                Some((stamp, copy))
+            })
+            .collect();
         copies.sort();
         while copies.len() > KNOWN_GOOD_COPIES {
-            let oldest = copies.remove(0);
+            let (_, oldest) = copies.remove(0);
             let _ = fs::remove_file(oldest);
         }
         Ok(())
@@ -479,11 +500,10 @@ impl ProjectStore {
         let mut copies: Vec<KnownGoodCopy> = list_copies(&self.known_good_dir(path))
             .into_iter()
             .filter_map(|copy| {
-                let name = copy.file_stem()?.to_str()?.to_owned();
-                let (stamp, hash) = name.split_once('-')?;
+                let (stamp, hash) = known_good_parts(&copy)?;
                 Some(KnownGoodCopy {
                     path: copy.to_string_lossy().into_owned(),
-                    saved_at_ms: stamp.parse().ok()?,
+                    saved_at_ms: stamp,
                     sha256: hash.to_owned(),
                 })
             })
@@ -994,6 +1014,19 @@ fn temporary_sibling(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.appwrap-save-{unique}.tmp"))
 }
 
+fn known_good_parts(path: &Path) -> Option<(u64, &str)> {
+    let (stamp, hash) = path.file_stem()?.to_str()?.split_once('-')?;
+    if stamp.len() < 16
+        || hash.len() != 12
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    Some((stamp.parse().ok()?, hash))
+}
+
 fn list_copies(directory: &Path) -> Vec<PathBuf> {
     fs::read_dir(directory)
         .map(|entries| {
@@ -1193,6 +1226,29 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn known_good_order_survives_clock_ties_and_backwards_steps() {
+        let (_temp, store, folder) = setup();
+        let path = folder.join("rapid.awproj");
+        let backup_dir = store.known_good_dir(&path);
+        fs::create_dir_all(&backup_dir).unwrap();
+        let unrelated = backup_dir.join("other.copy");
+        fs::write(&unrelated, b"do not prune this").unwrap();
+
+        for ordinal in 0..8u8 {
+            let stamp = if ordinal < 4 { 20_000 } else { 19_000 };
+            store.keep_known_good(&path, &[ordinal], stamp).unwrap();
+        }
+        let copies = store.known_good(&path);
+        let contents: Vec<_> = copies
+            .iter()
+            .map(|copy| fs::read(&copy.path).unwrap()[0])
+            .collect();
+        assert_eq!(contents, vec![7, 6, 5, 4, 3]);
+        assert_eq!(copies.len(), KNOWN_GOOD_COPIES);
+        assert_eq!(fs::read(unrelated).unwrap(), b"do not prune this");
     }
 
     #[test]
