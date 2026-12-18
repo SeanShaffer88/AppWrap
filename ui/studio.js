@@ -279,11 +279,12 @@
     if (studio.mode === 'basic' && wizard.guided) {
       $('setup-wizard-stage-title').textContent = wizardTitles[name];
       $('setup-wizard-pages').scrollTop = 0;
-      if (focusTab) (name === 'build' ? $('wizard-review-advanced') : $('setup-wizard-stage-title')).focus();
+      if (focusTab && name !== 'build') $('setup-wizard-stage-title').focus();
     }
     if (focusTab && studio.mode === 'advanced') $('studio-section-title').focus();
     if (name === 'shortcuts') renderDeclaredShortcuts();
     syncWizardFooter(name);
+    if (focusTab && name === 'build' && studio.mode === 'basic' && wizard.guided) $('wizard-review-advanced').focus();
   }
   function activateSubtab(name) {
     for (const tab of document.querySelectorAll('.subtab[data-subtab]')) {

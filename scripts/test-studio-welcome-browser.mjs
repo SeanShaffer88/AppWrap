@@ -178,9 +178,10 @@ try {
   assert.equal(await review.evaluate(node => node === document.activeElement), true);
   assert.equal(await welcome.locator('#start-build').isVisible(), false, 'only the explicit Build Now option is offered on Finish');
   await welcome.getByRole('button', { name: 'Back', exact: true }).click();
-  await welcome.getByRole('heading', { name: 'PortableApps', exact: true }).waitFor();
+  assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), 'PortableApps');
   await welcome.getByRole('button', { name: 'Next', exact: true }).click();
-  await review.click();
+  assert.equal(await review.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Enter');
   await welcome.waitFor({ state: 'hidden' });
   assert.equal(await mode(), 'advanced');
   assert.equal(await advancedHeading().textContent(), 'Build');
