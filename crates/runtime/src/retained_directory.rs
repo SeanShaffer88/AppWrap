@@ -1631,20 +1631,59 @@ component = "core"
     const STAGED_CASE: &str = "APPWRAP_TEST_RETAINED_STAGE_CASE";
 
     fn publish_staged_without_replacement(
-        source: &Path,
-        destination: &Path,
+        source: &File,
+        destination_root: &HeldEntry,
+        name: &str,
     ) -> std::io::Result<()> {
+        use std::mem::{offset_of, size_of};
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-        let wide = |path: &Path| {
-            path.as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect::<Vec<_>>()
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::Storage::FileSystem::{FileRenameInfo, FILE_RENAME_INFO};
+
+        #[repr(C)]
+        struct RenameBuffer {
+            flags: u32,
+            root: HANDLE,
+            length: u32,
+            name: [u16; 1024],
+        }
+        const _: () = {
+            assert!(offset_of!(RenameBuffer, root) == offset_of!(FILE_RENAME_INFO, RootDirectory));
+            assert!(
+                offset_of!(RenameBuffer, length) == offset_of!(FILE_RENAME_INFO, FileNameLength)
+            );
+            assert!(offset_of!(RenameBuffer, name) == offset_of!(FILE_RENAME_INFO, FileName));
         };
-        // No REPLACE_EXISTING or COPY_ALLOWED. Test fixture paths only.
-        let status = unsafe { MoveFileExW(wide(source).as_ptr(), wide(destination).as_ptr(), 0) };
-        if status == 0 {
+        validate_leaf(&BTreeMap::new(), name).map_err(std::io::Error::other)?;
+        destination_root.recheck().map_err(std::io::Error::other)?;
+        let destination = destination_root.path.join(name);
+        let mut rename = RenameBuffer {
+            flags: 0,
+            root: std::ptr::null_mut(),
+            length: 0,
+            name: [0; 1024],
+        };
+        for (index, unit) in destination.as_os_str().encode_wide().enumerate() {
+            if index + 1 >= rename.name.len() {
+                return Err(std::io::Error::other(
+                    "destination exceeds the test path limit",
+                ));
+            }
+            rename.name[index] = unit;
+            rename.length += 2;
+        }
+        // The buffer is aligned and contains both the header and bounded leaf.
+        // ReplaceIfExists is false; no source path is reopened.
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                source.as_raw_handle(),
+                FileRenameInfo,
+                std::ptr::from_ref(&rename).cast(),
+                (offset_of!(RenameBuffer, name) + rename.length as usize + 2)
+                    .max(size_of::<FILE_RENAME_INFO>()) as u32,
+            )
+        };
+        if ok == 0 {
             Err(std::io::Error::last_os_error())
         } else {
             Ok(())
@@ -1663,24 +1702,43 @@ component = "core"
         let base = std::env::temp_dir().join(name);
         let app = base.join("app");
         let stage = base.join("staged.bin");
+        let _held_parents = HeldLocation::open(&base, true).unwrap();
         let mut file = StateFile::create(stage.clone()).unwrap();
         file.write(STAGED_PAYLOAD).unwrap();
+        let directory = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
+            .share_mode(FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&app)
+            .unwrap();
+        let destination_root = HeldEntry {
+            identity: HeldEntry::inspect(&directory, EntryKind::Directory, &app).unwrap(),
+            file: directory,
+            path: app.clone(),
+            kind: EntryKind::Directory,
+        };
+        assert!(fs::rename(&app, base.join("renamed-root")).is_err());
         let record = StagedFileRecord {
-            root: HeldEntry::open(&app, EntryKind::Directory)
-                .unwrap()
-                .identity,
+            root: destination_root.identity.clone(),
             payload: file.0.identity.clone().unwrap(),
         };
-        drop(file);
         let mut marker = StateFile::create(base.join("staged.json")).unwrap();
         marker.write(&serde_json::to_vec(&record).unwrap()).unwrap();
 
         let target = app.join("payload.exe");
         match case.as_str() {
             "staged" => assert!(!target.exists()),
-            "published" => publish_staged_without_replacement(&stage, &target).unwrap(),
+            "published" => {
+                publish_staged_without_replacement(&file.0.file, &destination_root, "payload.exe")
+                    .unwrap()
+            }
             "collision" => {
-                let err = publish_staged_without_replacement(&stage, &target).unwrap_err();
+                let err = publish_staged_without_replacement(
+                    &file.0.file,
+                    &destination_root,
+                    "payload.exe",
+                )
+                .unwrap_err();
                 assert!(matches!(err.raw_os_error(), Some(80 | 183)), "{err}");
             }
             _ => panic!("unknown stage checkpoint"),
