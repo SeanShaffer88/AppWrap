@@ -125,6 +125,7 @@ try {
   assert.equal(await page.locator('#file-overrides').isVisible(), false, 'unlisted file has no overrides until included');
   await page.locator('#include-selected-file').click();
   await page.locator('#file-overrides').waitFor();
+  assert.equal(await page.locator('#include-selected-file').isVisible(), false, 'Include is not shown again for an included file');
   const included = await page.locator('#manifest-editor').inputValue();
   assert.equal(JSON.parse(included).files.length, 3, 'adding one file preserves both previously declared files');
   await page.waitForFunction(() => fixtureCalls.some(item => item.command === 'studio_write_draft'));

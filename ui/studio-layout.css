@@ -49,7 +49,12 @@ body[data-mode-level="advanced"] .tab-page { padding-top: 6px; }
 }
 .studio-source-folder label { font-weight: 700; }
 .studio-source-folder .field-actions { display: flex; gap: 6px; margin: 0; flex-wrap: wrap; }
-.studio-source-folder input { flex: 1 1 180px; min-width: 0; }
+.studio-source-folder .field-actions > input { flex: 1 1 180px; min-width: 0; }
+.studio-source-folder .source-recursive { justify-content: flex-start; }
+.file-options-card [hidden] { display: none !important; }
+.file-options-card .field-row-control { grid-template-columns: minmax(72px, 24%) minmax(0, 1fr); gap: 7px; }
+.file-options-card .field-row-control select { width: 100%; min-width: 0; }
+.file-options-card .field-hint { margin-bottom: 4px; }
 .studio-source-folder .help { margin: 0; }
 .studio-file-custom { font-size: 11px; color: var(--info); flex: 0 0 auto; }
 #setup-wizard:not([open]), #setup-wizard [hidden], .wizard-nav[hidden] { display: none !important; }

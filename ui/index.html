@@ -305,12 +305,13 @@
                       </select>
                     </label>
                     <label class="field-row-control" for="file-name"><span>File name</span><input id="file-name" type="text" disabled autocomplete="off" spellcheck="false" /></label>
-                    <div class="field-row-control"><label for="file-role"><span>File role</span>
+                    <label class="field-row-control" for="file-role"><span>File role</span>
                       <select id="file-role" disabled>
                         <option value="main">Main app</option>
                         <option value="support">Support file</option>
                       </select>
-                    </label><small class="field-hint">Used by both outputs.</small></div>
+                    </label>
+                    <small class="field-hint">File role applies to both outputs.</small>
                   </div>
                   <div class="source-row"><span class="source-label">Source folder</span><code id="file-source-path" class="source-path">—</code></div>
                   <p id="file-status" class="file-status" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true" class="status-mark"><circle cx="10" cy="10" r="9"/><path class="check" d="M6 10.4 9 13.2 14.5 7.4"/></svg><span>File found.</span></p>
