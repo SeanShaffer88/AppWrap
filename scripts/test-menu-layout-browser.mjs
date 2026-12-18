@@ -46,6 +46,15 @@ try {
     await page.goto(origin + '/index.html');
     await page.locator('[data-mode-level="advanced"]').waitFor();
     await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      window.fixtureToolClicks = [];
+      for (const name of ['preview', 'test', 'build']) {
+        document.getElementById('toolbar-' + name).addEventListener('click', (event) => {
+          event.stopImmediatePropagation();
+          window.fixtureToolClicks.push(name);
+        }, true);
+      }
+    });
     if (rtl) await page.evaluate(() => {
       document.documentElement.dir = 'rtl';
       for (const item of document.querySelectorAll('.menu-item, .menu-key')) item.style.fontSize = '18px';
@@ -87,6 +96,19 @@ try {
       assert.ok(box && box.x >= 0 && box.x + box.width <= 760, name + ': ' + id + ' fits viewport');
       await page.keyboard.press('Escape');
     }
+    await page.locator('#menu-tools-button').click();
+    const tools = page.locator('#menu-tools');
+    assert.deepEqual(await tools.locator('[aria-keyshortcuts]').evaluateAll(items =>
+      items.map(item => [item.querySelector('.menu-label').textContent, item.getAttribute('aria-keyshortcuts')])),
+      [['Preview installer screens', 'F8'], ['Test install plan (dry run)', 'F6'], ['Build selected output', 'F7']]);
+    await tools.locator('#menu-preview').click();
+    await page.keyboard.press('F6');
+    await page.keyboard.press('F7');
+    await page.keyboard.press('F8');
+    assert.deepEqual(await page.evaluate(() => window.fixtureToolClicks), ['preview', 'test', 'build', 'preview']);
+    await page.evaluate(() => document.querySelector('#modal-root').append(document.createElement('div')));
+    await page.keyboard.press('F7');
+    assert.equal(await page.evaluate(() => window.fixtureToolClicks.length), 4, 'active modal must block Build shortcut');
     console.log(name + ': shortcuts aligned and readable; menus fit; Escape restores focus');
     await context.close();
   }

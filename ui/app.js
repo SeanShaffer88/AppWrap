@@ -1041,10 +1041,16 @@ async function boot() {
       else if (key === 'o') { event.preventDefault(); $('toolbar-open').click(); }
       return;
     }
-    if (event.key === 'F7') { event.preventDefault(); window.AppWrapStudio?.requestBuild?.(); }
+    if (mod || event.shiftKey || event.altKey || event.repeat || state.busy ||
+        document.querySelector('dialog[open], .dialog-backdrop:not([hidden]), #modal-root > *') ||
+        document.body.dataset.mode !== 'compiler') return;
+    const tool = { F6: 'toolbar-test', F7: 'toolbar-build', F8: 'toolbar-preview' }[event.key];
+    if (tool) { event.preventDefault(); $(tool).click(); }
   });
   $('menu-review').addEventListener('click', () => window.AppWrapStudio?.go('review'));
-  $('menu-sandbox').addEventListener('click', () => $('run-sandbox').click());
+  $('menu-preview').addEventListener('click', () => $('toolbar-preview').click());
+  $('menu-sandbox').addEventListener('click', () => $('toolbar-test').click());
+  $('menu-build').addEventListener('click', () => $('toolbar-build').click());
   $('menu-quality').addEventListener('click', () => $('run-quality').click());
   $('menu-preferences').addEventListener('click', () => openDialog('preferences-dialog'));
   $('menu-about').addEventListener('click', () => openDialog('about-dialog'));

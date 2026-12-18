@@ -23,8 +23,13 @@ async function scenario(options = {}) {
   const node = { textContent: '' };
   const calls = [];
   const notices = [];
+  const log = [];
+  let artifacts = [];
   const context = {
-    state, studio, $: () => node, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
+    resetBuildReport() { log.length = 0; artifacts = []; },
+    appendLog: (message) => log.push(message),
+    renderBuildArtifacts(outputs, note, portable) { artifacts = { outputs, note, portable }; },
+    state, studio, $: (id) => id === 'paf-readiness-status' ? node : {}, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
     portableConfiguration: () => ({ ...config }), compileRequest: () => ({ ...setupDraft }),
     errorMessage: (error) => error.message, toast: (text) => notices.push(text),
     confirmPortableReplacement: async (actual) => {
@@ -49,20 +54,29 @@ async function scenario(options = {}) {
   const build = vm.runInNewContext(`(() => { ${buildSource}; return buildPortable; })()`, context);
   await build();
   assert.equal(state.busy, false, 'busy must always release');
-  return { calls, text: node.textContent, notices };
+  return { calls, text: node.textContent, notices, artifacts, log };
 }
 
 const success = await scenario();
 assert.equal(success.calls.length, 2);
 assert.ok(success.text.includes('Setup + PAF built'));
+assert.equal(success.artifacts.outputs.length, 4);
+assert.ok(success.artifacts.outputs.every((item) => item.bytes === 42 && item.sha256 === hash));
+assert.equal(success.artifacts.portable, true);
+assert.match(success.artifacts.note, /not tested/);
+assert.match(success.log.at(-1), /recorded file identities/);
 for (const options of [{ cancel: true }, { invalidReview: true }, { mutateDuringReview: true }, { mutateAfterConfirmation: true }]) {
   const result = await scenario(options);
   assert.equal(result.calls.filter((call) => call.command === 'build_portable').length, 0);
   assert.ok(!result.notices.some((text) => text.includes('completed')));
+  assert.equal(result.artifacts.length, 0);
+  assert.match(result.log.at(-1), /cancelled|failed/);
 }
 for (const options of [{ invalidResult: true }, { buildFailure: true }]) {
   const result = await scenario(options);
   assert.ok(!result.notices.some((text) => text.includes('completed')));
+  assert.equal(result.artifacts.length, 0);
+  assert.match(result.log.at(-1), /cancelled|failed/);
   assert.ok(!result.text.includes('No output was published'));
   assert.ok(result.text.includes('Build failed'));
 }

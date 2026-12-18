@@ -890,6 +890,7 @@
     studio.fileEdits = {}; studio.sourceScan = null; studio.selectedFile = null;
     studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null; studio.reviewError = null;
     studio.predecessorReceipt = null;
+    resetBuildReport();
     setPortableConfiguration({});
     studio.workspace?.resetTimeline();
     state.fileBodies = {}; state.manifest = null; state.virtualPreview = null;
@@ -958,6 +959,12 @@
     const signature = JSON.stringify({ mode, config, setupDraft });
     const unchanged = () => signature === JSON.stringify({ mode: studio.portableMode, config: portableConfiguration(), setupDraft: compileRequest() });
     const node = $('paf-readiness-status');
+    resetBuildReport();
+    $('build-result').innerHTML = '<div class="empty-state"><h2>Reviewing selected outputs</h2><p>No package has been built by this run.</p></div>';
+    $('build-state').textContent = 'Reviewing'; $('build-state').className = 'status-pill';
+    $('build-stage').textContent = 'Checking selected outputs and tool pins.';
+    $('build-progress').value = 0;
+    appendLog('Reviewing portable output and tool pins.');
     setBusy(true, 'Reviewing portable build…');
     studio.workspace?.resetTimeline(mode);
     studio.workspace?.stage('validating', 'Validating package');
@@ -988,10 +995,17 @@
       if (!unchanged()) throw new Error('Project settings changed during output review. Review again.');
       if (expectedOutputs.length && !await confirmPortableReplacement(expectedOutputs)) {
         studio.workspace?.stage(null, 'Build cancelled');
-        node.textContent = 'Build cancelled. No compiler was started.'; return;
+        node.textContent = 'Build cancelled. No compiler was started.';
+        $('build-state').textContent = 'Cancelled'; $('build-state').className = 'status-pill';
+        $('build-stage').textContent = 'No compiler was started.';
+        $('build-result').innerHTML = '<div class="empty-state"><h2>Build cancelled</h2><p>No compiler was started.</p></div>';
+        appendLog('Build cancelled before compilation.'); return;
       }
       if (!unchanged()) throw new Error('Project settings changed after confirmation. Review again.');
       node.textContent = 'Building in a private workspace. No host installer is run.';
+      $('build-state').textContent = 'Building'; $('build-state').className = 'status-pill';
+      $('build-stage').textContent = 'Building locally. No installer will run.';
+      appendLog('Starting the local compiler; no installer will be run.');
       studio.workspace?.stage('compile', 'Building in a private workspace');
       const result = await invoke('build_portable', { request: {
         portable: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null },
@@ -1002,10 +1016,20 @@
       if (!result || !Array.isArray(result.outputs) || result.outputs.length !== paths.length || result.outputs.some((item) => !item || typeof item.path !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/i.test(item.sha256 || '') || !paths.some((path) => pathKey(path) === pathKey(item.path))) || new Set(result.outputs.map((item) => pathKey(item.path))).size !== paths.length) throw new Error('Build returned an invalid result. Inspect output paths and recovery evidence before retrying.');
       studio.workspace?.stage(null, mode === 'both' ? 'Setup + PAF built' : 'PAF built');
       node.textContent = `${mode === 'both' ? 'Setup + PAF' : 'PAF'} built: ${result.outputs.map((item) => `${item.path} (${item.bytes} bytes)`).join(', ')}. Installation and runtime portability remain unverified.`;
+      renderBuildArtifacts(result.outputs, 'Output hashes were recorded. Installation and runtime portability were not tested.', true);
+      $('build-result').innerHTML = '<div class="empty-state"><h2>Selected outputs built</h2><p>Review the artifact identities and log below.</p></div>';
+      $('build-state').textContent = 'Complete'; $('build-state').className = 'status-pill good';
+      $('build-stage').textContent = 'Portable build finished.';
+      $('build-progress').value = 100;
+      appendLog('Build returned ' + result.outputs.length + ' recorded file identities.');
       toast(`${mode === 'both' ? 'Setup + PAF' : 'PAF'} build completed.`);
     } catch (error) {
       studio.workspace?.stage(null, 'Build failed');
       node.textContent = `Build failed: ${errorMessage(error)}. Existing outputs and recovery evidence were preserved where possible.`;
+      appendLog('Build failed: ' + errorMessage(error));
+      $('build-state').textContent = 'Failed'; $('build-state').className = 'status-pill error';
+      $('build-stage').textContent = 'Portable build stopped. Review the log.';
+      $('build-result').innerHTML = '<div class="empty-state"><h2>Build failed</h2><p>Review the build log below.</p></div>';
       toast('Build failed.', true);
     } finally { setBusy(false); }
   }
@@ -1202,6 +1226,7 @@
       studio.fileEdits = {}; studio.sourceScan = scan; studio.selectedFile = null; studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
       $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
       $('build-stage').textContent = 'Ready when you are.';
+      resetBuildReport();
       $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
       $('receipt-summary').innerHTML = '';
       $('receipt-verification').textContent = 'Saved'; $('receipt-verification').className = 'status-pill';
@@ -1510,9 +1535,58 @@
     if (typeof value === 'object') return JSON.stringify(value);
     return String(value);
   }
+  function syncBuildLogActions() {
+    for (const id of ['copy-log', 'download-log', 'save-result-log', 'ide-save-log']) {
+      if ($(id)) $(id).disabled = !studio.log.length;
+    }
+  }
+  function clearBuildLog() {
+    studio.log = [];
+    $('build-log').textContent = 'No build has run in this session.';
+    syncBuildLogActions();
+    ideRenderLog();
+  }
+  function resetBuildReport() {
+    clearBuildLog();
+    $('build-artifacts').hidden = true;
+    $('build-artifact-rows').replaceChildren();
+    $('build-artifact-note').textContent = '';
+    $('view-portable-build-results').hidden = true;
+    $('receipt-panel').hidden = true;
+  }
+  function renderBuildArtifacts(outputs, note, portable = false) {
+    const rows = outputs.map((item) => {
+      const row = document.createElement('tr');
+      const file = row.insertCell();
+      const filename = document.createElement('strong');
+      filename.textContent = String(item.path).split(/[\\/]/).pop();
+      const location = document.createElement('small');
+      location.textContent = item.path;
+      file.append(filename, location);
+      const size = row.insertCell();
+      size.textContent = Number.isSafeInteger(item.bytes) && item.bytes >= 0 ? item.bytes.toLocaleString() + ' B' : 'Not reported';
+      const identity = document.createElement('code');
+      identity.textContent = item.sha256 || 'Not reported';
+      row.insertCell().append(identity);
+      return row;
+    });
+    $('build-artifact-rows').replaceChildren(...rows);
+    $('build-artifact-note').textContent = note;
+    $('build-artifacts').hidden = false;
+    $('view-portable-build-results').hidden = !portable;
+  }
+  async function saveBuildLog() {
+    if (!studio.log.length) return;
+    const snapshot = studio.log.join('\n') + '\n';
+    try {
+      const path = await invoke('save_build_log', { text: snapshot });
+      if (path) toast('Build log saved locally.');
+    } catch (error) { toast(errorMessage(error), true); }
+  }
   function appendLog(message) {
     const line = `[${new Date().toISOString()}] ${message}`;
     studio.log.push(line);
+    syncBuildLogActions();
     $('build-log').textContent = studio.log.join('\n');
     $('build-log').scrollTop = $('build-log').scrollHeight;
     ideRenderLog();
@@ -1593,8 +1667,7 @@
     if (studio.portableMode && studio.portableMode !== 'setup') { requestBuild(); return; }
     studio.workspace?.resetTimeline('setup');
     go('build');
-    studio.log = [];
-    ideRenderLog();
+    resetBuildReport();
     $('build-log').textContent = 'Starting local build…';
     $('build-diagnostics').innerHTML = '';
     $('build-result').innerHTML = '<div class="empty-state"><h2>Checking the package…</h2><p>AppWrap validates the definition and build machine before compilation.</p></div>';
@@ -1635,6 +1708,7 @@
       try { studio.receiptPath = await invoke('save_build_receipt', { output: result.output, receipt: JSON.stringify(receipt, null, 2) }); }
       catch (error) { studio.receiptPath = ''; appendLog(`Receipt could not be saved beside the installer: ${errorMessage(error)}`); }
       renderReceipt();
+      renderBuildArtifacts([{ path: result.output, bytes: result.bytes, sha256: result.sha256 }], 'Signed Setup output. No installer was run.');
       if (document.body.dataset.modeLevel === 'expert') ideActivateTab('receipt');
       $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" aria-hidden="true">✓</span><div><h2>Installer built successfully</h2><p>${escapeHtml(result.output)} · ${bytes(Number(result.bytes))} · ${Number(result.elapsed_ms)} ms</p></div></div><div class="result-actions"><button id="result-open-folder" class="button primary" type="button">Open output folder</button><button id="result-copy-path" class="button secondary" type="button">Copy installer path</button><button id="result-verify" class="button ghost" type="button">Verify receipt</button></div><span class="help">SHA-256</span><code class="hash">${escapeHtml(result.sha256)}</code><p class="help">Next: test on a clean Windows PC. The generated installer never needs this studio or a network service.</p>`;
       $('result-open-folder').addEventListener('click', () => openOutput(result.output));
@@ -2002,6 +2076,7 @@
       [document.querySelector('#portableapps-step .paf-notice'), $('ide-doc-portable')],
       [$('paf-folder').closest('.source-panel'), $('ide-doc-portable')],
       [$('build-result'), $('ide-doc-receipt')],
+      [$('build-artifacts'), $('ide-doc-receipt')],
       [$('receipt-panel'), $('ide-doc-receipt')],
       [$('builds-section'), $('ide-rec-slot')],
       [asideWith('preview-name'), $('ide-props-slot')],
@@ -2099,12 +2174,8 @@
     });
     document.querySelectorAll('[data-ide-console]').forEach((chip) => chip.addEventListener('click', () => ideShowConsoleView(chip.dataset.ideConsole)));
     document.querySelectorAll('[data-ide-filter]').forEach((chip) => chip.addEventListener('click', () => ideSetFilter(chip.dataset.ideFilter)));
-    $('ide-clear-log')?.addEventListener('click', () => {
-      studio.log = [];
-      const log = $('build-log');
-      if (log) log.textContent = 'No build has run in this session.';
-      ideRenderLog();
-    });
+    $('ide-clear-log')?.addEventListener('click', clearBuildLog);
+    $('ide-save-log')?.addEventListener('click', saveBuildLog);
     $('ide-run-checks')?.addEventListener('click', ideCheck);
     $('ide-build')?.addEventListener('click', () => { build(); });
     ideBindSplitter('split-explorer', { cssVar: '--ide-explorer', min: 160, max: 480, axis: 'x', invert: false });
@@ -2388,7 +2459,13 @@
       catch (error) { toast(errorMessage(error) || 'AppWrap could not open run.log.', true); }
     });
     $('copy-log').addEventListener('click', () => copyText(studio.log.join('\n'), 'Build log copied.'));
-    $('download-log').addEventListener('click', () => download('appwrap-build.log', studio.log.join('\n')));
+    $('download-log').addEventListener('click', saveBuildLog);
+    $('save-result-log').addEventListener('click', saveBuildLog);
+    $('view-portable-build-results').addEventListener('click', () => {
+      if (studio.mode === 'expert') ideActivateTab('receipt');
+      else activateTab('build');
+      $('build-artifacts').scrollIntoView({ block: 'nearest' });
+    });
     $('copy-receipt').addEventListener('click', () => studio.currentReceipt && copyText(JSON.stringify(studio.currentReceipt, null, 2), 'Build receipt copied.'));
     $('verify-receipt').addEventListener('click', verifyReceipt);
     $('next-release')?.addEventListener('click', prepareNextRelease);

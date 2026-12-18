@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="ribbon-progress.css" />
   <link rel="stylesheet" href="expert.css" />
   <link rel="stylesheet" href="studio-layout.css" />
+  <link rel="stylesheet" href="build-results.css" />
 </head>
 <body data-mode="compiler">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -59,8 +60,11 @@
       <div class="menu" data-menu="tools">
         <button class="menu-button" id="menu-tools-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-tools">Tools</button>
         <div class="menu-popup" id="menu-tools" role="menu" hidden>
-          <button class="menu-item" id="menu-review" role="menuitem" type="button">Run checks</button>
-          <button class="menu-item" id="menu-sandbox" role="menuitem" type="button">Test rehearsal</button>
+          <button class="menu-item" id="menu-preview" role="menuitem" aria-keyshortcuts="F8" type="button"><span class="menu-label">Preview installer screens</span><span class="menu-key" aria-hidden="true">F8</span></button>
+          <button class="menu-item" id="menu-sandbox" role="menuitem" aria-keyshortcuts="F6" type="button"><span class="menu-label">Test install plan (dry run)</span><span class="menu-key" aria-hidden="true">F6</span></button>
+          <button class="menu-item" id="menu-build" role="menuitem" aria-keyshortcuts="F7" type="button"><span class="menu-label">Build selected output</span><span class="menu-key" aria-hidden="true">F7</span></button>
+          <div class="menu-separator" role="separator"></div>
+          <button class="menu-item" id="menu-review" role="menuitem" type="button">Review build checks</button>
           <button class="menu-item" id="menu-quality" role="menuitem" type="button">Safety &amp; accessibility checks</button>
           <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="open-run-log" role="menuitem" type="button">Open local run.log…</button>
@@ -90,16 +94,16 @@
         <span>Save</span>
       </button>
       <span class="toolbar-separator" aria-hidden="true"></span>
-      <button class="toolbar-button" id="toolbar-preview" type="button" title="Preview the installer screens">
+      <button class="toolbar-button" id="toolbar-preview" type="button" aria-keyshortcuts="F8" title="Preview installer screens without writing files (F8)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-eye" d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle class="tb-eye-pupil" cx="12" cy="12" r="3.2"/></svg>
         <span>Preview</span>
       </button>
-      <button class="toolbar-button" id="toolbar-test" type="button" title="Rehearse the install with no changes to this PC">
+      <button class="toolbar-button" id="toolbar-test" type="button" aria-keyshortcuts="F6" title="Test the install plan without changing this PC (F6)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-test" d="M8 5.5 19 12 8 18.5Z"/></svg>
         <span>Test</span>
       </button>
       <span class="toolbar-separator" aria-hidden="true"></span>
-      <button class="toolbar-button" id="toolbar-build" type="button" title="Build the installer (F7)">
+      <button class="toolbar-button" id="toolbar-build" type="button" aria-keyshortcuts="F7" title="Build the selected output files (F7)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-hammer" d="M14.8 3.2 20.8 9.2l-2.3 2.3-6-6z"/><path class="tb-hammer-claw" d="M9.8 8.2 6.3 4.7 3.8 7.2l3.5 3.5z"/><path class="tb-hammer-handle" d="M9.4 9.4l-5.9 5.9a1.4 1.4 0 0 0 2 2l5.9-5.9"/></svg>
         <span>Build</span>
       </button>
@@ -492,13 +496,17 @@
               <div class="panel-heading"><div><h2 id="progress-heading">Build progress</h2><p id="build-stage">Ready when you are.</p></div><span id="build-state" class="status-pill">Not started</span></div>
               <progress id="build-progress" max="100" value="0" aria-label="Installer build progress"></progress>
               <ol id="build-phases" class="build-phases"><li data-phase="validating">Validate package</li><li data-phase="reading-inputs">Read files on this build machine</li><li data-phase="compressing-archive">Create signed archive</li><li data-phase="signing">Bind the installer signature</li><li data-phase="writing-receipt">Write reproducible receipt</li></ol>
-              <details class="log-details"><summary>Detailed build log</summary><pre id="build-log" tabindex="0" aria-label="Detailed build log">No build has run in this session.</pre><div class="field-actions"><button id="copy-log" class="button ghost small" type="button">Copy log</button><button id="download-log" class="button ghost small" type="button">Download log</button></div></details>
+              <details class="log-details"><summary>Detailed build log</summary><pre id="build-log" tabindex="0" aria-label="Detailed build log">No build has run in this session.</pre><div class="field-actions"><button id="copy-log" class="button ghost small" type="button" disabled>Copy log</button><button id="download-log" class="button ghost small" type="button" disabled>Save Build Log…</button></div></details>
               <div id="build-diagnostics" class="issue-list" aria-live="polite"></div>
               <div class="build-actions"><button id="start-build" class="button primary" type="button">Build installer</button><button id="build-again" class="button secondary" type="button">Build again</button></div>
             </section>
 
             <section id="build-result" class="panel result-card" aria-live="polite">
               <div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer. AppWrap will report exactly what it produced on this machine.</p><ul class="empty-state-points"><li>Installer path, size &amp; build time</li><li>SHA-256 hash &amp; signed receipt</li><li>Copy the path or open the output folder</li></ul></div>
+            </section>
+            <section id="build-artifacts" class="panel build-artifacts" aria-labelledby="build-artifacts-title" hidden>
+              <div class="panel-heading"><div><h2 id="build-artifacts-title">Build Results</h2><p id="build-artifact-note"></p></div><button id="save-result-log" class="button secondary small" type="button" disabled>Save Build Log…</button></div>
+              <div class="build-artifact-scroll" tabindex="0" role="region" aria-label="Built files"><table class="build-artifact-table" aria-label="Produced build files"><thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">SHA-256</th></tr></thead><tbody id="build-artifact-rows"></tbody></table></div>
             </section>
             <div id="receipt-panel" class="panel" hidden>
               <div class="panel-heading"><div><h2>Reproducible build receipt</h2><p>Inputs, configuration, tool versions, and output hashes. No private keys.</p></div><span id="receipt-verification" class="status-pill">Saved</span></div>
@@ -526,7 +534,7 @@
                   <label for="paf-launcher-ini">Launcher.ini<textarea id="paf-launcher-ini" rows="7" spellcheck="false" placeholder="[Launch]&#10;ProgramExecutable=Sample\Sample.exe&#10;WaitForProgram=true"></textarea></label>
                   <label for="paf-installer-ini">Installer.ini preservation rules<textarea id="paf-installer-ini" rows="5" spellcheck="false" placeholder="[DirectoriesToPreserve]&#10;PreserveDirectory1=Data"></textarea></label>
                   <button id="paf-readiness" class="button secondary" type="button">Check offline readiness</button>
-                  <p id="paf-readiness-status" class="help" role="status">Not checked. No tools will be downloaded and no package will be executed.</p>
+                  <p id="paf-readiness-status" class="help" role="status">Not checked. No tools will be downloaded and no package will be executed.</p><button id="view-portable-build-results" class="button secondary small" type="button" hidden>View Build Results</button>
                 </div>
                 <div class="paf-divider" aria-hidden="true"></div>
                 <label class="check-row paf-check"><input type="checkbox" checked disabled /> Keep user data on upgrade</label>
@@ -689,7 +697,7 @@
               <div class="ide-console-actions">
                 <button class="ide-chip" type="button" data-ide-filter="all" aria-pressed="true">All</button>
                 <button class="ide-chip" type="button" data-ide-filter="errors" aria-pressed="false">Errors</button>
-                <button id="ide-clear-log" class="ide-chip" type="button">Clear</button>
+                <button id="ide-save-log" class="ide-chip" type="button" disabled>Save Log…</button><button id="ide-clear-log" class="ide-chip" type="button">Clear</button>
                 <button class="icon-button ide-collapse-button" id="ide-collapse-console" type="button" aria-label="Collapse output console" aria-expanded="true" title="Collapse output console (Ctrl+J)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></button>
               </div>
             </div>

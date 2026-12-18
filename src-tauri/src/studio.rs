@@ -342,3 +342,79 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $dialog
     );
     run_dialog(&script)
 }
+
+const MAX_BUILD_LOG_BYTES: usize = 1024 * 1024;
+
+/// Prompt locally and write a new log only. The renderer never supplies the path.
+#[tauri::command]
+pub async fn save_build_log(text: String) -> Result<Option<String>, String> {
+    if text.trim().is_empty() || text.len() > MAX_BUILD_LOG_BYTES {
+        return Err("Choose a nonempty build log no larger than 1 MiB.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(destination) =
+            choose_save_file("Build log (*.log)|*.log".into(), "appwrap-build.log".into())
+        else {
+            return Ok(None);
+        };
+        write_new_build_log(Path::new(&destination), text.as_bytes())?;
+        Ok(Some(destination))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn write_new_build_log(destination: &Path, log: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(
+            destination.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        ) {
+            return Err("Choose a log file on a local drive.".into());
+        }
+    }
+    if !destination.is_absolute()
+        || !destination
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("log"))
+    {
+        return Err("Choose a local filename ending in .log.".into());
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "Choose an existing folder for this log.".to_string())?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+    temporary
+        .write_all(log)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    temporary.persist_noclobber(destination).map_err(|error| {
+        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+            "That log already exists. Choose a new filename; nothing was overwritten.".into()
+        } else {
+            error.error.to_string()
+        }
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod build_log_tests {
+    #[test]
+    fn saves_new_log_without_overwriting_or_accepting_a_non_log_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("synthetic.log");
+        super::write_new_build_log(&path, b"first proof").unwrap();
+        assert!(super::write_new_build_log(&path, b"second").is_err());
+        assert!(
+            super::write_new_build_log(&temp.path().join("not-an-installer.exe"), b"no").is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"first proof");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+}

@@ -724,6 +724,7 @@ pub fn run() {
             studio::choose_file,
             studio::open_output_folder,
             studio::save_build_receipt,
+            studio::save_build_log,
             studio::verify_build_receipt,
             studio::studio_open_project,
             studio::studio_save_project,
