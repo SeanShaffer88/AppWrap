@@ -1618,4 +1618,162 @@ component = "core"
             );
         }
     }
+
+    // Proof only: a future runtime must bind this record to authenticated
+    // package inventory and independently checked state and root locations.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct StagedFileRecord {
+        root: Identity,
+        payload: Identity,
+    }
+
+    const STAGED_PAYLOAD: &[u8] = b"appwrap synthetic staged bytes";
+    const STAGED_CASE: &str = "APPWRAP_TEST_RETAINED_STAGE_CASE";
+
+    fn publish_staged_without_replacement(
+        source: &Path,
+        destination: &Path,
+    ) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect::<Vec<_>>()
+        };
+        // No REPLACE_EXISTING or COPY_ALLOWED. Test fixture paths only.
+        let status = unsafe { MoveFileExW(wide(source).as_ptr(), wide(destination).as_ptr(), 0) };
+        if status == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn retained_stage_interruption_worker() {
+        let Ok(case) = std::env::var(STAGED_CASE) else {
+            return;
+        };
+        let name = std::env::var(WORKER_FIXTURE).unwrap();
+        let suffix = name.strip_prefix("appwrap-held-retention-").unwrap();
+        let (pid, timestamp) = suffix.split_once('-').unwrap();
+        assert!(pid.parse::<u32>().is_ok() && timestamp.parse::<u128>().is_ok());
+        let base = std::env::temp_dir().join(name);
+        let app = base.join("app");
+        let stage = base.join("staged.bin");
+        let mut file = StateFile::create(stage.clone()).unwrap();
+        file.write(STAGED_PAYLOAD).unwrap();
+        let record = StagedFileRecord {
+            root: HeldEntry::open(&app, EntryKind::Directory)
+                .unwrap()
+                .identity,
+            payload: file.0.identity.clone().unwrap(),
+        };
+        drop(file);
+        let mut marker = StateFile::create(base.join("staged.json")).unwrap();
+        marker.write(&serde_json::to_vec(&record).unwrap()).unwrap();
+
+        let target = app.join("payload.exe");
+        match case.as_str() {
+            "staged" => assert!(!target.exists()),
+            "published" => publish_staged_without_replacement(&stage, &target).unwrap(),
+            "collision" => {
+                let err = publish_staged_without_replacement(&stage, &target).unwrap_err();
+                assert!(matches!(err.raw_os_error(), Some(80 | 183)), "{err}");
+            }
+            _ => panic!("unknown stage checkpoint"),
+        }
+        std::process::exit(WORKER_EXIT);
+    }
+
+    fn classify_staged_fixture(base: &Path, record: &StagedFileRecord) -> Option<&'static str> {
+        let root = base.join("app");
+        let held_root = HeldEntry::open(&root, EntryKind::Directory).ok()?;
+        if held_root.identity != record.root {
+            return None;
+        }
+        let stage = base.join("staged.bin");
+        let target = root.join("payload.exe");
+        let (path, label) = match (fs::symlink_metadata(&stage), fs::symlink_metadata(&target)) {
+            (Ok(_), Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                (&stage, "staged")
+            }
+            (Err(error), Ok(_)) if error.kind() == std::io::ErrorKind::NotFound => {
+                (&target, "published")
+            }
+            _ => return None,
+        };
+        let held = HeldEntry::open(path, EntryKind::CreatedFile).ok()?;
+        if held.identity != record.payload {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        (&held.file)
+            .take(STAGED_PAYLOAD.len() as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes == STAGED_PAYLOAD).then_some(label)
+    }
+
+    #[test]
+    fn retained_stage_identity_survives_publication_and_process_exit() {
+        let test_exe = std::env::current_exe().unwrap();
+        for (case, expected) in [
+            ("staged", Some("staged")),
+            ("published", Some("published")),
+            ("collision", None),
+        ] {
+            let fixture = Fixture::new();
+            let app = fixture.root();
+            let target = app.join("payload.exe");
+            let stage = fixture.0.join("staged.bin");
+            let record_path = fixture.0.join("staged.json");
+            if case == "collision" {
+                fs::write(&target, STAGED_PAYLOAD).unwrap();
+            }
+            let result = std::process::Command::new(&test_exe)
+                .args([
+                    "--exact",
+                    "retained_directory::tests::retained_stage_interruption_worker",
+                ])
+                .env(STAGED_CASE, case)
+                .env(WORKER_FIXTURE, fixture.0.file_name().unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.code(),
+                Some(WORKER_EXIT),
+                "{case}: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let record: StagedFileRecord =
+                serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+            assert_eq!(classify_staged_fixture(&fixture.0, &record), expected);
+            if case == "staged" {
+                fs::write(&stage, b"partial or changed").unwrap();
+                assert_eq!(classify_staged_fixture(&fixture.0, &record), None);
+            } else if case == "published" {
+                let saved = fixture.0.join("saved.bin");
+                fs::rename(&target, &saved).unwrap();
+                fs::write(&target, STAGED_PAYLOAD).unwrap();
+                assert_eq!(classify_staged_fixture(&fixture.0, &record), None);
+                fs::remove_file(&saved).unwrap();
+            } else {
+                assert_eq!(fs::read(&target).unwrap(), STAGED_PAYLOAD);
+                assert_eq!(fs::read(&stage).unwrap(), STAGED_PAYLOAD);
+            }
+            assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+            assert_eq!(
+                fs::read(app.join("data/custom/untouched")).unwrap(),
+                b"user"
+            );
+            fs::remove_file(record_path).unwrap();
+            if stage.exists() {
+                fs::remove_file(stage).unwrap();
+            }
+        }
+    }
 }
