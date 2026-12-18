@@ -46,7 +46,10 @@ async function fixture(mode, media = {}, manifestTheme = null) {
       // An old Studio preference must not leak into an installer window.
       localStorage.setItem('appwrap.theme', '{"mode":"dark","tokens":{"surface":"#010203"}}');
     }
-    globalThis.__TAURI__ = { core: { invoke: async (command) => {
+    globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
+      if (command === 'validate_manifest' && args?.format === 'json') {
+        return { ...manifest, ...JSON.parse(args.manifestText) };
+      }
       const fixtures = {
         app_mode: mode,
         system_appearance: { accent: '#c87523' },
@@ -214,6 +217,59 @@ try {
     await context.close();
   }
   console.log('Setup: package picks light/dark without loading legacy names, Studio preferences, or disabled accents');
+
+
+  const authoring = await fixture('compiler', { colorScheme: 'dark' });
+  const author = await load(authoring, 'compiler');
+  await author.locator('#tab-options').click();
+  const directory = author.locator('#install-dir');
+  await directory.waitFor({ state: 'visible' });
+  await directory.fill('{localappdata}\\Programs\\Old');
+  await directory.evaluate((node) => node.setSelectionRange(node.value.length - 3, node.value.length));
+  await author.locator('#install-dir-macro').selectOption('{app.id}');
+  await author.locator('#install-dir-insert').click();
+  assert.equal(await directory.inputValue(), '{localappdata}\\Programs\\{app.id}');
+  assert.ok(await directory.evaluate((node) => document.activeElement === node));
+  assert.match(await author.locator('#manifest-editor').inputValue(), /default_dir.+localappdata/);
+  const project = {
+    package: { id: 'fixture', name: 'Latest draft', version: '1.2.3', description: 'Preview only' },
+    install: { default_scope: 'per_user', default_dir: '{localappdata}\\New\\{app.id}' },
+  };
+  // Fixture validation models a newly returned manifest, not a saved or built project.
+  await author.evaluate((draft) => {
+    document.getElementById('manifest-format').value = 'json';
+    document.getElementById('manifest-editor').value = JSON.stringify(draft);
+  }, project);
+  const location = author.getByRole('button', { name: 'Preview location' });
+  await location.click();
+  const dialog = author.getByRole('dialog', { name: 'Setup preview' });
+  await dialog.getByRole('heading', { name: 'Installation location' }).waitFor();
+  assert.equal(await dialog.locator('[aria-current="step"]').getAttribute('data-journey'), 'path');
+  assert.equal(await dialog.getByLabel('Destination folder').inputValue(), '{localappdata}\\New\\fixture');
+  await dialog.getByRole('button', { name: '1. Welcome' }).click();
+  await dialog.getByRole('heading', { name: 'Install Latest draft' }).waitFor();
+  await author.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await location.evaluate((node) => document.activeElement === node));
+  await author.locator('#tab-welcome').click();
+  await author.locator('#wizard-pages').selectOption('finish');
+  await author.getByRole('button', { name: 'Preview selected page' }).click();
+  await dialog.getByRole('heading', { name: 'Installation complete' }).waitFor();
+  assert.equal(await dialog.locator('[aria-current="step"]').getAttribute('data-journey'), 'finish');
+  await author.keyboard.press('Escape');
+  await author.locator('#wizard-pages').selectOption('license');
+  await author.getByRole('button', { name: 'Preview selected page' }).click();
+  await dialog.getByText('No license file is set. The installer skips this screen.').waitFor();
+  await author.setViewportSize({ width: 590, height: 600 });
+  assert.equal(await dialog.locator('.journey-layout').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length), 1);
+  if (evidence) await author.screenshot({ path: path.join(evidence, 'authoring-page-preview.png') });
+  await author.keyboard.press('Escape');
+  await author.evaluate(() => { document.getElementById('manifest-editor').value = '{'; });
+  await author.getByRole('button', { name: 'Preview selected page' }).click();
+  await author.getByText('Fix the package definition before opening the setup preview.', { exact: true }).waitFor();
+  assert.equal(await dialog.count(), 0);
+  await authoring.close();
+  console.log('Authoring: insert a variable, preview current edits and selected pages, narrow layout, Escape, focus restoration and invalid draft');
 
   const studio = await fixture('compiler', { colorScheme: 'light' });
   const page = await load(studio, 'compiler');
