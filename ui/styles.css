@@ -81,19 +81,25 @@ button, input, select, textarea { font-family: inherit; font-size: 14px; font-we
 .menu-button:hover { background: var(--panel-3); }
 .menu.open .menu-button { background: var(--row-selected); border-color: var(--stage-active-border); }
 .menu-popup {
-  position: absolute; top: 100%; left: 0; z-index: 90; min-width: 250px;
+  position: absolute; inset-block-start: 100%; inset-inline-start: 0; z-index: 90;
+  inline-size: max-content; min-inline-size: 250px; max-inline-size: 30rem;
   background: var(--panel); border: 1px solid var(--border-strong); border-radius: 2px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); padding: 3px; display: flex; flex-direction: column; gap: 1px;
 }
 .menu-popup[hidden] { display: none; }
 .menu-item {
-  display: flex; align-items: center; width: 100%; text-align: left;
+  display: flex; align-items: center; gap: 16px; width: 100%; text-align: start;
   background: transparent; border: 1px solid transparent; color: var(--text);
-  font-size: 12px; padding: 5px 14px 5px 26px; position: relative; cursor: default; border-radius: 1px;
+  font-size: 12px; padding-block: 5px; padding-inline: 26px 14px;
+  position: relative; cursor: default; border-radius: 1px;
 }
 .menu-item:hover, .menu-item:focus-visible { background: var(--row-selected); border-color: var(--stage-active-border); }
-.menu-item-check.active::before { content: '✓'; position: absolute; left: 8px; color: var(--amber); font-weight: bold; }
-.menu-key { margin-left: auto; color: var(--text-faint); font-size: 11px; padding-left: 24px; }
+.menu-item-check.active::before { content: '✓'; position: absolute; inset-inline-start: 8px; color: var(--amber); font-weight: bold; }
+.menu-label { min-inline-size: 0; overflow-wrap: anywhere; }
+.menu-key {
+  flex: none; margin-inline-start: auto; white-space: nowrap; unicode-bidi: plaintext;
+  color: var(--text-muted); font-size: 11px;
+}
 .menu-separator { height: 1px; background: var(--border); margin: 3px 6px; }
 
 /* ───────────────────────── Toolbar ───────────────────────── */

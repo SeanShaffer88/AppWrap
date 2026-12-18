@@ -47,7 +47,7 @@ body[data-mode="compiler"][data-mode-level="expert"] {
     padding-inline: 10px;
   }
   /* Keep the mode checkmark clear of the label after compact Expert sizing. */
-  .menu-item-check { padding-left: 30px; }
+  .menu-item-check { padding-inline-start: 30px; }
   .menu-button, .toolbar-button, .window-control:not(:hover) { color: var(--desk-ink); }
   .toolbar, .output-bar {
     grid-row: 2;
