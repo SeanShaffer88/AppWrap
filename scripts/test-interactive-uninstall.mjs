@@ -121,13 +121,28 @@ test('only a user click starts one removal; actual counts unwind the ribbon and 
   assert.equal(ribbon.querySelector('progress').value, 98);
   assert.equal(ribbon.classList.contains('ribbon-complete'), false);
   assert.match(bus.get('remove-status').textContent, /Finishing removal/);
-  worker.resolve({ removed_files: 3, is_dry_run: false });
+  worker.resolve({ removed_files: 3, is_dry_run: false, cleanup_warnings: ['Private paths belong in the log.'] });
   await removing;
   assert.equal(bus.get('remove-status').textContent, 'Uninstall complete. Removed 3 files.');
+  assert.equal(bus.get('remove-note').hidden, true);
   assert.equal(bus.get('removal-progress-slot').hidden, false);
   assert.equal(ribbon.querySelector('progress').value, 100);
   channel.deliver({ type: 'files', removed: 1, total: 3 });
   assert.equal(ribbon.querySelector('progress').value, 100);
+  assert.equal(bus.get('close-uninstaller').focused, true);
+});
+
+test('completed removal displays retained-entry warnings as text, not failure or markup', async () => {
+  const warning = 'An old <b>sign-in</b> entry may remain.';
+  const bus = windowFixture({
+    confirm_uninstall: () => ({ removed_files: 1, is_dry_run: false, legacy_startup_notice: warning, cleanup_warnings: ['Private paths belong in the log.'] }),
+  });
+  await tick();
+  await bus.get('confirm-uninstall').click({ isTrusted: true });
+  assert.equal(bus.get('remove-status').textContent, 'Uninstall complete. Removed 1 file.');
+  assert.equal(bus.get('remove-note').textContent, warning);
+  assert.equal(bus.get('remove-note').hidden, false);
+  assert.equal(bus.get('remove-error').hidden, true);
   assert.equal(bus.get('close-uninstaller').focused, true);
 });
 

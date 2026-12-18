@@ -14,7 +14,8 @@ main {
 }
 h1 { font-size: 1.35rem; margin: 0; }
 p { margin: 0; }
-.location, #remove-error { overflow-wrap: anywhere; }
+.location, #remove-error, #remove-note { overflow-wrap: anywhere; }
+#remove-note { white-space: pre-line; }
 .location { color: var(--text-muted); }
 #remove-error { border-inline-start: .2rem solid currentColor; padding-inline-start: .6rem; color: var(--danger); }
 footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; padding-block-start: .6rem; border-block-start: 1px solid var(--border); }

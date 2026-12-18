@@ -59,6 +59,9 @@ pub struct UninstallSummary {
     pub retained_state: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleanup_warnings: Vec<String>,
+    /// A user-facing notice separate from file and registry diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_startup_notice: Option<String>,
     /// Local diagnostic only. An exported copy cannot authorize writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_removal: Option<RetainedRemovalEvidence>,
@@ -1735,6 +1738,11 @@ fn uninstall_inner(
         }
         None => None,
     };
+    let legacy_startup_notice =
+        (!retention.legacy_files.is_empty()).then(|| migration::LEGACY_STARTUP_WARNING.to_owned());
+    if let Some(notice) = &legacy_startup_notice {
+        cleanup_warnings.push(notice.clone());
+    }
     for warning in &cleanup_warnings {
         sink.emit(InstallEvent::Log {
             level: "warning".into(),
@@ -1773,6 +1781,7 @@ fn uninstall_inner(
         planned_actions: executor.planned_actions(),
         retained_state,
         cleanup_warnings,
+        legacy_startup_notice,
         retained_removal,
     })
 }

@@ -1,15 +1,15 @@
-# AppWrap v1.15.1 candidate
+## [1.15.2] - 2026-12-17
 
-Private staging only. Do not publish before the exact Windows downloads pass their install and removal checks.
+### Added
+- Warn that a CrimsonInstall sign-in entry can remain after uninstall.
 
-- Check the expanded Setup destination before adopting a verified CrimsonInstall installation.
-- Preserve the original registration and kept files when a migration fails.
-- Add a limited recovery path for a signed, single-file retained-folder reinstall. Recovery requires an explicit retry with the original package and completed-removal evidence. It does not replace existing files.
+### Changed
+- Show the sign-in warning separately from technical uninstall details.
 
-The private Windows 11 VM pilot verified ChatJimmy Tray migration, upgrade, registered removal, Desktop and Start Menu shortcuts, and four interrupted reinstalls. It did not qualify the release packages, live update service, or physical power loss.
+### Deprecated
 
-## Expected downloads
+### Removed
 
-- AppWrap Setup for Windows x64.
-- AppWrap PortableApps installer for Windows x64.
-- AppWrap Sample Setup for verification only.
+### Fixed
+
+### Security
