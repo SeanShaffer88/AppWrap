@@ -2,6 +2,20 @@
 
 Build Windows setup programs with a guided desktop editor or command-line tools.
 
+AppWrap is free and open source, with no paid tier, bundleware, or adware.
+It is a Windows-native, offline-first, project-based, wizard-driven, and
+portable-aware installer builder. AppWrap sends no telemetry; optional local
+diagnostics stay on the PC.
+
+**Design target:** Workflow-compatible and option-equivalent with Install
+Creator 2 Pro, with an original interface and implementation. This is a goal,
+not a claim of complete parity or project-file interchange. The three-step
+wizard stays the default. Full Setup and Advanced expose the detailed workflow.
+AppWrap uses a typed, schema-driven project and is designed to be secure by
+default, keyboard-first, and audit-friendly. Test build, signing, and rollback
+claims against the actual artifact and Windows configuration. See the
+[product design standard and PortableApps scope](docs/WORKFLOW-PARITY.md).
+
 **On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
 
 ## Start here
