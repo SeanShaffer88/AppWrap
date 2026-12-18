@@ -466,6 +466,7 @@
     $('setup-wizard-main').hidden = false;
     setMode('basic');
     $('setup-wizard-stage-title').focus();
+    if ($('source-root').value.trim() && !studio.sourceScan) void scanSource(true);
   }
   function showWizardIntro() {
     wizard.guided = false;
@@ -1152,6 +1153,11 @@
       $('author-explanation').textContent = `Created “${name}” with ${allUsers ? 'an all-users install' : 'a current-user install'}, x64 target, ${noLaunch ? 'no automatic launch' : 'automatic launch after installation'}, and a required core component. Next: choose the app files.`;
     }).catch((error) => { $('author-explanation').textContent = errorMessage(error); });
   }
+  function hasUntouchedStarter() {
+    return Boolean(state.starterManifestText) && !window.AppWrapProject?.state?.path &&
+      $('manifest-format').value === 'toml' && $('manifest-editor').value === state.starterManifestText;
+  }
+
   async function startFromFolder() {
     if (!globalThis.__TAURI__?.core?.invoke) { toast('Start from a folder uses the desktop app’s native folder picker. No project has been changed.', true); return; }
     if (state.busy) { toast('Wait for the current task to finish before starting a new project.'); return; }
@@ -1165,7 +1171,7 @@
     } catch (error) { toast(`Could not start from the folder: ${errorMessage(error)}. The current project is unchanged.`, true); }
   }
 
-  function showFolderStarter(scan, previous = null) {
+  function showFolderStarter(scan, previous = null, followWizard = false) {
     const folder = displayPath(scan.root);
     const folderName = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const executables = scan.files.map((file) => file.source).filter((source) => /\.exe$/i.test(source));
@@ -1215,7 +1221,7 @@
       catch (error) { if (active && root.firstElementChild === ownedModal) { $('folder-starter-create').disabled = false; toast(`The generated project needs review: ${errorMessage(error)}. Nothing was changed.`, true); } return; }
       if (!active || root.firstElementChild !== ownedModal) return;
       close();
-      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { if (!$('modal-root').innerHTML.trim()) showFolderStarter(scan, form); return; }
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { if (!$('modal-root').innerHTML.trim()) showFolderStarter(scan, form, followWizard); return; }
       if (state.busy) { toast('A task started while the project was being reviewed. Nothing was replaced.'); return; }
       window.AppWrapProject?.startUnnamed();
       $('manifest-editor').value = text; $('manifest-format').value = 'json';
@@ -1234,7 +1240,9 @@
       setEditorMode('visual'); syncVisualFromEditor(); syncInstallFields(); renderSourceTree(); renderPreview(); updatePreview(); markUnsaved();
       $('source-summary').textContent = `${plural(scan.files.length, 'file')} included from the selected folder. Review destination and shortcuts before building.`;
       $('include-files').disabled = false;
-      go('configure'); refreshGuide();
+      if (followWizard && wizard.guided) requestTab('package', { focusTab: true });
+      else go('configure');
+      refreshGuide();
       toast('Editable project created from the folder. Review Files, output and signing settings; nothing has been built.');
     });
     preview(); $('folder-starter-name').focus();
@@ -2233,10 +2241,17 @@
         if (!wizard.guided || wizard.visit !== visit || studio.currentStage !== 'package' || $('manifest-editor').value !== text) return;
         if (studio.portableMode === 'paf') { requestTab('portableapps', { focusTab: true }); return; }
       }
-      if (studio.currentStage === 'files' && studio.portableMode !== 'paf' && !stepStatus('configure').reqs[0].ok) {
-        $('browse-source').focus();
-        toast('Choose and scan the folder that holds your app files.', true);
-        return;
+      if (studio.currentStage === 'files' && studio.portableMode !== 'paf') {
+        const files = visibleSourceFiles();
+        if (!files.length) {
+          $('browse-source').focus();
+          toast('Choose and scan a folder with files to package.', true);
+          return;
+        }
+        if (hasUntouchedStarter()) {
+          showFolderStarter({ ...studio.sourceScan, files, totalBytes: files.reduce((total, file) => total + (Number(file.size) || 0), 0) }, null, true);
+          return;
+        }
       }
       const next = wizardOrder[index + 1];
       // The last page is a handoff, not a build; incomplete build inputs do not strand the draft in the wizard.
@@ -2522,6 +2537,7 @@
   }
   window.AppWrapStudio = {
     init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, previewForStage, rehearse, resetDerivedProjectState,
+    isStarterSourceSelection() { return wizard.guided && studio.currentStage === 'files' && hasUntouchedStarter(); },
     maybeShowWizardForNew(event) { if (storageGet(wizardNewKey, false) === true) showSetupWizard(event); },
     onPreviewUpdate() { updateConfigureSummary(); updateFileOptions(); },
     onDocumentEdited() {

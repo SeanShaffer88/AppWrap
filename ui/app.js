@@ -393,6 +393,7 @@ async function showCompiler() {
     try {
       const response = await fetch('examples/minimal.toml', { cache: 'no-store' });
       $('manifest-editor').value = response.ok ? await response.text() : '';
+      state.starterManifestText = $('manifest-editor').value;
     } catch { /* remain empty */ }
   }
   syncVisualFromEditor();
@@ -1033,8 +1034,16 @@ async function boot() {
   $('language').addEventListener('change', () => setLanguage($('language').value).catch((error) => toast(errorMessage(error), true)));
   $('visual-tab').addEventListener('click', () => setEditorMode('visual'));
   $('toml-tab').addEventListener('click', () => setEditorMode('toml'));
-  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'package-copyright', 'package-homepage', 'source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
+  for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'package-copyright', 'package-homepage']) {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
+  }
+  // Build-machine paths are not manifest fields. Do not rewrite unrelated
+  // package keys just because someone typed a source or output folder.
+  for (const id of ['source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
+    $(id).addEventListener('input', () => {
+      if (id === 'source-root' && window.AppWrapStudio?.isStarterSourceSelection?.()) { updatePreview(); return; }
+      markUnsaved();
+    });
   }
   $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
   $('toolbar-preview').addEventListener('click', (event) => window.AppWrapStudio?.previewForStage?.(event.currentTarget));
@@ -1045,7 +1054,8 @@ async function boot() {
   $('menu-file-open').addEventListener('click', () => $('toolbar-open').click());
   $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
   document.addEventListener('keydown', (event) => {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || state.busy || document.body.dataset.mode !== 'compiler' ||
+        document.querySelector('dialog[open], .dialog-backdrop:not([hidden]), #modal-root > *')) return;
     const target = event.target;
     const editable = target instanceof window.Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
     const mod = event.ctrlKey || event.metaKey;
@@ -1055,9 +1065,7 @@ async function boot() {
       else if (key === 'o') { event.preventDefault(); $('toolbar-open').click(); }
       return;
     }
-    if (mod || event.shiftKey || event.altKey || event.repeat || state.busy ||
-        document.querySelector('dialog[open], .dialog-backdrop:not([hidden]), #modal-root > *') ||
-        document.body.dataset.mode !== 'compiler') return;
+    if (mod || event.shiftKey || event.altKey || event.repeat) return;
     const tool = { F6: 'toolbar-test', F7: 'toolbar-build', F8: 'toolbar-preview' }[event.key];
     if (tool) { event.preventDefault(); $(tool).click(); }
   });
@@ -1088,7 +1096,7 @@ async function boot() {
   });
   $('new-manifest').addEventListener('click', async (event) => {
     const trigger = event.currentTarget;
-    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); window.AppWrapStudio?.maybeShowWizardForNew?.({ currentTarget: trigger }); }
+    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; state.starterManifestText = $('manifest-editor').value; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); window.AppWrapStudio?.maybeShowWizardForNew?.({ currentTarget: trigger }); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {

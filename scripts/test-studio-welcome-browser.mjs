@@ -57,7 +57,8 @@ async function fixture(options = {}) {
       if (command === 'validate_manifest') return args.format === 'json' ? JSON.parse(args.manifestText) : manifest;
       if (command === 'analyze_package') return plan;
       if (command === 'recommendations') return [];
-      if (command === 'scan_source_folder') return { files: [...manifest.files, {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
+      if (command === 'scan_source_folder') return { root: args.sourceRoot, files: [...manifest.files, {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
+      if (command === 'studio_write_draft') return { ...args.draft, updatedAtMs: 3600 };
       if (command === 'studio_environment') return { defaultSigningKey: 'C:\\Fixture\\local.key' };
       if (command === 'studio_recovery_status' || command === 'studio_project_recovery_status') return { drafts: [], unreadableDrafts: [], interruptedBuilds: [] };
       if (command === 'system_appearance') return { accent: '#b15872' };
@@ -126,6 +127,8 @@ try {
   await page.locator('#file-overrides').waitFor();
   const included = await page.locator('#manifest-editor').inputValue();
   assert.equal(JSON.parse(included).files.length, 3, 'adding one file preserves both previously declared files');
+  await page.waitForFunction(() => fixtureCalls.some(item => item.command === 'studio_write_draft'));
+  const priorDraftWrites = await page.evaluate(() => fixtureCalls.filter(item => item.command === 'studio_write_draft').length);
   const selectedFile = page.getByRole('treeitem', { name: /readme\.txt/ });
   await selectedFile.click();
   await page.locator('#file-custom-options').waitFor();
@@ -213,7 +216,8 @@ try {
   assert.ok(bounds && bounds.y + bounds.height <= 560, 'All six rail buttons must fit at minimum size and 125% zoom');
   if (evidence) await page.screenshot({ path: path.join(evidence, 'compact-125.png') });
   const calls = await page.evaluate(() => [...new Set(fixtureCalls.map(item => item.command))]);
-  assert.deepEqual(calls.filter(command => !readOnly.includes(command)), []);
+  assert.equal(await page.evaluate(() => fixtureCalls.filter(item => item.command === 'studio_write_draft').length), priorDraftWrites, 'wizard navigation and handoff did not cause another save');
+  assert.deepEqual(calls.filter(command => command !== 'studio_write_draft' && !readOnly.includes(command)), []);
   assert.deepEqual(errors, []);
 
   await page.reload();
@@ -242,6 +246,23 @@ try {
   await page.reload();
   await welcome.waitFor();
   assert.equal(await skip.isChecked(), false);
+  // A clean launch begins with the bundled example. A real source folder
+  // replaces only that untouched example through an explicit starter review.
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  await welcome.locator('#source-root').fill('C:\\Fixture\\NewSource');
+  await welcome.locator('#source-root').dispatchEvent('change');
+  await welcome.locator('#source-tree .tree-file').first().waitFor();
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  const folder = page.getByRole('dialog', { name: 'Start from a folder' });
+  await folder.waitFor();
+  await folder.locator('#folder-starter-name').fill('New App');
+  await folder.locator('#folder-starter-publisher').fill('Fixture');
+  await folder.getByRole('button', { name: 'Create editable project' }).click();
+  await folder.waitFor({ state: 'hidden' });
+  assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), 'Project');
+  const newManifest = JSON.parse(await page.locator('#manifest-editor').inputValue());
+  assert.equal(newManifest.package.name, 'New App');
+  assert.deepEqual(newManifest.files.map(item => item.source), ['App.exe', 'readme.txt', 'assets\\extra.txt']);
   await context.close();
   console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {
