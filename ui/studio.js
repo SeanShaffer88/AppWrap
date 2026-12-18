@@ -1187,9 +1187,8 @@
     $('recovery-plan').innerHTML = `<h3>Uninstall</h3><ul>${analysis.uninstallPlan.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul><h3>Rollback</h3><ul>${analysis.rollbackPlan.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
     refreshGuide();
   }
-  function openModal(title, body, className = '') {
+  function openModal(title, body, className = '', previous = document.activeElement) {
     const root = $('modal-root');
-    const previous = document.activeElement;
     root.innerHTML = `<div class="modal-backdrop"><section class="modal ${className}" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="panel-heading"><h2 id="modal-title">${escapeHtml(title)}</h2><button id="modal-close" class="icon-button" type="button" aria-label="Close dialog">×</button></div>${body}</section></div>`;
     const close = () => { root.innerHTML = ''; root.onkeydown = null; previous?.focus?.(); };
     $('modal-close').addEventListener('click', close);
@@ -1206,24 +1205,39 @@
     $('modal-close').focus();
     return close;
   }
-  function setupPreview() {
-    if (!state.manifest) { toast('Validate the package before previewing the installer.', true); return; }
-    const manifest = state.manifest;
+  let previewRequest = 0;
+  async function setupPreview(initialPage = 'welcome', trigger = document.activeElement) {
+    const request = ++previewRequest;
+    const previousModal = $('modal-root').firstElementChild;
+    const { text, format, result } = editorManifest();
+    const current = () => request === previewRequest && $('modal-root').firstElementChild === previousModal && !state.busy && $('manifest-editor').value === text && $('manifest-format').value === format;
+    let manifest;
+    try { manifest = await result; }
+    catch { if (current()) toast('Fix the package definition before opening the setup preview.', true); return; }
+    if (!current() || trigger?.closest('[hidden]')) return;
     const screens = [
       ['welcome', 'Welcome', `<h3>Install ${escapeHtml(manifest.package.name)}</h3><p class="lede">${escapeHtml(manifest.package.description)}</p><div class="summary-grid"><div class="summary-item"><span>Publisher</span><strong>${escapeHtml(manifest.package.publisher)}</strong></div><div class="summary-item"><span>Version</span><strong>${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Target</span><strong>Windows · ${escapeHtml((manifest.install.architectures || ['x64']).join(', '))}</strong></div><div class="summary-item"><span>Install scope</span><strong>${manifest.install.default_scope === 'per_machine' ? 'All users' : 'Current user'}</strong></div></div><p class="help">Preview only — no files or Windows settings are changed.</p>`],
+      ['license', 'License', manifest.package.license?.file
+        ? `<h3>${escapeHtml(manifest.package.license.name || 'License agreement')}</h3><p class="lede">The installer loads the configured license text at build time.</p><p class="help">${manifest.package.license.require_acceptance ? 'Acceptance is required before installation.' : 'Acceptance is not required.'}</p>`
+        : '<h3>License</h3><p class="lede">No license file is set. The installer skips this screen.</p>'],
       ['components', 'Components', `<h3>Choose components</h3><p class="lede">Required components are selected automatically. Optional components appear only when their conditions match.</p>${(manifest.components || []).map((component) => `<div class="component-card"><input type="checkbox" ${component.default ? 'checked' : ''} ${component.required ? 'disabled' : ''} aria-label="${escapeHtml(component.name || component.id)}"><label><strong>${escapeHtml(component.name || component.id)}</strong><small>${component.required ? 'Required' : 'Optional'}${component.depends_on?.length ? ` · Requires ${escapeHtml(component.depends_on.join(', '))}` : ''}</small></label></div>`).join('') || '<p class="muted">This package has no optional components.</p>'}`],
       ['path', 'Location', `<h3>Installation location</h3><p class="lede">The installed app’s folder is separate from the build-machine source folder.</p><label class="field-label">Destination folder<input type="text" value="${escapeHtml(defaultInstallDirectory(manifest, manifest.install.default_scope))}" readonly></label><div class="scope-options"><label class="scope-card"><input type="radio" ${manifest.install.default_scope !== 'per_machine' ? 'checked' : ''} disabled> Current user</label><label class="scope-card"><input type="radio" ${manifest.install.default_scope === 'per_machine' ? 'checked' : ''} disabled> All users</label></div>`],
       ['ready', 'Review', `<h3>Ready to install</h3><p class="lede">The final installer screen summarizes the planned changes before the user selects Install.</p><ul class="check-list"><li>${plural(manifest.files?.length || 0, 'payload file')}</li><li>${plural(manifest.components?.length || 0, 'component')}</li><li>${plural(manifest.actions?.length || 0, 'custom action')}</li><li>${plural(manifest.prerequisites?.length || 0, 'prerequisite')}</li></ul>`],
       ['progress', 'Progress', '<h3>Installing</h3><p class="lede">The real installer reports the current stage, files completed, bytes written, and health events.</p><progress max="100" value="42" style="width:100%" aria-label="Example installation progress"></progress><p class="help">Example: Verifying archive · 42%</p>'],
       ['finish', 'Finish', '<h3>Installation complete</h3><div class="finish-hero"><span class="finish-check">✓</span><p class="lede">The real installer offers a launch option, finish actions, and a link to local logs.</p></div>'],
     ];
-    const close = openModal('Setup preview', `<div class="journey-layout"><nav class="journey-nav" aria-label="Preview screens">${screens.map(([id, label], index) => `<button type="button" data-journey="${id}" class="${index === 0 ? 'active' : ''}">${index + 1}. ${label}</button>`).join('')}</nav><div id="journey-screen" class="journey-screen">${screens[0][2]}</div></div><p id="journey-note" class="help">Welcome is always shown. License appears only when configured. Component conditions are evaluated on the target PC.</p>`, 'preview-modal');
-    document.querySelectorAll('[data-journey]').forEach((button) => button.addEventListener('click', () => {
-      document.querySelectorAll('[data-journey]').forEach((node) => node.classList.toggle('active', node === button));
-      const screen = screens.find(([id]) => id === button.dataset.journey);
-      $('journey-screen').innerHTML = screen[2];
-    }));
-    studio.closePreview = close;
+    const selected = screens.find(([id]) => id === initialPage) || screens[0];
+    const screenButtons = screens.map(([id, label], index) => `<button type="button" data-journey="${id}" ${id === selected[0] ? 'class="active" aria-current="step"' : ''}>${index + 1}. ${label}</button>`).join('');
+    openModal('Setup preview', `<div class="journey-layout"><nav class="journey-nav" aria-label="Preview screens">${screenButtons}</nav><div id="journey-screen" class="journey-screen" aria-live="polite">${selected[2]}</div></div><p id="journey-note" class="help">Simulated layout. No files or Windows settings are changed. Conditions are evaluated on the target PC.</p>`, 'preview-modal', trigger);
+    const buttons = [...$('modal-root').querySelectorAll('[data-journey]')];
+    for (const button of buttons) button.addEventListener('click', () => {
+      for (const node of buttons) {
+        node.classList.toggle('active', node === button);
+        if (node === button) node.setAttribute('aria-current', 'step');
+        else node.removeAttribute('aria-current');
+      }
+      $('journey-screen').innerHTML = screens.find(([id]) => id === button.dataset.journey)[2];
+    });
   }
   async function runSandbox() {
     if (!studio.analysis) await refreshReview();
@@ -1771,7 +1785,7 @@
       ...Array.from(document.querySelectorAll('#options-step > .options-panel'), (panel) => [panel, $('ide-build-settings')]),
       ...['window', 'welcome', 'shortcuts', 'uninstaller'].flatMap((name) =>
         Array.from($(`${name}-step`).children)
-          .filter((panel) => panel !== asideWith('setup-preview-button'))
+          .filter((panel) => panel !== asideWith('preview-name'))
           .map((panel) => [panel, $(`ide-${name}`)])),
       [$('run-sandbox').closest('.panel'), $('ide-doc-rehearsal')],
       [$('sandboxie-directory').closest('.panel'), $('ide-doc-rehearsal')],
@@ -1782,7 +1796,7 @@
       [$('build-result'), $('ide-doc-receipt')],
       [$('receipt-panel'), $('ide-doc-receipt')],
       [$('builds-section'), $('ide-rec-slot')],
-      [asideWith('setup-preview-button'), $('ide-props-slot')],
+      [asideWith('preview-name'), $('ide-props-slot')],
       [asideWith('review-input'), $('ide-summary-slot')],
     ];
   }
@@ -1961,12 +1975,23 @@
       $('ide-window').querySelector('summary').focus();
     });
     $('ide-shortcuts').addEventListener('toggle', () => { if ($('ide-shortcuts').open) renderDeclaredShortcuts(); });
-    $('setup-preview-window')?.addEventListener('click', setupPreview);
+    $('setup-preview-window')?.addEventListener('click', (event) => setupPreview('welcome', event.currentTarget));
+    $('setup-preview-location').addEventListener('click', (event) => setupPreview('path', event.currentTarget));
     $('browse-license')?.addEventListener('click', async () => { const path = await invoke('choose_file', { filter: 'License text (*.txt;*.md;*.html)|*.txt;*.md;*.html|All files (*.*)|*.*' }); if (path) { $('license-path').value = displayPath(path); writeSection('package.license', 'file', $('license-path').value.trim() || null); } });
     $('license-name').addEventListener('change', () => writeSection('package.license', 'name', $('license-name').value.trim()));
     $('license-path').addEventListener('change', () => writeSection('package.license', 'file', $('license-path').value.trim() || null));
     $('license-require').addEventListener('change', () => writeSection('package.license', 'require_acceptance', $('license-require').checked));
-    $('install-dir').addEventListener('change', () => writeSection('install', 'default_dir', $('install-dir').value.trim() || null));
+    const destination = $('install-dir');
+    const macro = $('install-dir-macro');
+    const saveDestination = () => writeInstall('default_dir', destination.value.trim() || null);
+    destination.addEventListener('change', saveDestination);
+    $('install-dir-insert').addEventListener('click', () => {
+      if (!macro.value) { macro.focus(); return; }
+      destination.setRangeText(macro.value, destination.selectionStart, destination.selectionEnd, 'end');
+      macro.value = '';
+      saveDestination();
+      destination.focus();
+    });
     $('install-dir-readonly').addEventListener('change', () => writeInstall('allow_path_edit', !$('install-dir-readonly').checked));
     $('install-as-admin').addEventListener('change', () => writeInstall('default_scope', $('install-as-admin').checked ? 'per_machine' : 'per_user'));
     $('launch-after-install').addEventListener('change', () => writeInstall('launch_after_install', $('launch-after-install').checked));
@@ -2065,8 +2090,11 @@
       if (studio.mode === 'expert') ideActivateTab('rehearsal');
       runSandbox();
     });
-    $('setup-preview-button').addEventListener('click', setupPreview);
-    $('setup-preview-review').addEventListener('click', setupPreview);
+    $('setup-preview-button').addEventListener('click', (event) => {
+      const page = $('wizard-pages').value;
+      setupPreview(page === 'location' ? 'path' : page, event.currentTarget);
+    });
+    $('setup-preview-review').addEventListener('click', (event) => setupPreview('ready', event.currentTarget));
     $('start-build').addEventListener('click', build);
     $('build-again').addEventListener('click', build);
     $('open-run-log').addEventListener('click', async () => {

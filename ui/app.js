@@ -1023,7 +1023,7 @@ async function boot() {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
   }
   $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
-  $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.());
+  $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.('welcome', $('toolbar-preview')));
   $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());
   $('toolbar-build').addEventListener('click', () => window.AppWrapStudio?.requestBuild?.());
   $('toolbar-help').addEventListener('click', () => $('menu-about').click());

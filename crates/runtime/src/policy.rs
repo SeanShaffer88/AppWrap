@@ -184,6 +184,7 @@ mod tests {
         InstallReceipt {
             schema_version: 1,
             app_id: app_id.into(),
+            namespaced_arp: false,
             name: app_id.into(),
             version: version.clone(),
             publisher: "AppWrap Tests".into(),
