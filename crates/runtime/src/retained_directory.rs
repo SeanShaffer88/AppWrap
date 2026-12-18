@@ -1715,8 +1715,8 @@ component = "core"
         let destination_root = HeldEntry::open_for_publish(&app, EntryKind::Directory).unwrap();
         assert!(fs::rename(&app, base.join("renamed-root")).is_err());
         let record = StagedFileRecord {
-            root: destination_root.identity.clone(),
-            payload: file.0.identity.clone().unwrap(),
+            root: destination_root.identity,
+            payload: file.0.identity.unwrap(),
         };
         let mut marker = StateFile::create(base.join("staged.json")).unwrap();
         marker.write(&serde_json::to_vec(&record).unwrap()).unwrap();
@@ -1876,7 +1876,6 @@ component = "core"
         let retention = crate::uninstall_ownership::Retention {
             directories: BTreeSet::from(["data".into()]),
             legacy_files: BTreeSet::from(["install.json".into()]),
-            ..Default::default()
         };
         recovery::apply_with(
             recovery_fixture_plan(base, resume, &root, &state, &receipt, &retention),
