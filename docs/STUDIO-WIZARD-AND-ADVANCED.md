@@ -10,7 +10,7 @@ Welcome is compact. Select **Next** to expand the default three-step wizard:
 2. **Name Your App.** Add the name, publisher, description, and version. AppWrap can suggest the main executable when the choice is clear. Select **Do not launch an app** if the installer only carries data. A new package uses a current-user install and does not check online for updates by default.
 3. **Review and Build.** Choose where to save the installer and create or select the local package integrity key here. This key verifies the package contents; it is not a Windows publisher certificate. **Build installer** is explicit, reruns the checks, and never replaces an existing output from this flow. It does not run the app or install anything.
 
-**Review in Advanced** is the safe default and opens the same project without building. **Detailed Setup** keeps the optional appearance, text, shortcuts, and PortableApps pages. Projects that already use PortableApps open the detailed flow so their selected output stays intact. Status messages stay in place as they appear and clear.
+**Review in Advanced** is the safe default and opens the same project without building. **Open Advanced** opens the editor directly for optional appearance, text, shortcuts, and PortableApps settings. The longer guided workflow is available under **View → Full Setup Wizard**. Projects that already use PortableApps retain the guided pages needed to preserve their output selection. On startup, a recovery prompt takes precedence over Setup Wizard; reopen the wizard from the toolbar. Status messages stay in place as they appear and clear.
 
 ## Advanced
 

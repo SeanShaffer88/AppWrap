@@ -232,7 +232,11 @@ function updatePreview() {
   $('preview-publisher').textContent = `by ${publisher}`;
   $('preview-output').textContent = output.split(/[\\/]/).pop() || output;
   $('preview-output').title = output;
-  $('preview-location').textContent = `${$('install-as-admin')?.checked ? 'All users' : 'Current user'}/Programs/${id}`;
+  const locationForm = { package: { id }, install: {
+    default_scope: $('install-as-admin').checked ? 'per_machine' : 'per_user',
+    default_dir: $('install-dir').value.trim(),
+  } };
+  renderInstallLocation(locationForm);
   $('preview-hardware').textContent = $('hardware-id').value.trim() || 'Not enabled';
   $('preview-signing').textContent = $('signing-key').value.trim() ? 'Local signing key selected' : 'Key required';
   $('description-count').textContent = `${$('package-description').value.length}/200`;
@@ -258,6 +262,7 @@ async function validateManifest(quiet = false) {
     state.manifest = manifest;
     state.fileBodies = {};
     state.virtualPreview = buildVirtualPreview(manifest, text, format);
+    renderInstallLocation(manifest);
     renderPreview();
     await renderRecommendations(manifest, text, format);
     const node = $('validation-result');
@@ -288,6 +293,12 @@ function defaultInstallDirectory(manifest, scope) {
   const fallback = scope === 'per_machine' ? 'C:\\Program Files\\{app.id}' : '{localappdata}\\Programs\\{app.id}';
   // {localappdata}/{programfiles}/{programdata}/{app.id} are expanded by the runtime when the install resolves its paths.
   return (manifest.install?.default_dir || fallback).replaceAll('{app.id}', manifest.package.id);
+}
+function renderInstallLocation(manifest) {
+  const scope = scopeValue(manifest.install?.default_scope);
+  const target = $('preview-location');
+  target.textContent = defaultInstallDirectory(manifest, scope);
+  $('preview-location-label').textContent = scope === 'per_machine' ? 'Default Folder · All Users' : 'Default Folder · Current User';
 }
 function finishActions() {
   const configured = state.manifest.install.finish || state.manifest.finish || [];
@@ -399,7 +410,9 @@ async function showCompiler() {
   syncVisualFromEditor();
   window.AppWrapStudio?.init();
   void validateManifest(true).catch(() => {});
-  void window.AppWrapProject?.checkRecovery();
+  // Recovery takes precedence over the startup wizard. Do not stack the two.
+  const recovering = await window.AppWrapProject?.checkRecovery();
+  if (!recovering) window.AppWrapStudio?.showStartupWizard();
 }
 
 async function showInstaller(pkg) {

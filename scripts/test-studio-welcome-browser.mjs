@@ -33,8 +33,9 @@ const readOnly = ['app_mode', 'system_appearance', 'validate_manifest', 'studio_
   'studio_recovery_status', 'studio_project_recovery_status', 'get_window_state', 'app_version',
   'scan_source_folder', 'analyze_package', 'recommendations'];
 
-async function fixture(options = {}) {
+async function fixture(options = {}, recoveryDraft = false) {
   const context = await browser.newContext({ viewport: { width: 1080, height: 720 }, colorScheme: 'dark', ...options });
+  context.setDefaultTimeout(10000);
   await context.route('**/*', async (route) => {
     try {
       const url = new URL(route.request().url());
@@ -45,7 +46,7 @@ async function fixture(options = {}) {
       await route.fulfill({ body: await readFile(file), contentType: types[path.extname(file)] || 'text/plain' });
     } catch { await route.abort(); }
   });
-  await context.addInitScript((manifest) => {
+  await context.addInitScript(({ manifest, recoveryDraft }) => {
     const plan = { issues: [], errorCount: 0, warningCount: 0, architecture: 'x64',
       architectures: ['x64'], osVersion: '11', webview2Available: true, installScope: 'per_user',
       totalBytes: 20, networkRequired: false, files: manifest.files,
@@ -57,10 +58,10 @@ async function fixture(options = {}) {
       if (command === 'validate_manifest') return args.format === 'json' ? {actions: [], prerequisites: [], security: {}, ...JSON.parse(args.manifestText)} : manifest;
       if (command === 'analyze_package') return plan;
       if (command === 'recommendations') return [];
-      if (command === 'scan_source_folder') return { root: args.sourceRoot, files: [...manifest.files, {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
+      if (command === 'scan_source_folder') return { root: args.sourceRoot, files: [...manifest.files.filter(file => !globalThis.missingApp || file.source !== 'App.exe'), {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
       if (command === 'studio_write_draft') return { ...args.draft, updatedAtMs: 3600 };
       if (command === 'studio_environment') return { defaultSigningKey: 'C:\\Fixture\\local.key' };
-      if (command === 'studio_recovery_status' || command === 'studio_project_recovery_status') return { drafts: [], unreadableDrafts: [], interruptedBuilds: [] };
+      if (command === 'studio_recovery_status' || command === 'studio_project_recovery_status') return { drafts: recoveryDraft ? [{state:'unnamed',draft:{updatedAtMs:1700000000000,projectPath:null}}] : [], unreadableDrafts: [], interruptedBuilds: [] };
       if (command === 'system_appearance') return { accent: '#b15872' };
       if (command === 'app_mode') return 'compiler';
       if (command === 'app_version') return 'fixture';
@@ -71,7 +72,7 @@ async function fixture(options = {}) {
       if (command === 'get_window_state') return { maximized: false };
       throw new Error('Unexpected native action in fixture: ' + command);
     }}};
-  }, sample);
+  }, { manifest: sample, recoveryDraft });
   return context;
 }
 
@@ -84,6 +85,8 @@ try {
   const welcome = page.getByRole('dialog', { name: 'Setup Wizard', exact: true });
   const skip = welcome.getByRole('checkbox', { name: 'Do not open Setup Wizard at startup' });
   await welcome.waitFor();
+  assert.deepEqual(await welcome.locator('.first-run-footer button').allTextContents(), ['Open Advanced','Next']);
+  assert.equal(await page.locator('#files-step').evaluate(el => !!el.closest('#compiler-view')), true, 'real editor remains behind Welcome');
   assert.equal(await page.locator('body').getAttribute('data-mode-level'), 'advanced');
   if (evidence) await page.screenshot({ path: path.join(evidence, 'welcome.png') });
   await welcome.getByRole('button', { name: 'Close Setup Wizard' }).click();
@@ -103,6 +106,12 @@ try {
     await page.getByRole('button', { name: 'View', exact: true }).click();
     await page.getByRole('menuitemradio', { name: label }).click();
   };
+  const fullSetup = async () => {
+    if (await welcome.isVisible()) await welcome.getByRole('button', {name:'Open Advanced'}).click();
+    await page.getByRole('button', {name:'View',exact:true}).click();
+    await page.getByRole('menuitem', {name:'Full Setup Wizard…',exact:true}).click();
+    await welcome.locator('#setup-wizard-stage-title').waitFor();
+  };
   const select = name => rail.getByRole('button', { name, exact: true }).click();
   const advancedHeading = () => page.locator('#studio-section-title');
   await select('Options');
@@ -110,7 +119,10 @@ try {
   await page.locator('#package-step').waitFor();
   await page.evaluate((manifest) => {
     document.querySelector('#manifest-format').value = 'json';
+    manifest.install.default_dir = '{programdata}\\Fixture\\{app.id}';
+    manifest.install.default_scope = 'per_machine';
     document.querySelector('#manifest-editor').value = JSON.stringify(manifest, null, 2);
+    document.querySelector('#manifest-editor').dispatchEvent(new Event('input', {bubbles:true}));
     document.querySelector('#source-root').value = 'C:\\Fixture\\Payload';
     document.querySelector('#output-path').value = 'C:\\Fixture\\Setup.exe';
     document.querySelector('#signing-key').value = 'C:\\Fixture\\local.key';
@@ -120,6 +132,28 @@ try {
     const { x, y, width, height } = node.getBoundingClientRect();
     return [x, y, width, height, node.scrollTop];
   }), selectors);
+  for (const width of [1360, 920]) {
+    await page.setViewportSize({width,height:900});
+    let frame;
+    for (const section of ['Files','Wizard Texts','Window','Options','Uninstaller','Build']) {
+      await select(section);
+      const current = await page.locator('#compiler-view .tab-page:visible').evaluate(el => {
+        const child = el.firstElementChild;
+        const bounds = el.getBoundingClientRect();
+        return [bounds.x,bounds.y,bounds.width,el.clientWidth,el.scrollWidth,child.getBoundingClientRect().x];
+      });
+      frame ??= current.slice(0,4);
+      assert.deepEqual(current.slice(0,4),frame,section + ' uses the same editor frame');
+      assert.ok(current[4] <= current[3] + 1,section + ' does not overflow horizontally');
+    }
+    await select('Wizard Texts');
+    const license = await page.locator('#license-require').boundingBox();
+    const label = await page.locator('label:has(#license-require)').boundingBox();
+    assert.ok(license.x - label.x < 8, 'checkbox is beside its text');
+  }
+  await page.setViewportSize({width:1080,height:720});
+  await select('Options');
+  await page.getByRole('button', { name: 'Project Definition' }).click();
   const advancedGeometry = ['.app-shell', '#main-content', '.statusbar'];
   const validationBefore = await geometry(advancedGeometry);
   await page.locator('#validate-button').click();
@@ -147,8 +181,22 @@ try {
   await selectedFile.click();
   await page.locator('#file-custom-options').waitFor();
   if (evidence) await page.screenshot({ path: path.join(evidence, 'advanced-files.png') });
+  await page.evaluate(() => { globalThis.missingApp = true; });
+  await page.locator('#source-root').dispatchEvent('change');
+  await page.locator('#source-missing-note').filter({hasText:'App.exe'}).waitFor();
+  assert.equal(await page.locator('#manifest-editor').inputValue(), included, 'missing file notice does not remove package entries');
+  await page.evaluate(() => { globalThis.missingApp = false; });
+  await page.locator('#source-root').dispatchEvent('change');
+  await page.locator('#source-missing-note').waitFor({state:'hidden'});
 
   await select('Wizard Texts');
+  assert.equal(await page.locator('#preview-location').textContent(),'{programdata}\\Fixture\\fixture');
+  assert.match(await page.locator('#preview-location-label').textContent(),/All Users/);
+  await page.locator('#wizard-pages').selectOption('location');
+  await page.locator('#toolbar-preview').click();
+  assert.equal(await page.getByLabel('Destination folder').inputValue(),'{programdata}\\Fixture\\fixture');
+  await page.keyboard.press('Escape');
+  await page.locator('#journey-screen').waitFor({ state: 'detached' });
   await page.locator('#wizard-pages').selectOption('license');
   await page.locator('#toolbar-preview').click();
   await page.getByText('No license file is set. The installer skips this screen.').waitFor();
@@ -170,7 +218,7 @@ try {
   assert.equal(JSON.parse(analysisBefore.manifestText).files[1].destination, '{app}\\docs\\readme.txt');
 
   await page.getByRole('button', { name: 'Wizard…' }).click();
-  await welcome.locator('#welcome-detailed').click();
+  await fullSetup();
   assert.equal(await mode(), 'basic');
   const source = welcome.locator('#source-root');
   await source.waitFor();
@@ -262,7 +310,7 @@ try {
   assert.equal(await skip.isChecked(), false);
   // A clean launch begins with the bundled example. A real source folder
   // replaces only that untouched example through an explicit starter review.
-  await welcome.locator('#welcome-detailed').click();
+  await fullSetup();
   await welcome.locator('#source-root').fill('C:\\Fixture\\NewSource');
   await welcome.locator('#source-root').dispatchEvent('change');
   await welcome.locator('#source-tree .tree-file').first().waitFor();
@@ -318,6 +366,19 @@ try {
   await page.locator('#toast').waitFor({state: 'hidden'});
   assert.deepEqual(await geometry(wizardGeometry), filesBefore, 'Toast expiry does not move the wizard');
   await context.close();
+  const recoveryContext = await fixture({viewport:{width:1100,height:780}}, true);
+  const rp = await recoveryContext.newPage();
+  await rp.goto(origin + '/index.html');
+  const recovery = rp.getByRole('alertdialog',{name:'Recover unsaved work'});
+  await recovery.waitFor();
+  assert.equal(await rp.locator('#setup-wizard').isVisible(),false,'recovery does not stack over Welcome');
+  const buttons = await recovery.getByRole('button').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().top));
+  assert.ok(buttons.every(top=>top===buttons[0]), 'recovery actions fit in one row on desktop');
+  await recovery.getByRole('button',{name:'Not now'}).click();
+  await recovery.waitFor({state:'hidden'});
+  await rp.locator('#toolbar-wizard').click();
+  await rp.getByRole('dialog',{name:'Setup Wizard',exact:true}).waitFor();
+  await recoveryContext.close();
   const quick = await fixture({viewport:{width:1360,height:900}});
   const qp = await quick.newPage();
   await qp.goto(origin + '/index.html');

@@ -192,3 +192,78 @@ body[data-mode-level="basic"] #files-step .files-workspace { grid-template-colum
 .setup-wizard-finish p { margin: 0 0 8px; }
 .file-inspector-name { overflow-wrap: anywhere; }
 .studio-file-unlisted { font-size: 11px; flex: 0 0 auto; }
+
+/* One editor frame for all six sections. Only cards with a useful companion
+   (such as File Options) split the content lane. */
+body[data-mode="compiler"][data-mode-level="advanced"] #compiler-view {
+  --studio-gutter: 16px;
+  --studio-card-gap: 12px;
+}
+body[data-mode-level="advanced"] .studio-section-header {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 18px; min-block-size: 54px;
+  padding: 10px var(--studio-gutter, 16px);
+  border-bottom: 1px solid var(--border);
+}
+body[data-mode-level="advanced"] .studio-section-header[hidden] { display: none; }
+body[data-mode-level="advanced"] .studio-section-options { margin: 0; }
+body[data-mode-level="advanced"] #compiler-view .tab-pages { scrollbar-gutter: stable; }
+body[data-mode-level="advanced"] #compiler-view .tab-page {
+  gap: var(--studio-card-gap); padding: 12px var(--studio-gutter);
+}
+body[data-mode-level="advanced"] #compiler-view .tab-page > :is(.window-panel, .options-panel, .uninstaller-panel, .definition-panel, .license-panel),
+.studio-texts-main > .license-panel { max-width: none; }
+body[data-mode-level="advanced"] #compiler-view .tab-page .panel-heading :is(h2, h3) {
+  font-size: 15px; line-height: 1.3; text-transform: none; letter-spacing: normal;
+}
+body[data-mode-level="advanced"] #compiler-view .tab-page :is(.panel-heading p, .help) {
+  font-size: 13px; line-height: 1.4;
+}
+body[data-mode-level="advanced"] #compiler-view #window-step .window-panel {
+  display: grid; grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  gap: var(--studio-card-gap); align-items: start;
+}
+body[data-mode-level="advanced"] #compiler-view #window-step .window-panel > :is(.panel-heading, p) {
+  grid-column: 1 / -1;
+}
+body[data-mode-level="advanced"] #compiler-view #window-step .window-panel > * { margin-block: 0; }
+body[data-mode="compiler"] :is(.form-grid, .visual-form) > label.check-row {
+  flex-direction: row; justify-content: flex-start; align-items: center; gap: 8px;
+}
+body[data-mode="compiler"] :is(.form-grid, .visual-form) > label.check-row[hidden] { display: none; }
+body[data-mode="compiler"] label.check-row input[type="checkbox"] {
+  inline-size: auto; flex: none; margin: 0;
+}
+.studio-texts-main { display: grid; gap: 12px; min-width: 0; }
+.studio-preview-details { margin-top: 12px; }
+.studio-preview-details > summary { cursor: pointer; }
+#preview-validation small { display: block; margin-top: 3px; }
+#build-step #install-plan ul { padding-inline-start: 20px; }
+body[data-mode-level="advanced"] #build-step .issue .setting-path { display: none; }
+body[data-mode-level="advanced"] #build-step .issue :is(strong, p) { font-size: 13px; }
+.wizard-background { padding: 12px 16px; }
+.project-choice { width: min(690px, 100%); padding-bottom: 0; }
+.project-choice #choice-description { font-size: 14px; }
+.project-choice .modal-actions { margin-top: 12px; border-top: 1px solid var(--border); }
+body[data-mode="compiler"] #editor-message-slot {
+  position: fixed; inset: auto 12px 30px auto; z-index: 60;
+  inline-size: min(420px, calc(100% - 24px)); pointer-events: none;
+}
+body[data-mode="compiler"] #editor-message-slot #toast {
+  block-size: auto; max-block-size: 110px; pointer-events: auto;
+}
+@container editor (max-width: 740px) {
+  body[data-mode-level="advanced"] #compiler-view #window-step .window-panel { grid-template-columns: minmax(0, 1fr); }
+}
+
+#source-missing-note { margin-block: 8px 0; padding: 7px 9px; border-inline-start: 3px solid var(--warning); overflow-wrap: anywhere; }
+#source-missing-note[hidden], #setup-wizard #source-missing-note { display: none; }
+
+/* Keep a visible cue when content exceeds the available screen. */
+body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .setup-wizard-finish, #source-tree) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) var(--panel);
+}
+body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .setup-wizard-finish, #source-tree)::-webkit-scrollbar { width: 9px; height: 9px; }
+body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .setup-wizard-finish, #source-tree)::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.quick-review-summary { overflow-wrap: anywhere; }

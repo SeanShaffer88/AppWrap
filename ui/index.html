@@ -55,6 +55,8 @@
           <button class="menu-item menu-item-check active" id="mode-toggle-advanced" role="menuitemradio" aria-checked="true" type="button">Advanced editor</button>
           <button class="menu-item menu-item-check" id="mode-toggle-basic" role="menuitemradio" aria-checked="false" type="button">Setup wizard</button>
           <button class="menu-item menu-item-check" id="mode-toggle-expert" role="menuitemradio" aria-checked="false" type="button">Expert pipeline</button>
+          <div class="menu-separator" role="separator"></div>
+          <button class="menu-item" id="open-full-setup" role="menuitem" type="button">Full Setup Wizard…</button>
         </div>
       </div>
       <div class="menu" data-menu="tools">
@@ -272,6 +274,7 @@
                   <button id="include-files" class="button secondary small" type="button" disabled>Include all files</button>
                   <span id="source-summary" class="help" role="status">Choose a folder to scan it locally.</span>
                 </div>
+                <p id="source-missing-note" class="help" role="status" hidden></p>
                 <div id="configure-issues" class="issue-list" aria-live="polite"></div>
                 <details class="advanced-options compact" id="signing-details" open>
                   <summary><span>Paths, signing &amp; security</span><span id="signing-status" class="status-pill warning">Key required</span></summary>
@@ -388,17 +391,32 @@
           <!-- ─────────── Welcome & Text Pages ─────────── -->
           <section class="tab-page" id="welcome-step" role="tabpanel" aria-labelledby="tab-welcome" hidden>
             <div class="texts-grid">
-            <aside class="panel preview-panel wizard-preview" aria-labelledby="build-heading">
+            <div class="studio-texts-main">
+            <section class="panel preview-panel wizard-preview" aria-labelledby="build-heading">
               <div class="panel-heading"><div><h2 id="build-heading">Welcome page</h2><p>A quick look at this screen.</p></div></div>
               <div class="app-preview-card"><img id="preview-icon" src="icons/128x128.png" alt="" width="56" height="56" /><div class="app-preview-copy"><strong id="preview-name">Sample App</strong><span id="preview-version" class="preview-version">v1.0.0</span><p id="preview-description">A modern desktop application</p><span id="preview-publisher" class="preview-publisher">by AppWrap Tests</span></div></div>
+              <details class="studio-preview-details"><summary>Package Details</summary>
               <div class="preview-details">
                 <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 4h10l6 6v10H4V4Z" /><path d="M14 4v6h6" /></svg></span><div><span>Output on this build machine</span><strong id="preview-output">Sample-App-Setup.exe</strong></div><button id="copy-output-button" class="icon-button" type="button" aria-label="Copy output installer path"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M15 9V4H4v11h5" /></svg></button></div>
-                <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3V7Z" /></svg></span><div><span>Installed app location</span><strong id="preview-location">Current user/Programs/sample</strong></div></div>
+                <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v10H3V7Z" /></svg></span><div><span id="preview-location-label">Default Folder</span><strong id="preview-location">Not checked</strong></div></div>
                 <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 4 7v5c0 5 8 9 8 9s8-4 8-9V7l-8-4Z" /><path d="m8 12 3 3 5-6" /></svg></span><div><span>Signing state</span><strong id="preview-signing">Key required</strong></div></div>
                 <div class="preview-row"><span class="preview-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5" /></svg></span><div><span>Hardware binding</span><strong id="preview-hardware">Not enabled</strong></div></div>
               </div>
               <div id="preview-validation" class="validation-banner">Choose Validate in Project to check your app details.</div>
-            </aside>
+              </details>
+            </section>
+            <section class="panel license-panel" aria-labelledby="license-heading">
+              <div class="panel-heading"><div><h2 id="license-heading">License</h2><p>Shown on the License page before installation.</p></div></div>
+                <fieldset class="license-frame">
+                  <legend>License (shown on the License page)</legend>
+                  <div class="form-grid">
+                    <label for="license-name">License name<input id="license-name" type="text" placeholder="MIT, Commercial…" autocomplete="off" /></label>
+                    <label for="license-path">License file — on this build machine<span class="field-with-browse"><input id="license-path" type="text" placeholder="Leave blank to omit the license page" autocomplete="off" spellcheck="false" /><button id="browse-license" class="button secondary small" type="button">Browse…</button></span><small>UTF-8 text, Markdown, or HTML.</small></label>
+                    <label class="check-row span-2"><input id="license-require" type="checkbox" checked /> Require acceptance before continuing</label>
+                  </div>
+                </fieldset>
+            </section>
+            </div>
             <aside class="panel pages-panel" aria-labelledby="pages-heading">
               <div class="panel-heading"><div><h2 id="pages-heading">Pages</h2><p>The wizard shows these screens in order.</p></div><button id="setup-preview-button" class="button ghost small" type="button">Preview selected page</button></div>
               <label class="sr-only" for="wizard-pages">Wizard pages</label>
@@ -416,17 +434,6 @@
               <p id="page-usage-help" class="help">Page order is fixed by the engine; the License page hides itself when no license file is set.</p>
             </aside>
             </div>
-            <section class="panel license-panel" aria-labelledby="license-heading">
-              <div class="panel-heading"><div><h2 id="license-heading">License</h2><p>Shown on the License page before installation.</p></div></div>
-                <fieldset class="license-frame">
-                  <legend>License (shown on the License page)</legend>
-                  <div class="form-grid">
-                    <label for="license-name">License name<input id="license-name" type="text" placeholder="MIT, Commercial…" autocomplete="off" /></label>
-                    <label for="license-path">License file — on this build machine<span class="field-with-browse"><input id="license-path" type="text" placeholder="Leave blank to omit the license page" autocomplete="off" spellcheck="false" /><button id="browse-license" class="button secondary small" type="button">Browse…</button></span><small>UTF-8 text, Markdown, or HTML.</small></label>
-                    <label class="check-row span-2"><input id="license-require" type="checkbox" checked /> Require acceptance before continuing</label>
-                  </div>
-                </fieldset>
-            </section>
           </section>
 
           <!-- ─────────── Shortcuts ─────────── -->
@@ -776,12 +783,11 @@
         <div>
           <h3>Make an Installer</h3>
           <p>Choose your files, name your app, then review and build.</p>
-          <p>Use Detailed Setup for optional pages, or open Advanced to edit the same project directly.</p>
+          <p>Open Advanced to customize the installer or edit the project directly.</p>
           <label class="check-row"><input id="wizard-skip-startup" type="checkbox" /> Do not open Setup Wizard at startup</label>
         </div>
       </div>
       <footer class="first-run-footer">
-        <button id="welcome-detailed" class="button ghost" type="button">Detailed Setup…</button>
         <button id="welcome-advanced" class="button secondary" type="button">Open Advanced</button>
         <button id="welcome-start" class="button primary" type="button" autofocus>Next</button>
       </footer>
@@ -834,7 +840,7 @@
     <div class="studio-message-slot" id="wizard-message-slot"></div>
   </dialog>
 
-  <div class="studio-message-slot"><div id="toast" class="toast" role="status" aria-live="polite" hidden></div></div>
+  <div class="studio-message-slot" id="editor-message-slot"><div id="toast" class="toast" role="status" aria-live="polite" hidden></div></div>
   <div id="modal-root"></div>
 
   <!-- ══════════ Preferences dialog ══════════ -->

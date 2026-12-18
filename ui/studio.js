@@ -253,7 +253,11 @@
 
   function updateQuickLaunch() {
     const chosen = $('quick-launch').value;
-    for (const id of ['quick-desktop', 'quick-menu']) $(id).disabled = !chosen || chosen === '__none__';
+    for (const id of ['quick-desktop', 'quick-menu']) {
+      const option = $(id);
+      option.disabled = !chosen || chosen === '__none__';
+      option.closest('label').hidden = option.disabled;
+    }
   }
 
   async function acceptQuickDetails() {
@@ -313,7 +317,11 @@
     wizard.reviewSignature = '';
     $('quick-review-name').textContent = $('package-name').value.trim() + ' ' + $('package-version').value.trim();
     $('quick-review-files').textContent = plural(state.manifest?.files?.length || 0, 'file') + ' in this installer.';
-    $('quick-review-destination').textContent = state.manifest?.install?.default_scope === 'per_machine' ? 'Installs for all users (administrator access required).' : 'Installs for the current Windows user.';
+    const manifest = state.manifest;
+    const scope = scopeValue(manifest?.install?.default_scope);
+    const audience = scope === 'per_machine' ? 'All users (administrator access required)' : 'Current Windows user';
+    $('quick-review-destination').textContent = manifest?.package ?
+      audience + ' · Default folder: ' + defaultInstallDirectory(manifest, scope) : audience;
     $('quick-review-output').textContent = form.output || 'No location selected.';
     $('quick-review-key').textContent = form.signingKey ? 'A local key is selected.' : 'Create a key to check the installer’s contents. It stays on this computer.';
     $('quick-review-state').textContent = 'Checking the installer settings…';
@@ -596,8 +604,9 @@
     wizard.moves.push({ el, anchor });
     destination.append(el);
   }
-  function enterWizardPages(detailed = false) {
-    wizard.flow = detailed || (studio.portableMode || 'setup') !== 'setup' ? 'detailed' : 'quick';
+  function enterWizardPages(full = false) {
+    attachWizardPages();
+    wizard.flow = full || (studio.portableMode || 'setup') !== 'setup' ? 'detailed' : 'quick';
     $('setup-wizard').dataset.flow = wizard.flow;
     $('setup-wizard').toggleAttribute('data-new-folder', wizard.flow === 'quick' && hasUntouchedStarter());
     wizard.pending = null;
@@ -611,6 +620,8 @@
   }
   function showWizardIntro() {
     wizard.guided = false;
+    restoreEditorPages();
+    setMode('advanced');
     $('setup-wizard-main').hidden = true;
     $('setup-wizard-intro').hidden = false;
     $('welcome-start').focus();
@@ -623,9 +634,7 @@
     }
     const dialog = $('setup-wizard');
     dialog.close();
-    for (const { el, anchor } of wizard.moves.splice(0).reverse()) anchor.replaceWith(el);
-    $('studio-wizard-background').remove();
-    delete document.body.dataset.setupWizard;
+    restoreEditorPages();
     wizard.active = false;
     wizard.guided = false;
     wizard.pending = null;
@@ -633,14 +642,16 @@
     setMode('advanced');
     if (wizard.originalEditor) setEditorMode(wizard.originalEditor);
     if (wizard.trigger?.isConnected && !wizard.trigger.closest('[hidden]')) wizard.trigger.focus();
+    else if (wizard.trigger?.closest('#menu-view')) $('menu-view-button').focus();
     else $('studio-section-title').focus();
   }
-  function showSetupWizard(event) {
-    if (wizard.active || state.busy || $('modal-root').firstElementChild) return;
-    wizard.trigger = event?.currentTarget;
-    setMode('advanced');
-    studio.wizardStage = wizardOrder[0];
-    wizard.originalEditor = $('toml-panel').hidden ? 'visual' : 'toml';
+  function restoreEditorPages() {
+    for (const { el, anchor } of wizard.moves.splice(0).reverse()) anchor.replaceWith(el);
+    $('studio-wizard-background')?.remove();
+    delete document.body.dataset.setupWizard;
+  }
+  function attachWizardPages() {
+    if (wizard.moves.length) return;
     const body = document.querySelector('#compiler-view .wizard-body');
     const pages = body.querySelector('.tab-pages');
     // Advanced retains its real header and navigation. Its non-interactive
@@ -653,19 +664,24 @@
     const panel = document.createElement('div');
     panel.className = 'panel';
     const title = document.createElement('h3');
-    title.textContent = $('studio-section-title').textContent;
-    const detail = document.createElement('p');
-    detail.textContent = $('package-name').value;
-    panel.append(title, detail);
+    title.textContent = $('package-name').value ? 'Project: ' + $('package-name').value : 'New project';
+    panel.append(title);
     background.append(panel);
     pages.before(background);
     document.body.dataset.setupWizard = 'open';
-    wizard.active = true;
     moveIntoWizard(pages, $('setup-wizard-pages'));
     moveIntoWizard(document.querySelector('.output-bar'), $('setup-wizard-output'));
     moveIntoWizard(document.querySelector('.wizard-footer'), $('setup-wizard-main'));
     moveIntoWizard($('modal-root'), $('setup-wizard'));
     moveIntoWizard($('toast'), $('wizard-message-slot'));
+  }
+
+  function showSetupWizard(event) {
+    if (wizard.active || state.busy || $('modal-root').firstElementChild) return;
+    wizard.trigger = event?.currentTarget;
+    studio.wizardStage = wizardOrder[0];
+    wizard.originalEditor = $('toml-panel').hidden ? 'visual' : 'toml';
+    wizard.active = true;
     $('wizard-skip-startup').checked = storageGet(wizardStartupKey, false) === true;
     const dialog = $('setup-wizard');
     showWizardIntro();
@@ -884,6 +900,17 @@
       row.querySelector('.studio-file-custom').hidden = !fileHasOverride(source, files.get(source));
       row.querySelector('.studio-file-unlisted').hidden = files.has(source);
     });
+    const scan = studio.sourceScan;
+    const normalize = (path) => path.replaceAll('/', '\\').toLowerCase();
+    const present = new Set((scan?.files || []).map(({source}) => normalize(source)));
+    const missing = scan && !hasUntouchedStarter() ? [...files.keys()].filter(source => !present.has(normalize(source))) : [];
+    const note = $('source-missing-note');
+    note.hidden = !missing.length;
+    if (missing.length) {
+      const names = missing.slice(0, 3).join(', ') + (missing.length > 3 ? '…' : '');
+      note.textContent = 'Already included but not listed in this folder: ' + names +
+        '. Choose a folder that contains these files or update the file list in Options → Project Definition.';
+    }
     const selected = studio.selectedFile;
     $('file-custom-options').hidden = !selected || !fileHasOverride(selected, files.get(selected));
   }
@@ -915,6 +942,7 @@
     if (!files.length) {
       host.innerHTML = studio.sourceScan ? '<p class="muted empty-note">No files match the folder filter.</p>' : '<p class="muted empty-note">Add a folder to see the app files here.</p>';
       studio.selectedFile = null;
+      refreshFileMarkers();
       updateFileOptions();
       return;
     }
@@ -2517,8 +2545,11 @@
     $('use-system-accent').addEventListener('change', () => writeSection('theme', 'use_system_accent', $('use-system-accent').checked));
     $('toolbar-wizard').addEventListener('click', showSetupWizard);
     $('mode-toggle-basic').addEventListener('click', showSetupWizard);
+    $('open-full-setup').addEventListener('click', (event) => {
+      showSetupWizard(event);
+      if (wizard.active) enterWizardPages(true);
+    });
     $('welcome-start').addEventListener('click', () => enterWizardPages());
-    $('welcome-detailed').addEventListener('click', () => enterWizardPages(true));
     $('quick-launch').addEventListener('change', updateQuickLaunch);
     $('quick-choose-output').addEventListener('click', async () => { await browseOutput(); await refreshQuickReview(); });
     $('quick-create-key').addEventListener('click', async () => { await createKey(); await refreshQuickReview(); });
@@ -2731,7 +2762,6 @@
     ideInit();
     wire();
     setMode('advanced');
-    if (storageGet(wizardStartupKey, false) !== true) showSetupWizard();
     syncInstallFields();
     updateConfigureSummary();
     refreshGuide();
@@ -2743,7 +2773,8 @@
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
   }
   window.AppWrapStudio = {
-    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, previewForStage, rehearse, resetDerivedProjectState,
+    init, go, requestBuild,
+    showStartupWizard() { if (storageGet(wizardStartupKey, false) !== true) showSetupWizard(); }, build, refreshReview, refreshGuide, setupPreview, previewForStage, rehearse, resetDerivedProjectState,
     isStarterSourceSelection() { return wizard.guided && studio.currentStage === 'files' && hasUntouchedStarter(); },
     maybeShowWizardForNew(event) { if (storageGet(wizardNewKey, false) === true) showSetupWizard(event); },
     onPreviewUpdate() { updateConfigureSummary(); updateFileOptions(); },
