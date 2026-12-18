@@ -93,12 +93,10 @@
       status.textContent = count === 1 ? 'Uninstall complete. Removed 1 file.' : 'Uninstall complete. Removed ' + count + ' files.';
       phase = 'done';
       showProgress(100, status.textContent);
-      const warnings = Array.isArray(result.cleanup_warnings)
-        ? result.cleanup_warnings.filter((value) => typeof value === 'string' && value.trim())
-        : [];
-      if (warnings.length) {
+      const notice = result.legacy_startup_notice;
+      if (typeof notice === 'string' && notice.trim()) {
         note.hidden = false;
-        note.textContent = warnings.join('\n');
+        note.textContent = notice;
       }
     } catch (message) {
       phase = 'failed';
