@@ -877,24 +877,31 @@ body[data-mode="installer"] #main-content { overflow: auto; width: 100%; display
   .ide-explorer, .ide-right, .ide-console, .ide-splitter { display: none; }
 }
 
-/* Give messages their own row so they never cover wizard or build controls. */
+/* Reserve the same status space before, during, and after a message. */
+.studio-message-slot { display: contents; }
 body[data-mode="compiler"] {
   display: flex;
   flex-direction: column;
   .app-shell { min-height: 0; flex: 1 1 auto; }
+  .studio-message-slot {
+    display: block;
+    flex: 0 0 32px;
+    block-size: 32px;
+    min-inline-size: 0;
+  }
   #toast {
     position: relative;
     inset: auto;
-    flex: none;
+    margin: 0;
+    inline-size: 100%;
+    block-size: 100%;
     max-width: none;
-    max-height: 60px;
     padding: 5px 12px;
     font-size: 14px;
     overflow: auto;
     overflow-wrap: anywhere;
     box-shadow: none;
   }
-  #toast:not([hidden]) ~ #modal-root .first-run-backdrop { bottom: 60px; }
   #manifest-editor { font-size: 14px; font-weight: 600; }
 }
 

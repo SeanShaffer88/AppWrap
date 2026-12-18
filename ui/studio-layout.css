@@ -66,6 +66,7 @@ body[data-mode-level="advanced"] .tab-page { padding-top: 6px; }
   border-radius: var(--radius); box-shadow: var(--shadow);
 }
 .setup-wizard[open] { display: flex; flex-direction: column; }
+.setup-wizard:has(> #setup-wizard-main[hidden]) { width: min(700px, calc(100vw - 36px)); }
 .setup-wizard::backdrop { background: #070b1477; }
 .setup-wizard .first-run-header { justify-content: space-between; }
 .setup-wizard .first-run-header h2 { font-size: 17px; }
@@ -117,6 +118,7 @@ body[data-mode="compiler"] label.check-row:has(:is(#launch-after-install, #overw
   #setup-wizard :is(#options-step, #uninstaller-step) {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-content: start;
   }
+  #setup-wizard #welcome-step .license-panel > .panel-heading { display: none; }
   #setup-wizard #shortcuts-step .texts-grid, #setup-wizard #welcome-step .texts-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

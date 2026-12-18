@@ -522,7 +522,7 @@
     moveIntoWizard(document.querySelector('.output-bar'), $('setup-wizard-output'));
     moveIntoWizard(document.querySelector('.wizard-footer'), $('setup-wizard-main'));
     moveIntoWizard($('modal-root'), $('setup-wizard'));
-    moveIntoWizard($('toast'), $('setup-wizard'));
+    moveIntoWizard($('toast'), $('wizard-message-slot'));
     $('wizard-skip-startup').checked = storageGet(wizardStartupKey, false) === true;
     const dialog = $('setup-wizard');
     showWizardIntro();

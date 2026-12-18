@@ -112,7 +112,16 @@ try {
     document.querySelector('#output-path').value = 'C:\\Fixture\\Setup.exe';
     document.querySelector('#signing-key').value = 'C:\\Fixture\\local.key';
   }, sample);
+  const geometry = (selectors) => page.evaluate(items => items.map(selector => {
+    const node = document.querySelector(selector);
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return [x, y, width, height, node.scrollTop];
+  }), selectors);
+  const advancedGeometry = ['.app-shell', '#main-content', '.statusbar'];
+  const validationBefore = await geometry(advancedGeometry);
   await page.locator('#validate-button').click();
+  await page.locator('#toast').filter({ hasText: 'Manifest validated.' }).waitFor();
+  assert.deepEqual(await geometry(advancedGeometry), validationBefore, 'Validate does not move Studio or its status bar');
   await select('Files');
   await page.locator('#source-root').dispatchEvent('change');
   await page.locator('#source-tree .tree-file').first().waitFor();
@@ -290,6 +299,21 @@ try {
   assert.equal(await choose.innerText(), 'MyQaSetup.exe');
   assert.equal(await page.locator('#overwrite-output').isChecked(), false);
   assert.deepEqual(pageOverflows, [], 'Standard Setup pages should not scroll at 1360×900');
+  await page.keyboard.press('Escape');
+  await welcome.waitFor({state: 'hidden'});
+  await page.locator('#toolbar-wizard').click();
+  const introWidth = (await welcome.boundingBox()).width;
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  const guidedWidth = (await welcome.boundingBox()).width;
+  assert.ok(introWidth <= 710 && guidedWidth > introWidth + 200, 'Welcome is compact and the guided pages expand');
+  await welcome.locator('#source-tree .tree-file').first().waitFor();
+  const wizardGeometry = ['#setup-wizard', '#setup-wizard-pages', '.wizard-footer', '.statusbar'];
+  const filesBefore = await geometry(wizardGeometry);
+  await welcome.locator('#include-files').click();
+  await page.locator('#toast').filter({hasText: 'Included listed files.'}).waitFor();
+  assert.deepEqual(await geometry(wizardGeometry), filesBefore, 'Include Listed Files does not move the wizard or its controls');
+  await page.locator('#toast').waitFor({state: 'hidden'});
+  assert.deepEqual(await geometry(wizardGeometry), filesBefore, 'Toast expiry does not move the wizard');
   await context.close();
   console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {

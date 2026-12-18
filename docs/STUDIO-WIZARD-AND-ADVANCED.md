@@ -4,7 +4,7 @@ Keep a single editable project. AppWrap opens the Setup Wizard over Advanced by 
 
 ## Setup Wizard
 
-Start with the source folder. The subfolder box filters which files appear and can be included; changing it never removes existing files from the package. Then check project identity, installer appearance and page text, destination, shortcuts, uninstaller, and optional PortableApps output.
+Welcome is compact. Select **Next** to expand the wizard and start with the source folder. Confirmation messages stay in a fixed status area so they do not move the page or its controls. The subfolder box filters which files appear and can be included; changing it never removes existing files from the package. Then check project identity, installer appearance and page text, destination, shortcuts, uninstaller, and optional PortableApps output.
 
 Choose the installer filename with **Choose Setup output**. AppWrap does not assume a folder or replace an existing installer without review.
 
