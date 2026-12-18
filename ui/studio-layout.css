@@ -102,6 +102,20 @@ body[data-mode-level="advanced"] .tab-page { padding-top: 6px; }
 .folder-starter-form > .check-row { display: flex; gap: 8px; }
 #folder-starter-error { border-inline-start: 3px solid var(--danger); padding: 6px 9px; }
 .output-pill { cursor: pointer; }
+#setup-wizard[data-flow="quick"] #files-step:has(#include-files:disabled) #include-files,
+#setup-wizard[data-flow="quick"][data-new-folder] #files-step :is(#include-files, .studio-file-unlisted),
+#setup-wizard[data-flow="quick"] #package-step :is(.advanced-options, #editor-help, #validation-result, .definition-actions, .inline-actions),
+#setup-wizard .studio-template-details { display: none; }
+.studio-template-details > summary { cursor: pointer; padding: 10px 0; }
+.quick-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.quick-review-grid h5 { font-size: 14px; margin-block-end: 6px; }
+.quick-review-grid p { overflow-wrap: anywhere; }
+.quick-review-issues { padding-inline-start: 22px; margin-block: 8px; }
+.quick-review-issues li + li { margin-top: 6px; }
+#wizard-quick-details .check-row { display: flex; gap: 8px; }
+#quick-details-error { border-inline-start: 3px solid var(--danger); padding: 4px 8px; }
+@media (max-width: 720px) { .quick-review-grid { grid-template-columns: minmax(0, 1fr); } }
+
 .output-pill:hover { border-color: var(--focus); }
 body[data-mode="compiler"] :is(#launch-after-install, #overwrite-output) {
   width: auto; margin: 0; align-self: center; flex: 0 0 auto;

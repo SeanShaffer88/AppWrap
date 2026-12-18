@@ -4,11 +4,13 @@ Keep a single editable project. AppWrap opens the Setup Wizard over Advanced by 
 
 ## Setup Wizard
 
-Welcome is compact. Select **Next** to expand the wizard and start with the source folder. Confirmation messages stay in a fixed status area so they do not move the page or its controls. The subfolder box filters which files appear and can be included; changing it never removes existing files from the package. Then check project identity, installer appearance and page text, destination, shortcuts, uninstaller, and optional PortableApps output.
+Welcome is compact. Select **Next** to expand the default three-step wizard:
 
-Choose the installer filename with **Choose Setup output**. AppWrap does not assume a folder or replace an existing installer without review.
+1. **Choose Files.** Pick the folder that contains your app. AppWrap lists what it will include for a new package. The subfolder checkbox controls what appears. For an existing project, selecting a folder or filtering its contents does not remove previously declared files.
+2. **Name Your App.** Add the name, publisher, description, and version. AppWrap can suggest the main executable when the choice is clear. Select **Do not launch an app** if the installer only carries data. A new package uses a current-user install and does not check online for updates by default.
+3. **Review and Build.** Choose where to save the installer and create or select the local package integrity key here. This key verifies the package contents; it is not a Windows publisher certificate. **Build installer** is explicit, reruns the checks, and never replaces an existing output from this flow. It does not run the app or install anything.
 
-At the end, press **Enter** or choose **Review in Advanced** to return to the same project. This does not save, build, or install anything. **Build Now** is a separate choice that uses the existing output review, validation, signing, and overwrite checks.
+**Review in Advanced** is the safe default and opens the same project without building. **Detailed Setup** keeps the optional appearance, text, shortcuts, and PortableApps pages. Projects that already use PortableApps open the detailed flow so their selected output stays intact. Status messages stay in place as they appear and clear.
 
 ## Advanced
 

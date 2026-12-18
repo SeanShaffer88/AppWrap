@@ -222,9 +222,140 @@
     field?.scrollIntoView({ block: 'nearest' });
     toast(`Finish ${stepTitles[step]} first — ${missing.label}.`, true);
   }
+  function stageQuickStarter(scan) {
+    const files = visibleSourceFiles();
+    const executables = files.map(file => file.source).filter(source => /\.exe$/i.test(source));
+    if (executables.length > 256) {
+      toast('This folder contains too many apps. Choose a smaller folder.', true);
+      return false;
+    }
+    const ordinary = executables.filter(source => !/^(?:unins\d*|uninstall(?:er)?|setup|installer|update(?:r)?|crashpad_handler|helper)\.exe$/i.test(source.split(/[\\/]/).pop()));
+    const launch = ordinary.length === 1 ? ordinary[0] : '';
+    const folder = displayPath(scan.root);
+    const identity = JSON.stringify([folder, files.map(file => file.source)]);
+    if (wizard.pending?.identity !== identity) {
+      const guessed = (launch ? launch.split(/[\\/]/).pop().replace(/\.exe$/i, '') : folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()) || '';
+      $('quick-name').value = guessed.includes(':') ? '' : guessed.slice(0, 120);
+      $('quick-publisher').value = ''; $('quick-description').value = ''; $('quick-version').value = '1.0.0';
+      const select = $('quick-launch');
+      select.replaceChildren();
+      if (executables.length > 1 && !launch) select.add(new Option('Choose which app to open…', ''));
+      for (const source of executables) select.add(new Option(source, source));
+      select.add(new Option('Do not launch an app', '__none__'));
+      select.value = launch || (executables.length > 1 ? '' : '__none__');
+      $('quick-desktop').checked = true; $('quick-menu').checked = true;
+    }
+    wizard.pending = {scan: {...scan, root: folder, files, totalBytes: files.reduce((sum, file) => sum + (Number(file.size) || 0), 0)}, originalScan: scan, identity, executables};
+    $('quick-details-error').hidden = true;
+    updateQuickLaunch();
+    return true;
+  }
+
+  function updateQuickLaunch() {
+    const chosen = $('quick-launch').value;
+    for (const id of ['quick-desktop', 'quick-menu']) $(id).disabled = !chosen || chosen === '__none__';
+  }
+
+  async function acceptQuickDetails() {
+    const pending = wizard.pending;
+    if (!pending || wizard.validating) return false;
+    const [name, publisher, description, value] = ['quick-name', 'quick-publisher', 'quick-description', 'quick-launch'].map(id => $(id).value.trim());
+    const version = $('quick-version').value.trim();
+    const field = !name ? ['quick-name', 'Enter the app name.'] : !publisher ? ['quick-publisher', 'Enter your name or organization.'] :
+      !versionPattern.test(version) ? ['quick-version', 'Enter a version like 1.0.0.'] :
+      !description ? ['quick-description', 'Describe your app in one short sentence.'] :
+      !value ? ['quick-launch', 'Choose which app to open, or choose not to launch one.'] : null;
+    const error = $('quick-details-error');
+    error.hidden = true;
+    if (field) { error.textContent = field[1]; error.hidden = false; $(field[0]).focus(); return false; }
+    const launch = value === '__none__' ? null : value;
+    if (launch && !pending.executables.includes(launch)) return false;
+    const id = name.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'application';
+    const manifest = {
+      schema_version: 1,
+      package: {id, name, publisher, description, version, ...(launch ? {main_executable: launch} : {})},
+      install: {default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', architectures: ['x64'], launch_after_install: Boolean(launch),
+        shortcuts: launch ? [['start_menu', $('quick-menu').checked], ['desktop', $('quick-desktop').checked]].filter(([, on]) => on).map(([location]) => ({name,target: '{app}\\' + launch,location})) : []},
+      components: [{id: 'core', name, required: true, default: true}],
+      files: pending.scan.files.map(file => ({source: file.source, destination: '{app}\\' + file.source, component: 'core'})),
+      update: {enabled: false, automatic_check: false},
+    };
+    const text = JSON.stringify(manifest, null, 2) + '\n';
+    if (new TextEncoder().encode(text).length > 4 * 1024 * 1024) {
+      error.textContent = 'This folder has too many files for one project. Choose a smaller folder.';
+      error.hidden = false; return false;
+    }
+    wizard.validating = true;
+    $('wizard-next').disabled = true;
+    try {
+      const validated = await invoke('validate_manifest', {manifestText: text, format: 'json'});
+      if (!quickActive() || wizard.pending !== pending || studio.currentStage !== 'package' || !hasUntouchedStarter()) return false;
+      applyFolderDraft(pending.scan, text, validated);
+      studio.sourceScan = pending.originalScan;
+      updateScanSelection();
+      wizard.pending = null;
+      return true;
+    } catch (e) {
+      if (quickActive() && wizard.pending === pending) {
+        error.textContent = 'Could not use these app details. ' + errorMessage(e);
+        error.hidden = false;
+      }
+      return false;
+    } finally { wizard.validating = false; $('wizard-next').disabled = false; }
+  }
+
+  async function refreshQuickReview() {
+    if (!quickActive() || studio.currentStage !== 'build') return;
+    const generation = ++wizard.reviewGeneration;
+    const form = compileRequest();
+    const signature = JSON.stringify(form);
+    const current = () => quickActive() && studio.currentStage === 'build' && generation === wizard.reviewGeneration && signature === JSON.stringify(compileRequest());
+    wizard.reviewSignature = '';
+    $('quick-review-name').textContent = $('package-name').value.trim() + ' ' + $('package-version').value.trim();
+    $('quick-review-files').textContent = plural(state.manifest?.files?.length || 0, 'file') + ' in this installer.';
+    $('quick-review-destination').textContent = state.manifest?.install?.default_scope === 'per_machine' ? 'Installs for all users (administrator access required).' : 'Installs for the current Windows user.';
+    $('quick-review-output').textContent = form.output || 'No location selected.';
+    $('quick-review-key').textContent = form.signingKey ? 'A local key is selected.' : 'Create a key to check the installer’s contents. It stays on this computer.';
+    $('quick-review-state').textContent = 'Checking the installer settings…';
+    $('quick-review-issues').replaceChildren();
+    $('wizard-build').disabled = true;
+    try {
+      const analysis = await invoke('analyze_package', {request: {...form, overwrite: false}});
+      if (!current()) return;
+      const blocked = analysis.issues.filter(item => item.severity === 'error' || item.code === 'output-exists');
+      const local = new Set(['configure.output','configure.signingKey','configure.overwrite']);
+      for (const item of analysis.issues.filter(item => blocked.includes(item) || item.severity === 'warning')) {
+        const line = document.createElement('li');
+        line.textContent = item.message;
+        if (blocked.includes(item) && !local.has(item.setting)) {
+          const button = document.createElement('button');
+          button.type = 'button'; button.className = 'button ghost small'; button.textContent = 'Open this setting';
+          button.addEventListener('click', () => { closeSetupWizard(); if (!wizard.active) fixSetting(item.setting); });
+          line.append(' ', button);
+        } else if (item.code === 'output-exists') { line.append(' Choose a different filename to keep the existing installer.'); }
+        $('quick-review-issues').append(line);
+      }
+      if (blocked.some(item => item.setting === 'configure.signingKey')) $('quick-review-key').textContent = 'Create a local key or choose a valid existing one.';
+      const ready = Boolean(form.output && form.signingKey && !blocked.length);
+      $('quick-review-state').textContent = ready ? 'Ready to build.' : 'Fix the items above before building.';
+      $('wizard-build').disabled = !ready;
+      if (ready) wizard.reviewSignature = signature;
+    } catch (e) {
+      if (current()) $('quick-review-state').textContent = 'Cannot review the installer. ' + errorMessage(e);
+    }
+  }
+
+
+  function quickActive() { return wizard.guided && wizard.flow === 'quick'; }
+  function wizardStages() { return quickActive() ? ['files', 'package', 'build'] : wizardOrder; }
+  function wizardTitle(name) { return (quickActive() && {files: 'Choose Files', package: 'Name Your App', build: 'Review and Build'}[name]) || wizardTitles[name]; }
   function updateGuidance() {
     if (studio.mode !== 'basic') return;
     const name = studio.currentStage || 'package';
+    if (quickActive()) {
+      $('wizard-guidance').textContent = ({files: 'Start with the folder that contains your app.', package: 'These details appear in your installer.', build: 'Build only when you are ready.'})[name] || '';
+      return;
+    }
     const paf = studio.portableMode === 'paf';
     const step = name === 'package' ? 'package' : null;
     const missing = step && stepStatus(step).missing[0];
@@ -243,24 +374,30 @@
     return studio.portableMode === 'both' ? 'Build both' : studio.portableMode === 'paf' ? 'Build PAF' : 'Build installer';
   }
   function syncWizardFooter(name) {
-    const index = wizardOrder.indexOf(name);
+    const order = wizardStages();
+    const index = order.indexOf(name);
     if (index === -1) return;
     studio.currentStage = name;
     const finishStage = name === 'build';
-    $('setup-wizard-output').hidden = !['portableapps', 'build'].includes(name);
-    $('setup-wizard-pages').hidden = finishStage;
-    $('setup-wizard-finish').hidden = !finishStage;
-    $('setup-wizard-preview').hidden = !['window', 'welcome', 'options', 'shortcuts'].includes(name);
+    const quick = quickActive();
+    const starter = quick && name === 'package' && Boolean(wizard.pending);
+    $('setup-wizard-output').hidden = quick || !['portableapps', 'build'].includes(name);
+    $('setup-wizard-pages').hidden = finishStage || starter;
+    $('setup-wizard-finish').hidden = !finishStage || quick;
+    $('wizard-quick-details').hidden = !starter;
+    $('wizard-quick-review').hidden = !quick || !finishStage;
+    $('setup-wizard-preview').hidden = quick ? !finishStage : !['window', 'welcome', 'options', 'shortcuts'].includes(name);
+    if (quick && finishStage) void refreshQuickReview();
     const position = $('wizard-position');
-    if (position) position.textContent = `Stage ${index + 1} of ${wizardOrder.length} — ${wizardTitles[name]}`;
+    if (position) position.textContent = `Stage ${index + 1} of ${order.length} — ${wizardTitle(name)}`;
     const back = $('wizard-back');
     if (back) back.disabled = index === 0 && !wizard.active;
     const next = $('wizard-next');
     const buildButton = $('wizard-build');
     const isBuild = name === 'build';
-    if (next) { next.hidden = isBuild; next.disabled = index === wizardOrder.length - 1; }
+    if (next) { next.hidden = isBuild; next.disabled = index === order.length - 1; }
     $('wizard-review-advanced').hidden = !isBuild;
-    if (buildButton) buildButton.hidden = !isBuild;
+    if (buildButton) { buildButton.hidden = !isBuild; if (!quick) buildButton.disabled = false; }
     updateGuidance();
   }
   function activateTab(name, { focusTab = false } = {}) {
@@ -277,7 +414,7 @@
       page.setAttribute('aria-labelledby', studio.mode === 'advanced' ? 'studio-section-title' : 'setup-wizard-stage-title');
     }
     if (studio.mode === 'basic' && wizard.guided) {
-      $('setup-wizard-stage-title').textContent = wizardTitles[name];
+      $('setup-wizard-stage-title').textContent = wizardTitle(name);
       $('setup-wizard-pages').scrollTop = 0;
       if (focusTab && name !== 'build') $('setup-wizard-stage-title').focus();
     }
@@ -452,14 +589,18 @@
 
   // Move the live controls, never duplicate the editable project state.
   // The modal owns keyboard focus while Advanced remains visible behind it.
-  const wizard = { moves: [], active: false, guided: false, visit: 0 };
+  const wizard = { moves: [], active: false, guided: false, visit: 0, flow: 'quick', pending: null, reviewGeneration: 0, reviewSignature: '' };
   function moveIntoWizard(el, destination) {
     const anchor = document.createComment('Setup Wizard control');
     el.before(anchor);
     wizard.moves.push({ el, anchor });
     destination.append(el);
   }
-  function enterWizardPages() {
+  function enterWizardPages(detailed = false) {
+    wizard.flow = detailed || (studio.portableMode || 'setup') !== 'setup' ? 'detailed' : 'quick';
+    $('setup-wizard').dataset.flow = wizard.flow;
+    $('setup-wizard').toggleAttribute('data-new-folder', wizard.flow === 'quick' && hasUntouchedStarter());
+    wizard.pending = null;
     wizard.guided = true;
     wizard.visit++;
     $('setup-wizard-intro').hidden = true;
@@ -487,6 +628,8 @@
     delete document.body.dataset.setupWizard;
     wizard.active = false;
     wizard.guided = false;
+    wizard.pending = null;
+    wizard.reviewGeneration++;
     setMode('advanced');
     if (wizard.originalEditor) setEditorMode(wizard.originalEditor);
     if (wizard.trigger?.isConnected && !wizard.trigger.closest('[hidden]')) wizard.trigger.focus();
@@ -532,8 +675,11 @@
 
   function finishWizard(buildNow) {
     if (!wizard.active || state.busy || $('modal-root').firstElementChild) return;
+    const quick = quickActive();
+    if (buildNow && quick && (wizard.reviewSignature !== JSON.stringify(compileRequest()) || $('wizard-build').disabled)) { void refreshQuickReview(); return; }
     closeSetupWizard();
     if (wizard.active) return;
+    if (buildNow && quick) { $('overwrite-output').checked = false; void build(); return; }
     requestTab('build', { focusTab: true });
     if (buildNow) requestBuild();
   }
@@ -756,7 +902,7 @@
     if (studio.sourceScan) {
       const hidden = studio.sourceScan.files.length - files.length;
       const count = plural(files.length, 'file');
-      $('source-summary').textContent = hidden ? count + ' listed; ' + plural(hidden, 'nested file') + ' hidden.' : files.length ? count + ' found locally.' : 'This folder contains no package files.';
+      $('source-summary').textContent = hidden ? count + ' listed; ' + plural(hidden, 'nested file') + ' hidden.' : files.length ? count + (quickActive() && hasUntouchedStarter() ? ' will be included.' : ' found locally.') : 'This folder contains no package files.';
     }
     renderSourceTree();
   }
@@ -1232,29 +1378,34 @@
       close();
       if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { if (!$('modal-root').innerHTML.trim()) showFolderStarter(scan, form, followWizard); return; }
       if (state.busy) { toast('A task started while the project was being reviewed. Nothing was replaced.'); return; }
-      window.AppWrapProject?.startUnnamed();
-      $('manifest-editor').value = text; $('manifest-format').value = 'json';
-      state.manifest = validated; state.fileBodies = {}; state.virtualPreview = buildVirtualPreview(validated, text, 'json');
-      $('source-root').value = folder;
-      for (const id of ['output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
-      $('overwrite-output').checked = false;
-      $('key-id').value = 'appwrap';
-      studio.fileEdits = {}; studio.sourceScan = scan; studio.selectedFile = null; studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
-      $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
-      $('build-stage').textContent = 'Ready when you are.';
-      resetBuildReport();
-      $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
-      $('receipt-summary').innerHTML = '';
-      $('receipt-verification').textContent = 'Saved'; $('receipt-verification').className = 'status-pill';
-      setEditorMode('visual'); syncVisualFromEditor(); syncInstallFields(); renderSourceTree(); renderPreview(); updatePreview(); markUnsaved();
-      $('source-summary').textContent = `${plural(scan.files.length, 'file')} included from the selected folder. Review destination and shortcuts before building.`;
-      $('include-files').disabled = false;
+      applyFolderDraft(scan, text, validated);
       if (followWizard && wizard.guided) requestTab('package', { focusTab: true });
       else go('configure');
       refreshGuide();
       toast('Editable project created from the folder. Review Files, output and signing settings; nothing has been built.');
     });
     preview(); $('folder-starter-name').focus();
+  }
+
+  function applyFolderDraft(scan, text, validated) {
+    const folder = displayPath(scan.root);
+    window.AppWrapProject?.startUnnamed();
+    $('manifest-editor').value = text; $('manifest-format').value = 'json';
+    state.manifest = validated; state.fileBodies = {}; state.virtualPreview = buildVirtualPreview(validated, text, 'json');
+    $('source-root').value = folder;
+    for (const id of ['output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
+    $('overwrite-output').checked = false;
+    $('key-id').value = 'appwrap';
+    studio.fileEdits = {}; studio.sourceScan = scan; studio.selectedFile = null; studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
+    $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
+    $('build-stage').textContent = 'Ready when you are.';
+    resetBuildReport();
+    $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
+    $('receipt-summary').innerHTML = '';
+    $('receipt-verification').textContent = 'Saved'; $('receipt-verification').className = 'status-pill';
+    setEditorMode('visual'); syncVisualFromEditor(); syncInstallFields(); renderSourceTree(); renderPreview(); updatePreview(); markUnsaved();
+    $('source-summary').textContent = `${plural(scan.files.length, 'file')} included from the selected folder. Review destination and shortcuts before building.`;
+    $('include-files').disabled = false;
   }
 
   async function scanSource(quiet = false) {
@@ -1267,7 +1418,7 @@
       studio.sourceScan = scan;
       const count = visibleSourceFiles().length;
       updateScanSelection();
-      if (!quiet && count) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
+      if (!quiet && count && !(quickActive() && hasUntouchedStarter())) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
     } catch (error) {
       if ($('source-root').value.trim() !== root) return;
       studio.sourceScan = null;
@@ -2259,13 +2410,19 @@
       tab.addEventListener('keydown', rovingKeys('.wizard-step[data-tab]', (dataset) => requestTab(dataset.tab, { focusTab: false }), { dec: 'ArrowUp', inc: 'ArrowDown' }));
     });
     $('wizard-back')?.addEventListener('click', () => {
-      const index = wizardOrder.indexOf(studio.currentStage || wizardOrder[0]);
+      const order = wizardStages();
+      const index = order.indexOf(studio.currentStage || order[0]);
       if (index === 0) showWizardIntro();
-      if (index > 0) requestTab(wizardOrder[index - 1], { focusTab: true });
+      if (index > 0) requestTab(order[index - 1], { focusTab: true });
     });
     $('wizard-next')?.addEventListener('click', async () => {
       if (!wizard.guided || wizard.validating) return;
-      const index = wizardOrder.indexOf(studio.currentStage || wizardOrder[0]);
+      const order = wizardStages();
+      const index = order.indexOf(studio.currentStage || order[0]);
+      if (quickActive() && studio.currentStage === 'package' && wizard.pending) {
+        if (await acceptQuickDetails()) { $('setup-wizard').removeAttribute('data-new-folder'); activateTab('build', {focusTab: true}); }
+        return;
+      }
       if (studio.currentStage === 'package') {
         const missing = stepStatus('package').missing[0];
         if (missing && missing.id !== 'valid') { guideMissing('package'); return; }
@@ -2286,11 +2443,18 @@
           return;
         }
         if (hasUntouchedStarter()) {
+          if (quickActive()) {
+            const chosen = displayPath($('source-root').value.trim()).replace(/[\\/]+$/, '').toLowerCase();
+            const scanned = displayPath(studio.sourceScan.root).replace(/[\\/]+$/, '').toLowerCase();
+            if (chosen !== scanned) { toast('Wait for AppWrap to scan the selected folder.', true); return; }
+            if (stageQuickStarter(studio.sourceScan)) requestTab('package', {focusTab: true});
+            return;
+          }
           showFolderStarter({ ...studio.sourceScan, files, totalBytes: files.reduce((total, file) => total + (Number(file.size) || 0), 0) }, null, true);
           return;
         }
       }
-      const next = wizardOrder[index + 1];
+      const next = order[index + 1];
       // The last page is a handoff, not a build; incomplete build inputs do not strand the draft in the wizard.
       if (next === 'build') activateTab('build', { focusTab: true });
       else if (next) requestTab(next, { focusTab: true });
@@ -2353,7 +2517,12 @@
     $('use-system-accent').addEventListener('change', () => writeSection('theme', 'use_system_accent', $('use-system-accent').checked));
     $('toolbar-wizard').addEventListener('click', showSetupWizard);
     $('mode-toggle-basic').addEventListener('click', showSetupWizard);
-    $('welcome-start').addEventListener('click', enterWizardPages);
+    $('welcome-start').addEventListener('click', () => enterWizardPages());
+    $('welcome-detailed').addEventListener('click', () => enterWizardPages(true));
+    $('quick-launch').addEventListener('change', updateQuickLaunch);
+    $('quick-choose-output').addEventListener('click', async () => { await browseOutput(); await refreshQuickReview(); });
+    $('quick-create-key').addEventListener('click', async () => { await createKey(); await refreshQuickReview(); });
+    $('quick-choose-key').addEventListener('click', async () => { try { await browseKey(); } catch (e) { toast(errorMessage(e), true); } await refreshQuickReview(); });
     $('welcome-close').addEventListener('click', closeSetupWizard);
     $('welcome-advanced').addEventListener('click', closeSetupWizard);
     const syncWizardPreferences = () => {

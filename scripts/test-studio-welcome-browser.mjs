@@ -54,7 +54,7 @@ async function fixture(options = {}) {
     globalThis.fixtureCalls = [];
     globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
       fixtureCalls.push({ command, args });
-      if (command === 'validate_manifest') return args.format === 'json' ? {actions: [], prerequisites: [], ...JSON.parse(args.manifestText)} : manifest;
+      if (command === 'validate_manifest') return args.format === 'json' ? {actions: [], prerequisites: [], security: {}, ...JSON.parse(args.manifestText)} : manifest;
       if (command === 'analyze_package') return plan;
       if (command === 'recommendations') return [];
       if (command === 'scan_source_folder') return { root: args.sourceRoot, files: [...manifest.files, {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
@@ -65,6 +65,9 @@ async function fixture(options = {}) {
       if (command === 'app_mode') return 'compiler';
       if (command === 'app_version') return 'fixture';
       if (command === 'choose_save_file') return globalThis.nextSetupOutput ?? null;
+      if (command === 'create_signing_key' && globalThis.quickFixture) return {created:true, path: args.path};
+      if (command === 'compile_package' && globalThis.quickFixture) return {output:args.request.output, bytes:1024, sha256:'a'.repeat(64), elapsed_ms:1};
+      if (command === 'save_build_receipt' && globalThis.quickFixture) return args.output + '.receipt.json';
       if (command === 'get_window_state') return { maximized: false };
       throw new Error('Unexpected native action in fixture: ' + command);
     }}};
@@ -167,7 +170,7 @@ try {
   assert.equal(JSON.parse(analysisBefore.manifestText).files[1].destination, '{app}\\docs\\readme.txt');
 
   await page.getByRole('button', { name: 'Wizard…' }).click();
-  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  await welcome.locator('#welcome-detailed').click();
   assert.equal(await mode(), 'basic');
   const source = welcome.locator('#source-root');
   await source.waitFor();
@@ -259,7 +262,7 @@ try {
   assert.equal(await skip.isChecked(), false);
   // A clean launch begins with the bundled example. A real source folder
   // replaces only that untouched example through an explicit starter review.
-  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+  await welcome.locator('#welcome-detailed').click();
   await welcome.locator('#source-root').fill('C:\\Fixture\\NewSource');
   await welcome.locator('#source-root').dispatchEvent('change');
   await welcome.locator('#source-tree .tree-file').first().waitFor();
@@ -315,6 +318,59 @@ try {
   await page.locator('#toast').waitFor({state: 'hidden'});
   assert.deepEqual(await geometry(wizardGeometry), filesBefore, 'Toast expiry does not move the wizard');
   await context.close();
+  const quick = await fixture({viewport:{width:1360,height:900}});
+  const qp = await quick.newPage();
+  await qp.goto(origin + '/index.html');
+  const qw = qp.locator('#setup-wizard');
+  await qw.waitFor();
+  const nextQ = () => qw.getByRole('button', {name:'Next', exact:true}).click();
+  await qp.evaluate(() => {globalThis.quickFixture = true;});
+  await nextQ();
+  assert.equal(await qw.locator('#setup-wizard-stage-title').textContent(), 'Choose Files');
+  await nextQ();
+  await qp.locator('#toast').filter({hasText:'Choose and scan'}).waitFor();
+  await qw.locator('#source-root').fill('C:\\Fixture\\NewSource');
+  await qw.locator('#source-root').dispatchEvent('change');
+  await qw.locator('#source-tree .tree-file').first().waitFor();
+  assert.equal(await qw.locator('#include-files').isVisible(), false);
+  assert.match(await qw.locator('#source-summary').textContent(), /will be included/);
+  await nextQ();
+  await qw.getByRole('heading',{name:'Name Your App',exact:true}).waitFor();
+  await qw.locator('#quick-name').fill('Everyday App');
+  await nextQ();
+  assert.equal(await qw.locator('#quick-details-error').textContent(), 'Enter your name or organization.');
+  await qw.locator('#quick-publisher').fill('Fixture');
+  await qw.locator('#quick-description').fill('A simple installer.');
+  await qw.getByRole('button',{name:'Back',exact:true}).click();
+  await nextQ();
+  assert.equal(await qw.locator('#quick-publisher').inputValue(), 'Fixture');
+  await nextQ();
+  await qw.getByRole('heading',{name:'Review and Build',exact:true}).waitFor();
+  assert.match(await qw.locator('#wizard-position').textContent(), /3 of 3/);
+  const buildQ = qw.locator('#wizard-build');
+  assert.equal(await buildQ.isEnabled(), false);
+  assert.equal(await qw.locator('#output-mode-paf').isVisible(), false);
+  assert.equal(await qp.evaluate(() => fixtureCalls.filter(call => call.command === 'compile_package').length), 0);
+  await qp.evaluate(() => {globalThis.nextSetupOutput = 'C:\\Fixture\\Everyday-Setup.exe';});
+  await qw.locator('#quick-choose-output').click();
+  await qw.locator('#quick-review-output').filter({hasText: 'Everyday-Setup.exe'}).waitFor();
+  assert.equal(await buildQ.isEnabled(), false);
+  await qw.locator('#quick-create-key').click();
+  await qw.getByText('Ready to build.',{exact:true}).waitFor();
+  assert.equal(await buildQ.isEnabled(), true);
+  assert.equal(await qp.evaluate(() => fixtureCalls.filter(call => call.command === 'compile_package').length), 0);
+  await buildQ.click();
+  await qp.waitForFunction(() => fixtureCalls.some(call => call.command === 'compile_package'));
+  const requestQ = await qp.evaluate(() => fixtureCalls.find(call => call.command === 'compile_package').args.request);
+  const manifestQ = JSON.parse(requestQ.manifestText);
+  assert.equal(manifestQ.package.name, 'Everyday App');
+  assert.equal(manifestQ.install.default_scope, 'per_user');
+  assert.equal(manifestQ.update.enabled, false);
+  assert.deepEqual(manifestQ.files.map(file => file.source), ['App.exe','readme.txt','assets\\extra.txt']);
+  assert.equal(requestQ.output, 'C:\\Fixture\\Everyday-Setup.exe');
+  assert.equal(requestQ.overwrite, false);
+  await qp.getByRole('heading',{name:'Installer built successfully',exact:true}).waitFor();
+  await quick.close();
   console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {
   await browser.close();

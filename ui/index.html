@@ -216,6 +216,7 @@
               <div class="definition-actions"><span id="editor-state" class="editor-state">Visual setup</span><div class="button-row"><button id="validate-button" class="button secondary small" type="button">Validate</button><button id="preview-button" class="button ghost small" type="button">Refresh preview</button></div></div>
             </section>
 
+          <details id="studio-template-details" class="studio-template-details"><summary>Templates and project starters</summary>
           <div class="panel author-card">
             <div class="panel-heading"><div><h2 data-i18n="startDescription">Start with a description</h2><p>Use everyday language. AppWrap creates an editable package and explains its choices.</p></div><span class="badge">No installer terminology needed</span></div>
             <label for="plain-language">What are you packaging?
@@ -236,6 +237,7 @@
             <input id="template-file" class="sr-only" type="file" accept="application/json,.json" />
             <button id="save-template" class="template-chip" type="button">Save as template…</button>
           </div>
+          </details>
           </section>
 
           <!-- ─────────── Files ─────────── -->
@@ -773,12 +775,13 @@
         <div class="studio-welcome-illustration"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 21 7.7v8.6l-9 5.2-9-5.3V7.7z M3 7.7l9 5.3 9-5.3m-9 5.3v8.5"/></svg></div>
         <div>
           <h3>Make an Installer</h3>
-          <p>Choose your app files, tell AppWrap where they go, then review and build your installer.</p>
-          <p>Close the wizard to edit the same project in Advanced.</p>
+          <p>Choose your files, name your app, then review and build.</p>
+          <p>Use Detailed Setup for optional pages, or open Advanced to edit the same project directly.</p>
           <label class="check-row"><input id="wizard-skip-startup" type="checkbox" /> Do not open Setup Wizard at startup</label>
         </div>
       </div>
       <footer class="first-run-footer">
+        <button id="welcome-detailed" class="button ghost" type="button">Detailed Setup…</button>
         <button id="welcome-advanced" class="button secondary" type="button">Open Advanced</button>
         <button id="welcome-start" class="button primary" type="button" autofocus>Next</button>
       </footer>
@@ -789,6 +792,38 @@
         <button class="button secondary small" id="setup-wizard-preview" type="button">Preview Setup</button>
       </div>
       <div class="setup-wizard-pages" id="setup-wizard-pages"></div>
+      <section id="wizard-quick-details" class="setup-wizard-finish" hidden>
+        <div class="form-grid">
+          <label for="quick-name">App name<input id="quick-name" type="text" maxlength="120" autocomplete="off" required /></label>
+          <label for="quick-publisher">Publisher<input id="quick-publisher" type="text" maxlength="120" autocomplete="off" placeholder="Your name or organization" required /></label>
+          <label for="quick-version">Version<input id="quick-version" type="text" value="1.0.0" maxlength="40" autocomplete="off" required /></label>
+          <label class="span-2" for="quick-description">Short description<textarea id="quick-description" rows="2" maxlength="200" required></textarea></label>
+          <label class="span-2" for="quick-launch">App to open after installation<select id="quick-launch"></select><small>Files stay in the installer even if you choose not to open an app.</small></label>
+          <label class="check-row" for="quick-desktop"><input id="quick-desktop" type="checkbox" checked /> Desktop shortcut</label>
+          <label class="check-row" for="quick-menu"><input id="quick-menu" type="checkbox" checked /> Start Menu shortcut</label>
+        </div>
+        <p id="quick-details-error" role="alert" hidden></p>
+      </section>
+      <section id="wizard-quick-review" class="setup-wizard-finish" hidden>
+        <div class="quick-review-summary">
+          <h4 id="quick-review-name">Your installer</h4>
+          <p id="quick-review-files"></p>
+          <p id="quick-review-destination"></p>
+        </div>
+        <div class="quick-review-grid">
+          <section class="panel"><h5>Save the installer</h5>
+            <p id="quick-review-output">No location selected.</p>
+            <button id="quick-choose-output" class="button secondary" type="button">Choose where to save…</button>
+          </section>
+          <section class="panel"><h5>Package integrity key</h5>
+            <p id="quick-review-key">Create a key to check the installer’s contents. It stays on this computer.</p>
+            <div class="field-actions"><button id="quick-create-key" class="button secondary" type="button">Create local key</button><button id="quick-choose-key" class="button ghost" type="button">Use an existing key…</button></div>
+          </section>
+        </div>
+        <p id="quick-review-state" role="status"></p>
+        <ul id="quick-review-issues" class="quick-review-issues"></ul>
+        <p class="help">Building creates an installer file. It does not install or run your app.</p>
+      </section>
       <section id="setup-wizard-finish" class="setup-wizard-finish" hidden>
         <h4>Your package is ready to review</h4>
         <p>Review keeps your edits and opens the same project in Advanced. It does not build or install anything.</p>
