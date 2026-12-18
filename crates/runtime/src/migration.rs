@@ -104,6 +104,7 @@ impl CrimsonInstallCandidate {
         InstallReceipt {
             schema_version: 1,
             app_id: app_id.to_string(),
+            namespaced_arp: false,
             name: self.program_name.clone(),
             version,
             publisher: self.publisher.clone(),

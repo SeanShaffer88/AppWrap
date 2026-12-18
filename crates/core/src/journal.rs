@@ -117,6 +117,9 @@ impl InstallJournal {
 pub struct InstallReceipt {
     pub schema_version: u32,
     pub app_id: String,
+    /// A same-name legacy migration uses an independent Windows registration.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub namespaced_arp: bool,
     pub name: String,
     pub version: Version,
     pub publisher: String,
@@ -131,6 +134,26 @@ pub struct InstallReceipt {
     /// Whether the user accepted the package license during installation.
     #[serde(default)]
     pub license_accepted: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl InstallReceipt {
+    pub fn arp_key_name(&self) -> String {
+        uninstall_key_name(&self.app_id, self.namespaced_arp)
+    }
+}
+
+/// A colon is not legal in a package ID. Keep the fallback namespace
+/// disjoint from every historical AppWrap registration.
+pub fn uninstall_key_name(app_id: &str, namespaced: bool) -> String {
+    if namespaced {
+        format!("AppWrap:{app_id}")
+    } else {
+        app_id.to_owned()
+    }
 }
 
 pub fn atomic_write_json<T: Serialize>(path: impl AsRef<Path>, value: &T) -> Result<()> {
@@ -181,4 +204,33 @@ pub fn atomic_write_bytes(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
         return Ok(());
     }
     Err(Error::message("could not allocate a temporary output file"))
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn older_receipts_keep_the_original_registration_name() {
+        let fixture = serde_json::json!({
+            "schema_version": 1, "app_id": "simple", "name": "Simple",
+            "version": "1.0.0", "publisher": "Fixture", "install_root": "fixture",
+            "scope": "per-user", "installed_at": 1, "uninstaller": "fixture.exe",
+            "estimated_size": 1, "component_ids": [], "rollback_available": false
+        });
+        let old: InstallReceipt = serde_json::from_value(fixture).unwrap();
+        assert_eq!(old.arp_key_name(), "simple");
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("namespaced_arp")
+            .is_none());
+        let migrated = InstallReceipt {
+            namespaced_arp: true,
+            ..old
+        };
+        let roundtrip: InstallReceipt =
+            serde_json::from_value(serde_json::to_value(migrated).unwrap()).unwrap();
+        assert_eq!(roundtrip.app_id, "simple");
+        assert_eq!(roundtrip.arp_key_name(), "AppWrap:simple");
+    }
 }

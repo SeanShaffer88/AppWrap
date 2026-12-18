@@ -230,6 +230,7 @@ mod tests {
         let receipt = InstallReceipt {
             schema_version: 1,
             app_id: "demo".into(),
+            namespaced_arp: false,
             name: "Demo".into(),
             version: version.clone(),
             publisher: "Private fixture".into(),

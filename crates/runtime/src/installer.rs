@@ -324,6 +324,23 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             .map_or((None, None), |(receipt, bytes)| {
                 (Some(receipt), Some(bytes))
             });
+    if !dry_run {
+        if let Some(receipt) = native_receipt.as_ref() {
+            platform::verify_namespaced_arp(receipt)?;
+        }
+    }
+    let namespaced_arp = native_receipt
+        .as_ref()
+        .map(|receipt| receipt.namespaced_arp)
+        .unwrap_or_else(|| {
+            migration_adoption.as_ref().is_some_and(|candidate| {
+                candidate
+                    .program_name
+                    .eq_ignore_ascii_case(&loaded.manifest.package.id)
+            })
+        });
+    let arp_name =
+        appwrap_core::journal::uninstall_key_name(&loaded.manifest.package.id, namespaced_arp);
     let legacy_registration = if let Some(candidate) = &migration_adoption {
         if native_receipt.is_some() {
             return Err(Error::Validation(
@@ -331,8 +348,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             ));
         }
         Some(crate::migration_registration::LegacyRegistration::capture(
-            candidate,
-            &loaded.manifest.package.id,
+            candidate, &arp_name,
         )?)
     } else {
         None
@@ -667,6 +683,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         let receipt = InstallReceipt {
             schema_version: 1,
             app_id: loaded.manifest.package.id.clone(),
+            namespaced_arp,
             name: loaded.manifest.package.name.clone(),
             version: loaded.manifest.package.version.clone(),
             publisher: loaded.manifest.package.publisher.clone(),
@@ -1555,6 +1572,9 @@ fn uninstall_inner(
         ));
     }
     verify_registered_uninstaller(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
+    if !dry_run {
+        platform::verify_namespaced_arp(&receipt)?;
+    }
     install_journal::reject_linked_path(&paths.root)?;
     install_journal::reject_linked_path(&paths.staging)?;
     let receipt_identity = (
@@ -1617,13 +1637,7 @@ fn uninstall_inner(
             .collect(),
         ..Default::default()
     };
-    if let Some(adoption) = loaded
-        .manifest
-        .migration
-        .crimson_install
-        .as_ref()
-        .filter(|_| !retention.directories.is_empty())
-    {
+    if let Some(adoption) = loaded.manifest.migration.crimson_install.as_ref() {
         retention.legacy_files = migration::retained_legacy_files(&paths, scope, adoption)?;
     }
     let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory, &retention)?;
@@ -1704,7 +1718,8 @@ fn uninstall_inner(
         // the target after a successful preflight.
         executor.remove_empty_dir(&directory)?;
     }
-    executor.remove_arp(app_id, scope)?;
+    let arp_name = receipt.arp_key_name();
+    executor.remove_arp(&arp_name, scope)?;
     let (mut retained_state, mut cleanup_warnings) = cleanup_uninstall_state(
         executor.as_ref(),
         &paths,
@@ -1722,7 +1737,7 @@ fn uninstall_inner(
                 Ok(_) => return Err(Error::Validation("Active installer state remains.".into())),
             }
         }
-        if !platform::user_arp_absent(app_id)? {
+        if !platform::user_arp_absent(&arp_name)? {
             return Err(Error::Validation("Installed Apps entry remains.".into()));
         }
         Ok::<_, Error>(RetainedRemovalEvidence {
