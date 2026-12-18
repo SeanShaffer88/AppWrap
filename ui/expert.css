@@ -518,3 +518,12 @@ body[data-mode="compiler"][data-mode-level="expert"] {
     .ide-navigation button.active, .ide-chip.active, .ide-tree button.active { outline: 2px solid Highlight; outline-offset: -3px; }
   }
 }
+
+/* The Classic expert frame adds a blue cast intentionally; AMOLED does not. */
+:root[data-theme="amoled"] body[data-mode="compiler"][data-mode-level] {
+  --desk-ink: var(--text);
+  --desk-muted: var(--text-muted);
+  --desk-rule: var(--border);
+  --desk-title: var(--face);
+  --desk-foot: var(--bg);
+}

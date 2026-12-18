@@ -20,7 +20,7 @@ const browser = await chromium.launch({
   args: ['--disable-background-networking', '--disable-component-update', '--no-first-run'],
 });
 
-async function fixture(mode, media = {}, manifestTheme = null) {
+async function fixture(mode, media = {}, manifestTheme = null, studioTheme = null) {
   const viewport = mode === 'uninstall' ? { width: 520, height: 400 } : { width: 900, height: 650 };
   const context = await browser.newContext({ viewport, ...media });
   await context.route('**/*', async (route) => {
@@ -33,7 +33,7 @@ async function fixture(mode, media = {}, manifestTheme = null) {
       await route.fulfill({ body: await readFile(file), contentType: types[path.extname(file)] || 'text/plain' });
     } catch { await route.abort(); }
   });
-  await context.addInitScript(({ mode, manifestTheme }) => {
+  await context.addInitScript(({ mode, manifestTheme, studioTheme }) => {
     const manifest = {
       package: { id: 'appwrap-theme-fixture', name: 'AppWrap Theme Fixture', version: '1.0.0', description: 'Read-only appearance fixture.' },
       install: { default_scope: 'per_user', shortcuts: [], launch_after_install: false },
@@ -42,9 +42,12 @@ async function fixture(mode, media = {}, manifestTheme = null) {
       actions: [],
       theme: manifestTheme,
     };
+    if (mode === 'compiler' && studioTheme && !localStorage.getItem('appwrap.theme')) {
+      localStorage.setItem('appwrap.theme', studioTheme);
+    }
     if (mode === 'installer') {
       // An old Studio preference must not leak into an installer window.
-      localStorage.setItem('appwrap.theme', '{"mode":"dark","tokens":{"surface":"#010203"}}');
+      localStorage.setItem('appwrap.theme', 'amoled');
     }
     globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
       if (command === 'validate_manifest' && args?.format === 'json') {
@@ -60,7 +63,7 @@ async function fixture(mode, media = {}, manifestTheme = null) {
       if (!Object.hasOwn(fixtures, command)) throw new Error('No native action in this fixture: ' + command);
       return fixtures[command];
     } } };
-  }, { mode, manifestTheme });
+  }, { mode, manifestTheme, studioTheme });
   return context;
 }
 
@@ -116,9 +119,55 @@ async function paints(page, mode) {
 }
 
 try {
+  const amoled = await fixture('compiler', { colorScheme: 'light' });
+  const amoledPage = await load(amoled, 'compiler');
+  const appearance = await paints(amoledPage, 'compiler');
+  assert.equal(appearance.scheme, 'dark');
+  assert.equal(appearance.surface, 'rgb(0, 0, 0)');
+  for (const key of ['heading', 'inputColor', 'buttonColor']) assert.equal(appearance[key], 'rgb(255, 255, 255)');
+  const detail = await amoledPage.evaluate(() => {
+    const css = (selector, pseudo) => getComputedStyle(document.querySelector(selector), pseudo);
+    const disabled = document.querySelector('button.toolbar-button');
+    disabled.disabled = true;
+    const computed = {
+      text: getComputedStyle(disabled).color,
+      opacity: getComputedStyle(disabled).opacity,
+      font: css('body').fontFamily,
+      help: css('#preferences-description').color,
+      status: css('#compiler-status').color,
+      placeholder: css('#package-id', '::placeholder').color,
+      placeholderOpacity: css('#package-id', '::placeholder').opacity,
+      accent: css('html').getPropertyValue('--accent-button').trim(),
+    };
+    disabled.disabled = false;
+    return computed;
+  });
+  assert.match(detail.font, /Segoe UI Variable Text/);
+  assert.equal(detail.accent, '#8b1837');
+  for (const key of ['text', 'help', 'status', 'placeholder']) assert.equal(detail[key], 'rgb(255, 255, 255)', key);
+  for (const key of ['opacity', 'placeholderOpacity']) assert.equal(detail[key], '1', key);
+  if (evidence) await amoledPage.screenshot({ path: path.join(evidence, 'compiler-amoled.png') });
+  const chooseAppearance = async (value) => {
+    await amoledPage.locator('#menu-help-button').click();
+    await amoledPage.locator('#menu-preferences').click();
+    await amoledPage.getByLabel('Editor theme', { exact: true }).selectOption(value);
+    await amoledPage.getByRole('button', { name: 'Close preferences' }).click();
+  };
+  await chooseAppearance('classic');
+  await amoledPage.reload();
+  await amoledPage.waitForFunction(() => document.documentElement.dataset.theme === 'classic');
+  assert.equal(await amoledPage.evaluate(() => document.documentElement.dataset.colorMode), 'light');
+  const reopenedWizard = amoledPage.getByRole('dialog', { name: 'Setup Wizard', exact: true });
+  await reopenedWizard.getByRole('button', { name: 'Open Advanced' }).click();
+  await chooseAppearance('amoled');
+  await amoledPage.reload();
+  await amoledPage.waitForFunction(() => document.documentElement.dataset.theme === 'amoled');
+  await amoled.close();
+  console.log('Studio AMOLED: black canvas, pure white labels and inactive text, readable font, and persisted theme choices');
+
   for (const mode of ['compiler', 'installer', 'uninstall']) {
     for (const scheme of ['light', 'dark']) {
-      const context = await fixture(mode, { colorScheme: scheme });
+      const context = await fixture(mode, { colorScheme: scheme }, null, 'classic');
       const page = await load(context, mode);
       const button = page.locator(selectors[mode][2]).first();
       await page.keyboard.press('Tab');

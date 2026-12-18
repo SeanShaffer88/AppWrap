@@ -49,19 +49,31 @@ const themeTokens = {
   accent_text: '--accent-text', success: '--success', warning: '--warning', danger: '--danger',
 };
 
-function resetBuiltInAppearance() {
-  document.getElementById('custom-theme-style')?.remove();
-  state.currentTheme = 'classic';
-  const root = document.documentElement;
-  root.dataset.theme = 'classic';
-  for (const token of Object.values(themeTokens)) root.style.removeProperty(token);
-  root.style.removeProperty('--system-accent');
-  window.AppWrapTheme?.setMode('system');
+function updateStudioAppearancePicker() {
+  const picker = $('studio-appearance');
+  if (!picker) return;
+  const theme = document.documentElement.dataset.theme;
+  const custom = theme === 'custom-json' || Boolean($('custom-theme-style'));
+  picker.options[2].hidden = !custom;
+  picker.value = custom ? 'custom' : theme;
 }
 
-function setTheme() {
-  resetBuiltInAppearance();
-  try { localStorage.removeItem('appwrap.theme'); } catch { /* storage is optional */ }
+function resetBuiltInAppearance(theme = 'classic') {
+  document.getElementById('custom-theme-style')?.remove();
+  state.currentTheme = theme;
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  for (const token of Object.values(themeTokens)) root.style.removeProperty(token);
+  root.style.removeProperty('--system-accent');
+  window.AppWrapTheme?.setMode(theme === 'amoled' ? 'dark' : 'system');
+  updateStudioAppearancePicker();
+}
+
+function setStudioAppearance(theme) {
+  if (theme !== 'classic' && theme !== 'amoled') return;
+  resetBuiltInAppearance(theme);
+  try { localStorage.setItem('appwrap.theme', theme); } catch { /* storage is optional */ }
+  if (theme === 'classic') void applySystemAppearance();
 }
 
 function applyCustomTheme(theme) {
@@ -76,16 +88,16 @@ function applyCustomTheme(theme) {
   root.dataset.theme = 'custom-json';
   window.AppWrapTheme?.setMode(theme.mode === 'dark' ? 'dark' : 'light');
   state.currentTheme = theme.name || 'custom';
+  updateStudioAppearancePicker();
   try { localStorage.setItem('appwrap.theme', JSON.stringify(theme)); } catch { /* storage is optional */ }
 }
 
 function restoreTheme() {
   try {
     const saved = localStorage.getItem('appwrap.theme');
-    if (!saved) return setTheme();
-    if (saved.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
-    setTheme();
-  } catch { setTheme(); }
+    if (saved?.startsWith('{')) { applyCustomTheme(JSON.parse(saved)); return; }
+    resetBuiltInAppearance(saved === 'classic' ? 'classic' : 'amoled');
+  } catch { resetBuiltInAppearance('amoled'); }
 }
 
 async function applySystemAppearance() {
@@ -93,7 +105,7 @@ async function applySystemAppearance() {
     const appearance = await invoke('system_appearance');
     // Never replace a custom JSON accent or use a system color as the
     // foreground, action-button fill, or keyboard-focus indicator.
-    if (/^#[0-9a-f]{6}$/i.test(appearance.accent || '')) {
+    if (document.documentElement.dataset.theme === 'classic' && /^#[0-9a-f]{6}$/i.test(appearance.accent || '')) {
       document.documentElement.style.setProperty('--system-accent', appearance.accent);
     }
   } catch { /* compiler mode tolerates browsers */ }
@@ -370,7 +382,7 @@ async function loadFile(id) {
 
 async function showCompiler() {
   restoreTheme();
-  void applySystemAppearance();
+  if (state.currentTheme === 'classic') void applySystemAppearance();
   document.body.dataset.mode = 'compiler';
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
@@ -1004,6 +1016,7 @@ async function boot() {
   initDialogs();
   $('language').value = state.currentLanguage;
 
+  $('studio-appearance').addEventListener('change', (event) => setStudioAppearance(event.target.value));
   $('theme-json').addEventListener('change', async () => {
     try { const file = await loadFile('theme-json'); const theme = JSON.parse(file.text); applyCustomTheme(theme); toast(`Applied ${theme.name || file.name}.`); }
     catch (error) { toast(errorMessage(error), true); }
@@ -1011,9 +1024,10 @@ async function boot() {
   $('theme-css').addEventListener('change', async () => {
     try {
       const file = await loadFile('theme-css');
+      if (document.documentElement.dataset.theme === 'amoled') resetBuiltInAppearance('classic');
       document.getElementById('custom-theme-style')?.remove();
       const style = document.createElement('style'); style.id = 'custom-theme-style'; style.textContent = file.text; document.head.append(style);
-      state.currentTheme = 'custom'; toast(`Applied ${file.name}.`);
+      state.currentTheme = 'custom'; updateStudioAppearancePicker(); toast(`Applied ${file.name}.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
   $('language').addEventListener('change', () => setLanguage($('language').value).catch((error) => toast(errorMessage(error), true)));

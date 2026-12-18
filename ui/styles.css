@@ -1039,3 +1039,38 @@ body[data-mode-level="basic"] .expert-only:not([open]) > summary .status-pill { 
 @media (max-width: 620px) {
   .recovery-comparison-columns { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Keep Studio copy white even when status/selection rules use accent colors.
+   Graphic-only glyphs and the sample PortableApps installer retain their own palette.
+   Windows high contrast remains in charge when enabled. */
+@media (forced-colors: none) {
+  :root[data-theme="amoled"] body[data-mode="compiler"] {
+    background: var(--bg);
+    font-weight: 500;
+  }
+  :root[data-theme="amoled"] body[data-mode="compiler"]
+    :where(*):not(:where(svg, svg *, .ide-icon, .status-dot, .req-icon,
+      .paf-mock, .paf-mock *)) {
+    color: var(--text) !important;
+  }
+  :root[data-theme="amoled"] body[data-mode="compiler"] :is(input, textarea)::placeholder {
+    color: var(--text);
+    opacity: 1;
+  }
+  :root[data-theme="amoled"] body[data-mode="compiler"] :is(button, input, select, textarea):disabled {
+    background: var(--sunken-2);
+    border-color: var(--border);
+    opacity: 1;
+    -webkit-text-fill-color: var(--text);
+  }
+  :root[data-theme="amoled"] body[data-mode="compiler"] :is(.paf-check, .status-pill) { opacity: 1; }
+  :root[data-theme="amoled"] body[data-mode="compiler"] .caption-bar {
+    box-shadow: inset 0 1px 0 var(--edge-glint), inset 0 -2px 0 var(--primary-top);
+  }
+  :root[data-theme="amoled"] body[data-mode="compiler"] .studio-rail-button[aria-current="page"] svg {
+    color: var(--amber);
+  }
+  :root[data-theme="amoled"] body[data-mode="compiler"] :is(.source-path, .setting-path, .detail-list dd, .score, .plan-bytes, .output-pill) {
+    font-family: var(--ui-font);
+  }
+}
