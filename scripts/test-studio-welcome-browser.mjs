@@ -54,7 +54,7 @@ async function fixture(options = {}) {
     globalThis.fixtureCalls = [];
     globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
       fixtureCalls.push({ command, args });
-      if (command === 'validate_manifest') return args.format === 'json' ? JSON.parse(args.manifestText) : manifest;
+      if (command === 'validate_manifest') return args.format === 'json' ? {actions: [], prerequisites: [], ...JSON.parse(args.manifestText)} : manifest;
       if (command === 'analyze_package') return plan;
       if (command === 'recommendations') return [];
       if (command === 'scan_source_folder') return { root: args.sourceRoot, files: [...manifest.files, {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
@@ -64,6 +64,7 @@ async function fixture(options = {}) {
       if (command === 'system_appearance') return { accent: '#b15872' };
       if (command === 'app_mode') return 'compiler';
       if (command === 'app_version') return 'fixture';
+      if (command === 'choose_save_file') return globalThis.nextSetupOutput ?? null;
       if (command === 'get_window_state') return { maximized: false };
       throw new Error('Unexpected native action in fixture: ' + command);
     }}};
@@ -264,6 +265,31 @@ try {
   const newManifest = JSON.parse(await page.locator('#manifest-editor').inputValue());
   assert.equal(newManifest.package.name, 'New App');
   assert.deepEqual(newManifest.files.map(item => item.source), ['App.exe', 'readme.txt', 'assets\\extra.txt']);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.evaluate(() => { document.documentElement.style.zoom = ''; });
+  await welcome.locator('#package-description').fill('A desktop layout fixture.');
+  const pageOverflows = [];
+  const noPageScroll = async title => {
+    const size = await welcome.locator('#setup-wizard-pages').evaluate(node => [node.clientHeight, node.scrollHeight]);
+    if (size[1] > size[0] + 2) pageOverflows.push(title + ': ' + size.join('/'));
+  };
+  await noPageScroll('Project');
+  for (const title of ['Appearance', 'Welcome & Text Pages', 'Installation Options', 'Shortcuts', 'Uninstaller', 'PortableApps']) {
+    await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+    await welcome.getByRole('heading', {name: title, exact: true}).first().waitFor();
+    await noPageScroll(title);
+  }
+  const choose = welcome.getByRole('button', {name: 'Choose Setup output', exact: true});
+  const pathInput = page.locator('#output-path');
+  await choose.click();
+  await page.waitForFunction(() => fixtureCalls.some(item => item.command === 'choose_save_file'));
+  assert.equal(await pathInput.inputValue(), '');
+  await page.evaluate(() => { globalThis.nextSetupOutput = 'C:\\Fixture\\MyQaSetup.exe'; });
+  await choose.click();
+  await page.waitForFunction(() => document.querySelector('#output-path').value.endsWith('MyQaSetup.exe'));
+  assert.equal(await choose.innerText(), 'MyQaSetup.exe');
+  assert.equal(await page.locator('#overwrite-output').isChecked(), false);
+  assert.deepEqual(pageOverflows, [], 'Standard Setup pages should not scroll at 1360×900');
   await context.close();
   console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {

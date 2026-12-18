@@ -259,7 +259,7 @@
                 <div class="studio-source-folder">
                   <label for="source-root">Source Folder</label>
                   <div class="field-actions">
-                    <input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" aria-describedby="studio-source-folder-hint" />
+                    <input id="source-root" type="text" placeholder="Choose the folder containing your app files" autocomplete="off" aria-describedby="studio-source-folder-hint" />
                     <button id="browse-source" class="button secondary small" type="button">Browse…</button>
                   </div>
                   <label class="check-row source-recursive"><input id="include-subfolders" type="checkbox" checked /> Include files in subfolders</label>
@@ -274,7 +274,7 @@
                 <details class="advanced-options compact" id="signing-details" open>
                   <summary><span>Paths, signing &amp; security</span><span id="signing-status" class="status-pill warning">Key required</span></summary>
                   <div class="form-grid advanced-form">
-                    <label class="span-2" for="output-path">Output installer — on this build machine<input id="output-path" type="text" placeholder="C:\Dist\Sample-App-Setup.exe" autocomplete="off" /><small>AppWrap creates the parent folder if needed.</small></label>
+                    <label class="span-2" for="output-path">Output installer — on this build machine<input id="output-path" type="text" placeholder="Choose where to save the installer" autocomplete="off" /><small>AppWrap creates the parent folder if needed.</small></label>
                     <div class="span-2 field-actions"><button id="browse-output" class="button ghost small" type="button">Choose output location…</button><button id="copy-output-path" class="button ghost small" type="button">Copy path</button></div>
                     <label class="span-2" for="runtime-template">Runtime template — on this build machine <span class="optional">(advanced)</span><input id="runtime-template" type="text" placeholder="Leave blank to use the running AppWrap.exe" autocomplete="off" /></label>
                     <label class="span-2" for="signing-key">Signing key file — on this build machine<input id="signing-key" type="text" placeholder="Choose or create a local key" autocomplete="off" /><small>The private key is never placed in the installer. Keep a secure backup.</small></label>
@@ -329,7 +329,7 @@
               <p class="help" id="install-dir-hint">Variables are resolved on the PC that runs the installer.</p>
               <div class="option-checks">
                 <label class="check-row"><input id="install-dir-readonly" type="checkbox" /> Read-only — users cannot change the install folder</label>
-                <label class="check-row"><input id="install-as-admin" type="checkbox" /> Vista/7-style: always run as administrator (install for all users)</label>
+                <label class="check-row"><input id="install-as-admin" type="checkbox" /> Install for all users (requires administrator access)</label>
               </div>
             </section>
             <section class="panel options-panel" aria-labelledby="architectures-heading">
@@ -518,7 +518,7 @@
 
           <!-- ─────────── PortableApps ─────────── -->
           <section class="tab-page" id="portableapps-step" role="tabpanel" aria-labelledby="tab-portableapps" hidden>
-            <div class="paf-notice" role="note"><strong>PortableApps configuration and offline build.</strong> PAF builds run from a pinned local PortableApps tool closure. Installation, upgrades, and runtime portability remain separate verification results.</div>
+            <p id="setup-only-portable-note" class="panel">Setup does not need PortableApps settings. Select PAF or Both below if you want a portable installer too.</p><div class="paf-notice" role="note"><strong>PortableApps configuration and offline build.</strong> PAF builds run from a pinned local PortableApps tool closure. Installation, upgrades, and runtime portability remain separate verification results.</div>
             <div class="files-workspace">
               <section class="panel source-panel" aria-labelledby="paf-heading">
                 <div class="panel-heading"><h2 id="paf-heading">PortableApps Builder</h2><span class="badge paf-badge">PAF only</span></div>
@@ -749,7 +749,7 @@
       </div>
       <span class="output-divider" aria-hidden="true"></span>
       <div class="output-paths">
-        <span class="output-pill" id="output-setup-pill" title=""><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-download" d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg><span id="output-setup-name">Sample-App-Setup.exe</span></span>
+        <button class="output-pill" id="output-setup-pill" type="button" title=""><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-download" d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg><span id="output-setup-name">Choose Setup output</span></button>
       </div>
       <span class="output-spacer" aria-hidden="true"></span>
       <button class="build-button" id="output-build-button" type="button"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-hammer" d="M16.5 4.5 27.5 15.5l-4 4L12.5 8.5z"/><path class="tb-hammer-claw" d="M12.5 8.5 8 4 4.5 7.5 9 12z"/></svg><span id="header-build-label">Build installer</span></button>

@@ -247,7 +247,7 @@
     if (index === -1) return;
     studio.currentStage = name;
     const finishStage = name === 'build';
-    $('setup-wizard-output').hidden = name !== 'portableapps';
+    $('setup-wizard-output').hidden = !['portableapps', 'build'].includes(name);
     $('setup-wizard-pages').hidden = finishStage;
     $('setup-wizard-finish').hidden = !finishStage;
     $('setup-wizard-preview').hidden = !['window', 'welcome', 'options', 'shortcuts'].includes(name);
@@ -763,7 +763,7 @@
   function renderSourceTree() {
     const host = $('source-tree');
     if (!host) return;
-    const manifestFiles = studio.mode === 'advanced' && !studio.sourceScan ? state.manifest?.files : undefined;
+    const manifestFiles = studio.mode === 'advanced' && !studio.sourceScan && !hasUntouchedStarter() ? state.manifest?.files : undefined;
     studio.manifestTreeFiles = manifestFiles;
     const files = studio.sourceScan ? visibleSourceFiles() : manifestFiles || [];
     if (!files.length) {
@@ -1182,7 +1182,7 @@
     const defaultName = suggested ? suggested.split(/[\\/]/).pop().replace(/\.exe$/i, '') : (folderName && !folderName.includes(':') ? folderName : 'Application');
     const values = previous || { name: defaultName, publisher: '', launch: suggested || (executables.length ? '' : '__none__'), desktop: true, startMenu: true };
     const root = $('modal-root'); const before = document.activeElement;
-    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-starter-title"><div class="panel-heading"><h2 id="folder-starter-title">Start from a folder</h2></div><p>${escapeHtml(folder)} · ${plural(scan.files.length, 'file')} · ${bytes(scan.totalBytes)}. No application has been run.</p><div class="panel"><label for="folder-starter-name">App name<input id="folder-starter-name" type="text" maxlength="120" value="${escapeHtml(values.name)}" /></label><label for="folder-starter-publisher">Publisher<input id="folder-starter-publisher" type="text" maxlength="120" value="${escapeHtml(values.publisher || '')}" placeholder="Your name or organization" /></label><label for="folder-starter-launch">Launch file<select id="folder-starter-launch">${executables.length ? '<option value="">Choose the main application…</option>' : ''}${executables.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(source)}${source === suggested ? ' (only executable found)' : ''}</option>`).join('')}<option value="__none__">No launch file — data files only</option></select></label><label><input id="folder-starter-menu" type="checkbox" /> Start Menu shortcut</label><label><input id="folder-starter-desktop" type="checkbox" /> Desktop shortcut</label><div id="folder-starter-preview" class="help" aria-live="polite"></div><p class="help">This creates an editable project. Choose the output location and signing key in Files. PortableApps layout is only a preview until separately exported and tested.</p></div><div class="modal-actions"><button id="folder-starter-cancel" class="button secondary" type="button">Cancel</button><button id="folder-starter-create" class="button primary" type="button">Create editable project</button></div></section></div>`;
+    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-starter-title"><div class="panel-heading"><h2 id="folder-starter-title">Start from a folder</h2></div><p>${escapeHtml(folder)} · ${plural(scan.files.length, 'file')} · ${bytes(scan.totalBytes)}. No application has been run.</p><div class="panel folder-starter-form"><label for="folder-starter-name">App name<input id="folder-starter-name" type="text" maxlength="120" value="${escapeHtml(values.name)}" /></label><label for="folder-starter-publisher">Publisher<input id="folder-starter-publisher" type="text" maxlength="120" value="${escapeHtml(values.publisher || '')}" placeholder="Your name or organization" /></label><label for="folder-starter-launch">Launch file<select id="folder-starter-launch">${executables.length ? '<option value="">Choose the main application…</option>' : ''}${executables.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(source)}${source === suggested ? ' (only executable found)' : ''}</option>`).join('')}<option value="__none__">No launch file — data files only</option></select></label><label class="check-row"><input id="folder-starter-menu" type="checkbox" /> Start Menu shortcut</label><label class="check-row"><input id="folder-starter-desktop" type="checkbox" /> Desktop shortcut</label><div id="folder-starter-error" role="alert" hidden></div><div id="folder-starter-preview" class="help" aria-live="polite"></div><p class="help">This creates an editable project. Choose the output location and signing key in Files. PortableApps layout is only a preview until separately exported and tested.</p></div><div class="modal-actions"><button id="folder-starter-cancel" class="button secondary" type="button">Cancel</button><button id="folder-starter-create" class="button primary" type="button">Create editable project</button></div></section></div>`;
     $('folder-starter-launch').value = values.launch;
     $('folder-starter-menu').checked = values.startMenu;
     $('folder-starter-desktop').checked = values.desktop;
@@ -1202,7 +1202,16 @@
     $('folder-starter-cancel').addEventListener('click', close);
     $('folder-starter-create').addEventListener('click', async () => {
       const form = capture();
-      if (!form.name || !form.publisher || !form.launch) { toast('Enter an app name and publisher, then choose a launch file or data files only.', true); return; }
+      const formError = $('folder-starter-error');
+      formError.hidden = true;
+      if (!form.name || !form.publisher || !form.launch) {
+        const [field, message] = !form.name ? ['name', 'Enter the app name.'] : !form.publisher
+          ? ['publisher', 'Enter the app publisher.'] : ['launch', 'Choose a launch file or data files only.'];
+        formError.textContent = message;
+        formError.hidden = false;
+        $('folder-starter-' + field).focus();
+        return;
+      }
       const launch = form.launch !== '__none__' ? form.launch : null;
       if (launch && !executables.includes(launch)) { toast('Choose a launch file from this scan.', true); return; }
       const manifest = {
@@ -1313,11 +1322,31 @@
     await scanSource();
   }
   async function browseOutput() {
-    const folder = await invoke('choose_directory');
-    if (!folder) return;
-    const name = `${$('package-name').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp'}-Setup.exe`;
-    $('output-path').value = displayPath(`${folder.replace(/[\\/]$/, '')}\\${name}`);
-    updatePreview();
+    const name = ($('package-name').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp').slice(0, 96);
+    const target = $('output-path');
+    try {
+      const path = await invoke('choose_save_file', { filter: 'Setup installer (*.exe)|*.exe', defaultName: name + '-Setup.exe' });
+      if (path) {
+        target.value = displayPath(path);
+        $('overwrite-output').checked = false;
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        updatePreview();
+      }
+    } catch (error) { toast(errorMessage(error), true); }
+  }
+  async function browseActiveOutput() {
+    if (state.busy) return;
+    const mode = studio.portableMode || 'setup';
+    if (mode === 'setup' || (mode === 'both' && (!$('output-path').value.trim() || $('paf-output').value.trim()))) { await browseOutput(); return; }
+    const name = ($('package-name').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp').slice(0, 96);
+    try {
+      const path = await invoke('choose_save_file', { filter: 'PortableApps installer (*.paf.exe)|*.paf.exe', defaultName: name + '.paf.exe' });
+      if (path) {
+        const target = $('paf-output');
+        target.value = displayPath(/\.paf\.exe$/i.test(path) ? path : path.replace(/\.exe$/i, '') + '.paf.exe');
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } catch (error) { toast(errorMessage(error), true); }
   }
   async function browseKey() {
     const path = await invoke('choose_file', { filter: 'Signing keys (*.key)|*.key|All files (*.*)|*.*' });
@@ -1339,7 +1368,11 @@
     if (mode !== 'paf') paths.push($('output-path').value.trim() || 'Choose Setup output');
     if (mode !== 'setup') paths.push($('paf-output').value.trim() || 'Choose PAF output');
     $('output-setup-name').textContent = paths.map((path) => path.split(/[\\/]/).at(-1)).join(' + ');
-    $('output-setup-pill').title = paths.join('\n');
+    const choosePaf = mode === 'paf' || (mode === 'both' && $('output-path').value.trim() && !$('paf-output').value.trim());
+    const button = $('output-setup-pill');
+    const action = 'Choose ' + (choosePaf ? 'PAF' : 'Setup') + ' output';
+    button.title = [action, ...paths].join('\n');
+    button.setAttribute('aria-label', action);
   }
   function updateConfigureSummary() {
     updateOutputNames();
@@ -1384,6 +1417,8 @@
       return;
     }
     go(target.step);
+    const field = target.id ? $(target.id) : null;
+    if (field?.closest('details')) field.closest('details').open = true;
     if (target.id && settingTab[target.id]) activateTab(settingTab[target.id]);
     if (target.code) setEditorMode('toml');
     setTimeout(() => { $(target.id)?.focus(); $(target.id)?.scrollIntoView({ block: 'center', inline: 'nearest' }); }, 80);
@@ -1723,7 +1758,8 @@
       $('result-open-folder').addEventListener('click', () => openOutput(result.output));
       $('result-copy-path').addEventListener('click', () => copyText(result.output, 'Installer path copied.'));
       $('result-verify').addEventListener('click', verifyReceipt);
-      toast('Signed installer built successfully.');
+      if (document.body.dataset.modeLevel !== 'expert') $('build-result').scrollIntoView({ block: 'nearest' });
+      toast('Installer built successfully.');
     } catch (error) {
       appendLog(`BUILD FAILED: ${errorMessage(error)}`);
       studio.workspace?.stage(null, 'Build stopped · see output');
@@ -1738,7 +1774,8 @@
         if (document.body.dataset.modeLevel === 'expert') { ideShowConsoleView('output'); $('ide-log')?.focus(); return; }
         document.querySelector('.log-details').open = true; $('build-log').focus();
       });
-      toast(errorMessage(error) || 'Build failed. Review the diagnostic and log.', true);
+      if (document.body.dataset.modeLevel !== 'expert') $('build-result').scrollIntoView({ block: 'nearest' });
+      toast('Build failed. See the Build report for details.', true);
     } finally {
       if (studio.unlistenBuild) { await studio.unlistenBuild(); studio.unlistenBuild = null; }
       setBusy(false);
@@ -2377,6 +2414,7 @@
     document.querySelectorAll('[data-template]').forEach((node) => node.addEventListener('click', () => loadTemplate(node.dataset.template)));
     $('browse-source').addEventListener('click', browseSource);
     $('browse-output').addEventListener('click', browseOutput);
+    $('output-setup-pill').addEventListener('click', browseActiveOutput);
     $('browse-signing-key').addEventListener('click', browseKey);
     $('create-signing-key').addEventListener('click', createKey);
     $('source-tree').addEventListener('click', (event) => {
