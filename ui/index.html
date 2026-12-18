@@ -252,6 +252,15 @@
               <!-- Source files -->
               <section class="panel source-panel" aria-labelledby="source-heading">
                 <div class="panel-heading"><h2 id="source-heading">Package Files</h2></div>
+                <div class="studio-source-folder">
+                  <label for="source-root">Source Folder</label>
+                  <div class="field-actions">
+                    <input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" aria-describedby="studio-source-folder-hint" />
+                    <button id="browse-source" class="button secondary small" type="button">Browse…</button>
+                  </div>
+                  <label class="check-row source-recursive"><input id="include-subfolders" type="checkbox" checked /> Include files in subfolders</label>
+                  <small id="studio-source-folder-hint" class="help">App files on this build machine. This filter does not remove files already included in the project.</small>
+                </div>
                 <div id="source-tree" class="source-tree" role="tree" aria-label="Source files" aria-multiselectable="false"><p class="muted empty-note">Add a folder to see the app files here.</p></div>
                 <div class="source-panel-footer">
                   <button id="include-files" class="button secondary small" type="button" disabled>Include all files</button>
@@ -275,20 +284,13 @@
 
               <!-- File options -->
               <section class="panel file-options-card" aria-labelledby="file-options-heading">
-                <div class="studio-source-folder">
-                  <label for="source-root">Source Folder</label>
-                  <div class="field-actions">
-                    <input id="source-root" type="text" placeholder="C:\Projects\MyApp\payload" autocomplete="off" aria-describedby="studio-source-folder-hint" />
-                    <button id="browse-source" class="button secondary small" type="button">Browse…</button>
-                  </div>
-                  <small id="studio-source-folder-hint" class="help">App files on this build machine, not the install folder.</small>
-                </div>
                 <div class="panel-heading"><h2 id="file-options-heading">File Options</h2><span id="file-custom-options" class="status-pill" hidden>Custom</span><span id="file-options-empty" class="help">Select a file on the left to edit it.</span></div>
-                <div class="subtabs" role="tablist" aria-label="File option groups">
-                  <button class="subtab active" id="subtab-general" role="tab" type="button" data-subtab="general" aria-controls="subpanel-general" aria-selected="true">General</button>
-                  <button class="subtab" id="subtab-run" role="tab" type="button" data-subtab="run" aria-controls="subpanel-run" aria-selected="false">Run</button>
+                <div id="file-selection" hidden>
+                  <p class="file-inspector-name"><strong id="file-selected-name"></strong></p>
+                  <p class="help" id="file-inclusion" role="status"></p>
+                  <button class="button secondary small" type="button" id="include-selected-file" hidden>Include selected file</button>
                 </div>
-                <div class="subpanel" id="subpanel-general" role="tabpanel" aria-labelledby="subtab-general">
+                <div class="subpanel" id="file-overrides" aria-label="Selected file options" hidden>
                   <div class="field-rows">
                     <label class="field-row-control" for="file-destination"><span>Destination</span>
                       <select id="file-destination" disabled>
@@ -308,10 +310,6 @@
                   </div>
                   <div class="source-row"><span class="source-label">Source folder</span><code id="file-source-path" class="source-path">—</code></div>
                   <p id="file-status" class="file-status" role="status" hidden><svg viewBox="0 0 20 20" aria-hidden="true" class="status-mark"><circle cx="10" cy="10" r="9"/><path class="check" d="M6 10.4 9 13.2 14.5 7.4"/></svg><span>File found.</span></p>
-                </div>
-                <div class="subpanel" id="subpanel-run" role="tabpanel" aria-labelledby="subtab-run" hidden>
-                  <label class="check-row"><input id="launch-after-install" type="checkbox" checked /> Launch the application after installation</label>
-                  <p class="help">Maps to <code>launch_after_install</code> in the definition. The finish page still asks before launching when silent mode is not used.</p>
                 </div>
               </section>
             </div>
@@ -434,6 +432,12 @@
                 <div class="field-actions"><button class="button secondary small" id="shortcut-code-button" type="button">Open the Code view</button></div>
               </section>
               <section class="panel shortcuts-panel" aria-labelledby="shortcut-defaults-heading">
+                <fieldset class="dialog-frame">
+                  <legend>Finish page</legend>
+                  <label class="check-row"><input id="launch-after-install" type="checkbox" checked /> Offer to launch the application after installation</label>
+                  <p class="help">This is a package-wide choice. The interactive finish page still asks before launching.</p>
+                  <div class="field-actions"><button id="setup-preview-finish" class="button secondary small" type="button">Preview Finish Page</button></div>
+                </fieldset>
                 <div class="panel-heading"><div><h2 id="shortcut-defaults-heading">Default locations</h2><p>Where enabled shortcuts are placed.</p></div></div>
                 <dl class="info-rows">
                   <div><dt>Start menu</dt><dd>Programs menu, under the publisher and package name from the Project stage.</dd></div>
@@ -559,7 +563,8 @@
             <div class="wizard-footer-actions">
               <button class="button secondary" id="wizard-back" type="button"><span aria-hidden="true">&lt;</span> Back</button>
               <button class="button primary" id="wizard-next" type="button">Next <span aria-hidden="true">&gt;</span></button>
-              <button class="button primary" id="wizard-build" type="button" hidden>Build installer</button>
+              <button class="button primary" id="wizard-review-advanced" type="button" hidden>Review in Advanced</button>
+              <button class="button secondary" id="wizard-build" type="button" hidden>Build Now</button>
               <button class="button secondary" id="wizard-cancel" type="button">Close Wizard</button>
             </div>
           </div>
@@ -775,6 +780,11 @@
         <button class="button secondary small" id="setup-wizard-preview" type="button">Preview Setup</button>
       </div>
       <div class="setup-wizard-pages" id="setup-wizard-pages"></div>
+      <section id="setup-wizard-finish" class="setup-wizard-finish" hidden>
+        <h4>Your package is ready to review</h4>
+        <p>Review keeps your edits and opens the same project in Advanced. It does not build or install anything.</p>
+        <p>Use Build Now only when you want to make an installer. AppWrap still checks the inputs, output location, and signing requirements.</p>
+      </section>
       <div id="setup-wizard-output" hidden></div>
     </div>
   </dialog>
@@ -799,6 +809,10 @@
             <label class="button secondary small" for="theme-json">Theme JSON</label><input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
             <label class="button secondary small" for="theme-css">Custom CSS</label><input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />
           </div>
+        </fieldset>
+        <fieldset class="dialog-frame"><legend>Setup Wizard</legend>
+          <label class="check-row"><input id="open-setup-at-startup" type="checkbox" checked /> Open Setup Wizard when AppWrap starts</label>
+          <label class="check-row"><input id="open-setup-on-new" type="checkbox" /> Open Setup Wizard when I start a new package</label>
         </fieldset>
         <fieldset class="dialog-frame"><legend>Diagnostics &amp; data</legend>
           <button id="telemetry-toggle" class="button ghost small full-width" type="button" aria-pressed="false">Local telemetry: off</button>

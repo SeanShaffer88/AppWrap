@@ -14,14 +14,14 @@
     complete: 'Build complete',
   };
   const studio = {
-    step: 'package', mode: 'advanced', advancedStage: 'files', wizardStage: 'package', analysis: null, environment: null,
+    step: 'package', mode: 'advanced', advancedStage: 'files', wizardStage: 'files', analysis: null, environment: null,
     sourceScan: null, currentReceipt: null, receiptPath: '', receipts: [],
     templates: [], log: [], unlistenBuild: null, quality: null, initialized: false,
   };
 
   const stepTitles = { package: 'Project', configure: 'Files', review: 'Build & Test', build: 'Build & Test' };
   const blockingSteps = ['package', 'configure', 'review'];
-  const wizardOrder = ['package', 'files', 'options', 'window', 'welcome', 'shortcuts', 'uninstaller', 'portableapps', 'build'];
+  const wizardOrder = ['files', 'package', 'window', 'welcome', 'options', 'shortcuts', 'uninstaller', 'portableapps', 'build'];
   const wizardTitles = { package: 'Project', files: 'Files', options: 'Installation Options', window: 'Appearance', welcome: 'Welcome & Text Pages', shortcuts: 'Shortcuts', uninstaller: 'Uninstaller', build: 'Build & Test', portableapps: 'PortableApps' };
 
   const advancedSections = {
@@ -33,6 +33,7 @@
     build: { label: 'Build', pages: [['build', 'Build & Test'], ['portableapps', 'PortableApps']] },
   };
   const wizardStartupKey = 'appwrap.skipSetupWizardOnLaunch';
+  const wizardNewKey = 'appwrap.openSetupWizardOnNew';
 
   function advancedSectionFor(page) {
     return Object.keys(advancedSections).find((id) => advancedSections[id].pages.some(([name]) => name === page));
@@ -192,15 +193,15 @@
     output: 'output-path', 'signing-key': 'signing-key',
   };
   const stageHelp = {
-    package: 'Next, choose your app files.',
-    files: 'Next, review the installation folder.',
+    package: 'Next, choose what the installer looks like.',
+    files: 'Choose the folder that holds the files you want to package.',
     options: 'Optional. Keep the defaults for a current-user install.',
     window: 'Optional. Choose artwork or keep the default design.',
     welcome: 'Optional. Add welcome text or a license.',
     shortcuts: 'Optional. Review shortcut destinations.',
     uninstaller: 'Review what uninstall removes and what it keeps.',
     portableapps: 'Optional for Setup. Select PAF or Both to include it.',
-    build: 'Run checks, then build when ready.',
+    build: 'Review is the default. AppWrap does not build automatically.',
   };
   function missingPortableField() {
     if (!studio.portableMode || studio.portableMode === 'setup') return null;
@@ -225,7 +226,7 @@
     if (studio.mode !== 'basic') return;
     const name = studio.currentStage || 'package';
     const paf = studio.portableMode === 'paf';
-    const step = name === 'package' ? 'package' : name === 'files' && !paf ? 'configure' : null;
+    const step = name === 'package' ? 'package' : null;
     const missing = step && stepStatus(step).missing[0];
     let hint = stageHelp[name];
     if (missing?.id === 'valid') hint = 'Select Validate to check your app details.';
@@ -235,10 +236,6 @@
     else if (name === 'portableapps' && studio.portableMode && studio.portableMode !== 'setup') {
       const field = missingPortableField();
       hint = field ? `Required. Please ${field[1]}.` : 'Check offline readiness before building.';
-    } else if (name === 'build') {
-      if (paf) hint = 'Build the selected portable package.';
-      else if (reviewReady()) hint = 'Review passed. Build when ready.';
-      else if (studio.analysis) hint = 'Fix the blocking review items before building.';
     }
     if ($('wizard-guidance').textContent !== hint) $('wizard-guidance').textContent = hint;
   }
@@ -249,7 +246,11 @@
     const index = wizardOrder.indexOf(name);
     if (index === -1) return;
     studio.currentStage = name;
-    $('setup-wizard-output').hidden = !['portableapps', 'build'].includes(name);
+    const finishStage = name === 'build';
+    $('setup-wizard-output').hidden = name !== 'portableapps';
+    $('setup-wizard-pages').hidden = finishStage;
+    $('setup-wizard-finish').hidden = !finishStage;
+    $('setup-wizard-preview').hidden = !['window', 'welcome', 'options', 'shortcuts'].includes(name);
     const position = $('wizard-position');
     if (position) position.textContent = `Stage ${index + 1} of ${wizardOrder.length} — ${wizardTitles[name]}`;
     const back = $('wizard-back');
@@ -258,10 +259,8 @@
     const buildButton = $('wizard-build');
     const isBuild = name === 'build';
     if (next) { next.hidden = isBuild; next.disabled = index === wizardOrder.length - 1; }
-    if (buildButton) {
-      buildButton.hidden = !isBuild;
-      buildButton.textContent = outputAction();
-    }
+    $('wizard-review-advanced').hidden = !isBuild;
+    if (buildButton) buildButton.hidden = !isBuild;
     updateGuidance();
   }
   function activateTab(name, { focusTab = false } = {}) {
@@ -280,7 +279,7 @@
     if (studio.mode === 'basic' && wizard.guided) {
       $('setup-wizard-stage-title').textContent = wizardTitles[name];
       $('setup-wizard-pages').scrollTop = 0;
-      if (focusTab) $('setup-wizard-stage-title').focus();
+      if (focusTab) (name === 'build' ? $('wizard-review-advanced') : $('setup-wizard-stage-title')).focus();
     }
     if (focusTab && studio.mode === 'advanced') $('studio-section-title').focus();
     if (name === 'shortcuts') renderDeclaredShortcuts();
@@ -297,7 +296,7 @@
   function tabLocked(name) {
     if (studio.mode !== 'basic') return null;
     const earliest = earliestIncompleteIndex();
-    if (earliest === 0 && (name === 'files' || name === 'build')) return 'package';
+    if (earliest === 0 && name === 'build') return 'package';
     if (earliest === 1 && name === 'build' && studio.portableMode !== 'paf') return 'configure';
     return null;
   }
@@ -388,7 +387,7 @@
     }
     const lockedTabs = new Set();
     if (basic && earliest !== -1) {
-      if (earliest === 0) { lockedTabs.add('files'); lockedTabs.add('build'); }
+      if (earliest === 0) lockedTabs.add('build');
       else if (earliest === 1 && studio.portableMode !== 'paf') lockedTabs.add('build');
     }
     document.querySelectorAll('.wizard-step[data-tab]').forEach((node) => {
@@ -398,7 +397,7 @@
     });
   }
   function requestBuild() {
-    if (state.busy || $('modal-root')?.firstElementChild) return;
+    if (wizard.active || state.busy || $('modal-root')?.firstElementChild) return;
     const portable = studio.portableMode === 'paf' || studio.portableMode === 'both';
     if (studio.mode === 'basic') {
       const blocked = tabLocked('build');
@@ -445,7 +444,7 @@
       $('signing-details').open = true;
       $('header-build-label').textContent = outputAction();
       setEditorMode('visual');
-      activateTab(studio.wizardStage || 'package');
+      activateTab(studio.wizardStage || wizardOrder[0]);
     }
     refreshGuide();
   }
@@ -495,7 +494,7 @@
     if (wizard.active || state.busy || $('modal-root').firstElementChild) return;
     wizard.trigger = event?.currentTarget;
     setMode('advanced');
-    studio.wizardStage = 'package';
+    studio.wizardStage = wizardOrder[0];
     wizard.originalEditor = $('toml-panel').hidden ? 'visual' : 'toml';
     const body = document.querySelector('#compiler-view .wizard-body');
     const pages = body.querySelector('.tab-pages');
@@ -529,10 +528,18 @@
     $('welcome-start').focus();
   }
 
+  function finishWizard(buildNow) {
+    if (!wizard.active || state.busy || $('modal-root').firstElementChild) return;
+    closeSetupWizard();
+    if (wizard.active) return;
+    requestTab('build', { focusTab: true });
+    if (buildNow) requestBuild();
+  }
+
   function previewForStage(trigger) {
     const stage = studio.currentStage;
     const selected = stage === 'welcome' ? $('wizard-pages').value :
-      stage === 'options' ? 'location' : stage === 'build' ? 'ready' : 'welcome';
+      stage === 'options' ? 'location' : stage === 'build' ? 'ready' : stage === 'shortcuts' ? 'finish' : 'welcome';
     return setupPreview(selected === 'location' ? 'path' : selected, trigger);
   }
 
@@ -672,10 +679,18 @@
       const document = JSON.parse(text || '{}');
       if (!document.components?.length) document.components = [{ id: component, name: 'Application', required: true, default: true }];
       const existing = new Map((document.files || []).map((file) => [file.source, file]));
-      document.files = withDest.map((file) => existing.get(file.source) || { source: file.source, destination: file.destination, component });
+      for (const file of withDest) {
+        if (!existing.has(file.source)) existing.set(file.source, { source: file.source, destination: file.destination, component });
+      }
+      document.files = [...existing.values()];
       $('manifest-editor').value = `${JSON.stringify(document, null, 2)}\n`;
     } else {
       const included = new Set((state.manifest?.files || []).map((file) => file.source));
+      // Avoid duplicate rows even when the latest validation is still pending.
+      for (const block of text.split(/^\s*\[\[files\]\]\s*$/m).slice(1)) {
+        const source = block.match(/^\s*source\s*=\s*("(?:[^"\\]|\\.)*")/m)?.[1];
+        if (source) { try { included.add(JSON.parse(source)); } catch { /* Rust validates TOML. */ } }
+      }
       const hasComponents = /^\s*\[\[components\]\]/m.test(text);
       if (!hasComponents) text += `\n\n[[components]]\nid = ${JSON.stringify(component)}\nname = "Application"\nrequired = true\ndefault = true\n`;
       for (const file of withDest) {
@@ -719,6 +734,7 @@
     $('source-tree')?.querySelectorAll('.tree-file').forEach((row) => {
       const source = row.dataset.source;
       row.querySelector('.studio-file-custom').hidden = !fileHasOverride(source, files.get(source));
+      row.querySelector('.studio-file-unlisted').hidden = files.has(source);
     });
     const selected = studio.selectedFile;
     $('file-custom-options').hidden = !selected || !fileHasOverride(selected, files.get(selected));
@@ -727,21 +743,34 @@
     if (studio.sourceScan || studio.manifestTreeFiles === state.manifest?.files) return;
     renderSourceTree();
   }
+  function visibleSourceFiles() {
+    const files = studio.sourceScan?.files || [];
+    return $('include-subfolders').checked ? files : files.filter((file) => pathParts(file).length === 1);
+  }
+  function updateScanSelection() {
+    const files = visibleSourceFiles();
+    $('include-files').disabled = !files.length;
+    $('include-files').textContent = files.length ? 'Include Listed Files (' + files.length + ')' : 'Include Listed Files';
+    if (studio.sourceScan) {
+      const hidden = studio.sourceScan.files.length - files.length;
+      const count = plural(files.length, 'file');
+      $('source-summary').textContent = hidden ? count + ' listed; ' + plural(hidden, 'nested file') + ' hidden.' : files.length ? count + ' found locally.' : 'This folder contains no package files.';
+    }
+    renderSourceTree();
+  }
   function renderSourceTree() {
     const host = $('source-tree');
     if (!host) return;
     const manifestFiles = studio.mode === 'advanced' && !studio.sourceScan ? state.manifest?.files : undefined;
     studio.manifestTreeFiles = manifestFiles;
-    const files = studio.sourceScan?.files || manifestFiles || [];
+    const files = studio.sourceScan ? visibleSourceFiles() : manifestFiles || [];
     if (!files.length) {
-      host.innerHTML = '<p class="muted empty-note">Add a folder to see the app files here.</p>';
+      host.innerHTML = studio.sourceScan ? '<p class="muted empty-note">No files match the folder filter.</p>' : '<p class="muted empty-note">Add a folder to see the app files here.</p>';
       studio.selectedFile = null;
       updateFileOptions();
       return;
     }
-    if (studio.mode === 'advanced' && !files.some((file) => file.source === studio.selectedFile)) {
-      studio.selectedFile = files[0].source;
-    }
+    if (!files.some((file) => file.source === studio.selectedFile)) studio.selectedFile = null;
     const rows = [];
     const emit = (node, depth) => {
       const folders = [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0]));
@@ -754,7 +783,7 @@
       }
       for (const file of fileNodes) {
         const selected = file.source === studio.selectedFile;
-        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span><span class="studio-file-custom" hidden>Custom</span></button>`);
+        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span><span class="studio-file-custom" hidden>Custom</span><span class="studio-file-unlisted" hidden>Not Included</span></button>`);
       }
     };
     emit(buildSourceTree(files), 0);
@@ -770,6 +799,8 @@
       row.classList.toggle('selected', selected);
       row.setAttribute('aria-selected', String(selected));
     });
+    const current = [...host.querySelectorAll('.tree-file')].find(row => row.dataset.source === source);
+    if (current) host.querySelectorAll('.tree-row').forEach(row => { row.tabIndex = row === current ? 0 : -1; });
     updateFileOptions();
   }
   function rootLabel(root) {
@@ -778,13 +809,21 @@
   }
   function updateFileOptions() {
     const source = studio.selectedFile;
-    const enable = Boolean(source);
-    for (const id of ['file-destination', 'file-name', 'file-role']) $(id).disabled = !enable;
-    $('file-options-empty').hidden = enable;
-    $('file-status').hidden = !enable;
-    refreshFileMarkers();
-    if (!enable) { $('file-source-path').textContent = '—'; return; }
+    const selected = Boolean(source);
     const manifestFile = state.manifest?.files?.find((file) => file.source === source);
+    const fileSeen = studio.sourceScan?.files.some((file) => file.source === source);
+    $('file-options-empty').hidden = selected;
+    $('file-selection').hidden = !selected;
+    $('file-overrides').hidden = !manifestFile;
+    $('include-selected-file').hidden = !selected || Boolean(manifestFile) || !fileSeen;
+    $('file-status').hidden = !manifestFile;
+    for (const id of ['file-destination', 'file-name', 'file-role']) $(id).disabled = !manifestFile;
+    refreshFileMarkers();
+    if (!selected) { $('file-source-path').textContent = '-'; return; }
+    $('file-selected-name').textContent = source;
+    $('file-inclusion').textContent = manifestFile ? 'Included in this project.' : 'Not included. Add it before editing its install options.';
+    $('file-status').querySelector('span').textContent = fileSeen ? 'File found in the source scan.' : 'Declared in the package. Source not checked.';
+    if (!manifestFile) return;
     const base = source.split(/[\\/]/).pop();
     const destination = manifestFile?.destination || `{app}\\${source}`;
     const tokenMatch = destination.match(/^\{(app|localappdata|programdata|programfiles)\}/i);
@@ -801,15 +840,15 @@
     const source = studio.selectedFile;
     if (!source) return;
     const edits = studio.fileEdits || (studio.fileEdits = {});
-    edits[source] = { ...(edits[source] || {}), destination: $('file-destination').value, name: $('file-name').value.trim() || source.split(/[\\/]/).pop(), role: $('file-role').value };
+    const fileEdit = { destination: $('file-destination').value, name: $('file-name').value.trim() || source.split(/[\\/]/).pop(), role: $('file-role').value };
     const included = state.manifest?.files?.find((file) => file.source === source);
     if (!included) { toast('Include this file before changing its installation options.', true); return; }
     const priorDestination = included.destination || `{app}\\${source}`;
-    const parent = priorDestination.replace(/[\\/][^\\/]*$/, '').replace(/^\{[^}]+\}/, edits[source].destination);
-    const destination = `${parent}\\${edits[source].name}`;
-    if (edits[source].role === 'main' && !/^\{app\}[\\/]/i.test(destination)) { toast('The main application must be installed inside the app folder.', true); return; }
+    const parent = priorDestination.replace(/[\\/][^\\/]*$/, '').replace(/^\{[^}]+\}/, fileEdit.destination);
+    const destination = `${parent}\\${fileEdit.name}`;
+    if (fileEdit.role === 'main' && !/^\{app\}[\\/]/i.test(destination)) { toast('The main application must be installed inside the app folder.', true); return; }
     const priorMain = priorDestination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\');
-    if (edits[source].role === 'support' && state.manifest?.package?.main_executable?.replaceAll('/', '\\') === priorMain) {
+    if (fileEdit.role === 'support' && state.manifest?.package?.main_executable?.replaceAll('/', '\\') === priorMain) {
       $('file-role').value = 'main'; toast('Choose another main application before changing this file to a support file.', true); return;
     }
     let manifestText = $('manifest-editor').value;
@@ -833,13 +872,14 @@
         return row + tail;
       }).join('');
     }
+    edits[source] = fileEdit;
     $('manifest-editor').value = manifestText;
-    if (edits[source].role === 'main') {
+    if (fileEdit.role === 'main') {
       const text = $('manifest-editor').value;
       const name = destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\');
       const updated = writePackageField(text, 'main_executable', name);
       if (updated !== text) { $('manifest-editor').value = updated; syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); updatePreview(); }
-    } else if (edits[source].role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable.replaceAll('/', '\\') === destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\')) {
+    } else if (fileEdit.role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable.replaceAll('/', '\\') === destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\')) {
       $('file-role').value = 'main';
       toast('This file is the main app. Choose another main app first, then change this one.', true);
       return;
@@ -1182,11 +1222,8 @@
       const scan = await invoke('scan_source_folder', { sourceRoot: root });
       if ($('source-root').value.trim() !== root) return;
       studio.sourceScan = scan;
-      const count = studio.sourceScan.files.length;
-      $('source-summary').textContent = count ? `${plural(count, 'file')} · ${bytes(studio.sourceScan.totalBytes)} found locally.` : 'This folder is empty. Add your app files before building.';
-      $('include-files').disabled = !count;
-      $('include-files').textContent = count ? `Include all files (${count})` : 'Include all files';
-      renderSourceTree();
+      const count = visibleSourceFiles().length;
+      updateScanSelection();
       if (!quiet && count) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
     } catch (error) {
       if ($('source-root').value.trim() !== root) return;
@@ -2105,13 +2142,13 @@
       tab.addEventListener('keydown', rovingKeys('.wizard-step[data-tab]', (dataset) => requestTab(dataset.tab, { focusTab: false }), { dec: 'ArrowUp', inc: 'ArrowDown' }));
     });
     $('wizard-back')?.addEventListener('click', () => {
-      const index = wizardOrder.indexOf(studio.currentStage || 'package');
+      const index = wizardOrder.indexOf(studio.currentStage || wizardOrder[0]);
       if (index === 0) showWizardIntro();
       if (index > 0) requestTab(wizardOrder[index - 1], { focusTab: true });
     });
     $('wizard-next')?.addEventListener('click', async () => {
       if (!wizard.guided || wizard.validating) return;
-      const index = wizardOrder.indexOf(studio.currentStage || 'package');
+      const index = wizardOrder.indexOf(studio.currentStage || wizardOrder[0]);
       if (studio.currentStage === 'package') {
         const missing = stepStatus('package').missing[0];
         if (missing && missing.id !== 'valid') { guideMissing('package'); return; }
@@ -2124,13 +2161,18 @@
         if (!wizard.guided || wizard.visit !== visit || studio.currentStage !== 'package' || $('manifest-editor').value !== text) return;
         if (studio.portableMode === 'paf') { requestTab('portableapps', { focusTab: true }); return; }
       }
-      if (studio.currentStage === 'files' && studio.portableMode !== 'paf' && !stepStatus('configure').complete) {
-        guideMissing('configure');
+      if (studio.currentStage === 'files' && studio.portableMode !== 'paf' && !stepStatus('configure').reqs[0].ok) {
+        $('browse-source').focus();
+        toast('Choose and scan the folder that holds your app files.', true);
         return;
       }
-      if (index !== -1 && index < wizardOrder.length - 1) requestTab(wizardOrder[index + 1], { focusTab: true });
+      const next = wizardOrder[index + 1];
+      // The last page is a handoff, not a build; incomplete build inputs do not strand the draft in the wizard.
+      if (next === 'build') activateTab('build', { focusTab: true });
+      else if (next) requestTab(next, { focusTab: true });
     });
-    $('wizard-build')?.addEventListener('click', () => requestBuild());
+    $('wizard-review-advanced').addEventListener('click', () => finishWizard(false));
+    $('wizard-build').addEventListener('click', () => finishWizard(true));
     document.querySelectorAll('.subtab[data-subtab]').forEach((tab) => {
       tab.addEventListener('click', () => activateSubtab(tab.dataset.subtab));
       tab.addEventListener('keydown', rovingKeys('.subtab[data-subtab]', (dataset) => activateSubtab(dataset.subtab)));
@@ -2190,7 +2232,25 @@
     $('welcome-start').addEventListener('click', enterWizardPages);
     $('welcome-close').addEventListener('click', closeSetupWizard);
     $('welcome-advanced').addEventListener('click', closeSetupWizard);
-    $('wizard-skip-startup').addEventListener('change', (event) => storageSet(wizardStartupKey, event.target.checked));
+    const syncWizardPreferences = () => {
+      const opens = storageGet(wizardStartupKey, false) !== true;
+      $('wizard-skip-startup').checked = !opens;
+      $('open-setup-at-startup').checked = opens;
+      $('open-setup-on-new').checked = storageGet(wizardNewKey, false) === true;
+    };
+    $('wizard-skip-startup').addEventListener('change', (event) => {
+      storageSet(wizardStartupKey, event.target.checked);
+      syncWizardPreferences();
+    });
+    $('open-setup-at-startup').addEventListener('change', (event) => {
+      storageSet(wizardStartupKey, !event.target.checked);
+      syncWizardPreferences();
+    });
+    $('open-setup-on-new').addEventListener('change', (event) => {
+      storageSet(wizardNewKey, event.target.checked);
+      syncWizardPreferences();
+    });
+    syncWizardPreferences();
     $('setup-wizard').addEventListener('cancel', (event) => {
       event.preventDefault();
       closeSetupWizard();
@@ -2278,10 +2338,29 @@
       go('package');
       toast('Shortcuts are declared in the definition’s [[install.shortcuts]] sections. Edit them here as code.');
     });
+    $('include-subfolders').addEventListener('change', () => {
+      updateScanSelection();
+      refreshGuide();
+    });
     $('include-files').addEventListener('click', () => {
-      if (!studio.sourceScan?.files.length) return;
-      replaceFiles(studio.sourceScan.files, currentComponent());
-      toast(`Added ${plural(studio.sourceScan.files.length, 'file')} to the editable package definition.`);
+      const files = visibleSourceFiles();
+      if (!files.length) return;
+      try {
+        replaceFiles(files, currentComponent());
+        markUnsaved();
+        toast('Included listed files. Files already in the package are kept.');
+      } catch (error) { toast(errorMessage(error), true); }
+    });
+    $('include-selected-file').addEventListener('click', async () => {
+      const file = visibleSourceFiles().find((item) => item.source === studio.selectedFile);
+      if (!file) return;
+      try {
+        replaceFiles([file], currentComponent());
+        markUnsaved();
+        await validateManifest(true);
+        updateFileOptions();
+        toast('File included in the editable package.');
+      } catch (error) { toast(errorMessage(error), true); }
     });
     $('copy-output-path').addEventListener('click', () => copyText($('output-path').value, 'Output path copied.'));
     $('target-architecture').addEventListener('change', () => writeInstall('architectures', $('target-architecture').value ? [$('target-architecture').value] : []));
@@ -2301,6 +2380,7 @@
       setupPreview(page === 'location' ? 'path' : page, event.currentTarget);
     });
     $('setup-preview-review').addEventListener('click', (event) => setupPreview('ready', event.currentTarget));
+    $('setup-preview-finish').addEventListener('click', (event) => setupPreview('finish', event.currentTarget));
     $('start-build').addEventListener('click', build);
     $('build-again').addEventListener('click', build);
     $('open-run-log').addEventListener('click', async () => {
@@ -2364,7 +2444,8 @@
   }
   window.AppWrapStudio = {
     init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, previewForStage, rehearse, resetDerivedProjectState,
-    onPreviewUpdate: updateConfigureSummary,
+    maybeShowWizardForNew(event) { if (storageGet(wizardNewKey, false) === true) showSetupWizard(event); },
+    onPreviewUpdate() { updateConfigureSummary(); updateFileOptions(); },
     onDocumentEdited() {
       refreshFileMarkers();
       if (!state.busy) { studio.analysis = null; studio.reviewError = null; }
@@ -2378,7 +2459,7 @@
       syncWizardFooter(studio.currentStage || 'package');
       $('paf-source').disabled = true;
       document.querySelector('.paf-check input').disabled = true;
-      $('include-files').disabled = !studio.sourceScan?.files.length;
+      $('include-files').disabled = !visibleSourceFiles().length;
       $('compare-receipts').disabled = studio.receipts.length !== 2;
       refreshGuide();
     },

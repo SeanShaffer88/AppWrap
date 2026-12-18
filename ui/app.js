@@ -1066,8 +1066,9 @@ async function boot() {
       await validateManifest(true); markUnsaved(); toast(`Loaded ${file.name}. Use Save As to keep changes in a project file.`);
     } catch (error) { toast(errorMessage(error), true); }
   });
-  $('new-manifest').addEventListener('click', async () => {
-    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); }
+  $('new-manifest').addEventListener('click', async (event) => {
+    const trigger = event.currentTarget;
+    try { const response = await fetch('examples/minimal.toml', { cache: 'no-store' }); if (!response.ok) throw new Error('Example is unavailable.'); const text = await response.text(); if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) return; window.AppWrapProject?.startUnnamed(); window.AppWrapStudio?.resetDerivedProjectState?.(); $('manifest-editor').value = text; $('manifest-format').value = 'toml'; setEditorMode('visual'); await validateManifest(true); markUnsaved(); toast('Example manifest loaded.'); window.AppWrapStudio?.maybeShowWizardForNew?.({ currentTarget: trigger }); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {

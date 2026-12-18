@@ -57,7 +57,7 @@ async function fixture(options = {}) {
       if (command === 'validate_manifest') return args.format === 'json' ? JSON.parse(args.manifestText) : manifest;
       if (command === 'analyze_package') return plan;
       if (command === 'recommendations') return [];
-      if (command === 'scan_source_folder') return { files: manifest.files, totalBytes: 20 };
+      if (command === 'scan_source_folder') return { files: [...manifest.files, {source: 'assets\\extra.txt', size: 2}], totalBytes: 22 };
       if (command === 'studio_environment') return { defaultSigningKey: 'C:\\Fixture\\local.key' };
       if (command === 'studio_recovery_status' || command === 'studio_project_recovery_status') return { drafts: [], unreadableDrafts: [], interruptedBuilds: [] };
       if (command === 'system_appearance') return { accent: '#b15872' };
@@ -114,6 +114,18 @@ try {
   await select('Files');
   await page.locator('#source-root').dispatchEvent('change');
   await page.locator('#source-tree .tree-file').first().waitFor();
+  assert.equal(await page.locator('#file-overrides').isVisible(), false, 'no file controls before a deliberate selection');
+  const nested = page.getByRole('treeitem', { name: /extra\.txt/ });
+  await nested.waitFor();
+  await page.locator('#include-subfolders').uncheck();
+  await nested.waitFor({ state: 'detached' });
+  await page.locator('#include-subfolders').check();
+  await nested.click();
+  assert.equal(await page.locator('#file-overrides').isVisible(), false, 'unlisted file has no overrides until included');
+  await page.locator('#include-selected-file').click();
+  await page.locator('#file-overrides').waitFor();
+  const included = await page.locator('#manifest-editor').inputValue();
+  assert.equal(JSON.parse(included).files.length, 3, 'adding one file preserves both previously declared files');
   const selectedFile = page.getByRole('treeitem', { name: /readme\.txt/ });
   await selectedFile.click();
   await page.locator('#file-custom-options').waitFor();
@@ -143,36 +155,36 @@ try {
   await page.getByRole('button', { name: 'Wizard…' }).click();
   await welcome.getByRole('button', { name: 'Next', exact: true }).click();
   assert.equal(await mode(), 'basic');
-  const project = welcome.locator('#package-name');
-  await project.waitFor();
+  const source = welcome.locator('#source-root');
+  await source.waitFor();
   assert.ok(await welcome.evaluate(node => node.matches(':modal')));
   await page.locator('#studio-rail').waitFor({ state: 'visible' });
-  assert.ok(await project.evaluate(node => !!node.closest('#setup-wizard')));
-  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
-  await welcome.getByRole('heading', { name: 'Files', exact: true }).waitFor();
-  await welcome.getByRole('button', { name: 'Preview Setup' }).click();
-  await page.getByRole('dialog', { name: 'Setup preview' }).waitFor();
-  await page.keyboard.press('Escape');
-  await page.getByRole('dialog', { name: 'Setup preview' }).waitFor({state:'hidden'});
-  assert.ok(await welcome.isVisible(), 'Escape closes the nested preview before Setup Wizard');
-  for (const title of ['Installation Options', 'Appearance', 'Welcome & Text Pages', 'Shortcuts', 'Uninstaller', 'PortableApps', 'Build & Test']) {
+  assert.ok(await source.evaluate(node => !!node.closest('#setup-wizard')));
+  assert.equal(await welcome.locator('#file-options-heading').isVisible(), false, 'guided source step does not show the advanced inspector');
+  for (const title of ['Project', 'Appearance', 'Welcome & Text Pages', 'Installation Options', 'Shortcuts', 'Uninstaller', 'PortableApps', 'Build & Test']) {
     await welcome.getByRole('button', { name: 'Next', exact: true }).click();
     assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), title);
+    if (title === 'Appearance') {
+      await welcome.getByRole('button', { name: 'Preview Setup' }).click();
+      await page.getByRole('dialog', { name: 'Setup preview' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: 'Setup preview' }).waitFor({state:'hidden'});
+      assert.ok(await welcome.isVisible(), 'Escape closes the nested preview before Setup Wizard');
+    }
   }
-  await welcome.locator('#wizard-build').waitFor();
-  assert.ok(await welcome.evaluate(node => node.matches(':modal')));
-  for (const title of ['PortableApps', 'Uninstaller', 'Shortcuts', 'Welcome & Text Pages', 'Appearance', 'Installation Options', 'Files']) {
-    await welcome.getByRole('button', { name: 'Back', exact: true }).click();
-    assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), title);
-  }
+  const review = welcome.getByRole('button', { name: 'Review in Advanced', exact: true });
+  await review.waitFor();
+  await welcome.getByRole('button', { name: 'Build Now', exact: true }).waitFor();
+  assert.equal(await review.evaluate(node => node === document.activeElement), true);
+  assert.equal(await welcome.locator('#start-build').isVisible(), false, 'only the explicit Build Now option is offered on Finish');
   await welcome.getByRole('button', { name: 'Back', exact: true }).click();
-  await project.waitFor();
-  await welcome.getByRole('button', { name: 'Back', exact: true }).click();
-  await skip.waitFor();
+  await welcome.getByRole('heading', { name: 'PortableApps', exact: true }).waitFor();
   await welcome.getByRole('button', { name: 'Next', exact: true }).click();
-  await welcome.getByRole('button', { name: 'Close Wizard', exact: true }).click();
+  await review.click();
+  await welcome.waitFor({ state: 'hidden' });
   assert.equal(await mode(), 'advanced');
-  assert.deepEqual(await getInput(), before);
+  assert.equal(await advancedHeading().textContent(), 'Build');
+  assert.deepEqual(await getInput(), before, 'handoff preserves the same project, output and key');
   await view('Expert pipeline');
   assert.equal(await mode(), 'expert');
   await page.locator('#ide-view').waitFor();
@@ -208,7 +220,7 @@ try {
   assert.equal(await skip.isChecked(), false);
   const next = welcome.getByRole('button', { name: 'Next', exact: true });
   await next.click();
-  await welcome.locator('#package-name').waitFor();
+  await welcome.locator('#source-root').waitFor();
   const nextBounds = await next.boundingBox();
   assert.ok(nextBounds && nextBounds.y + nextBounds.height <= 560, 'Next remains visible at the minimum viewport');
   if (evidence) await page.screenshot({ path: path.join(evidence, 'wizard-compact.png') });

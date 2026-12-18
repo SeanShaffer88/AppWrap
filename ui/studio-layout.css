@@ -112,7 +112,7 @@ body[data-setup-wizard] #compiler-view .wizard-body { grid-column: 2; }
    text or narrow panes, stack the same controls rather than shrink labels. */
 body[data-mode-level="advanced"]:not([data-studio-section="build"]) .output-bar { display: none; }
 body[data-mode-level="advanced"] #files-step .files-workspace {
-  grid-template-columns: minmax(210px, 5fr) minmax(245px, 7fr);
+  grid-template-columns: minmax(245px, 7fr) minmax(220px, 5fr);
   align-items: start;
   gap: 10px;
 }
@@ -124,3 +124,14 @@ body[data-mode-level="advanced"] #files-step .source-tree {
 @container editor (max-width: 610px) {
   body[data-mode-level="advanced"] #files-step .files-workspace { grid-template-columns: minmax(0, 1fr); }
 }
+
+body[data-mode-level="basic"] #files-step .files-workspace { grid-template-columns: minmax(0, 1fr); }
+.setup-wizard #files-step :is(.file-options-card, #signing-details) { display: none; }
+.setup-wizard #files-step .source-panel { min-height: 0; }
+.setup-wizard #files-step .source-tree { max-height: min(27vh, 205px); }
+.setup-wizard .source-recursive { margin-top: 4px; }
+.setup-wizard-finish { padding: 18px; overflow: auto; }
+.setup-wizard-finish h4 { margin: 0 0 8px; font-size: 19px; }
+.setup-wizard-finish p { margin: 0 0 8px; }
+.file-inspector-name { overflow-wrap: anywhere; }
+.studio-file-unlisted { font-size: 11px; flex: 0 0 auto; }
