@@ -213,11 +213,14 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                         &loaded.manifest.package.version,
                     )?;
                     if let Some(requested) = &request.install_root {
-                        if platform::normalize_image_path(requested)
-                            != platform::normalize_image_path(&candidate.install_dir)
-                        {
+                        if !matches_crimson_destination(
+                            requested,
+                            &candidate.install_dir,
+                            &loaded.manifest.package.id,
+                            &loaded.manifest.package.version,
+                        )? {
                             return Err(Error::Validation(format!(
-                                "this machine already has a CrimsonInstall installation of {} at {}. Re-run with --install-root {} to adopt it, or uninstall it first.",
+                                "this machine already has a CrimsonInstall installation of {} at {}. Choose that folder in Setup, or use --dir {} on the command line.",
                                 declaration.program_name,
                                 candidate.install_dir.display(),
                                 candidate.install_dir.display()
@@ -2186,6 +2189,49 @@ fn runtime_context() -> Result<RuntimeContext> {
         accent_color: accent,
         webview2_available: platform::webview2_available(),
     })
+}
+
+// The desktop wizard supplies the manifest destination as a template.
+// Compare the same resolved path that the normal install would use; the
+// preceding adoption check still independently binds the live default folder.
+fn matches_crimson_destination(
+    requested: &Path,
+    verified: &Path,
+    app_id: &str,
+    version: &Version,
+) -> Result<bool> {
+    let requested = appwrap_core::paths::expand_install_root(requested, app_id, version)?;
+    Ok(platform::normalize_image_path(&requested) == platform::normalize_image_path(verified))
+}
+
+#[cfg(test)]
+#[test]
+fn crimson_destination_uses_the_wizards_expanded_folder() {
+    let version = Version::parse("0.2.4").unwrap();
+    let root =
+        appwrap_core::paths::default_install_root(InstallScope::PerUser, "ChatJimmyTray", &version)
+            .unwrap();
+    for alias in [
+        Path::new("{localappdata}/Programs/ChatJimmyTray"),
+        Path::new("{localappdata}/Programs/{app.id}"),
+        root.as_path(),
+    ] {
+        assert!(matches_crimson_destination(alias, &root, "ChatJimmyTray", &version).unwrap());
+    }
+    assert!(!matches_crimson_destination(
+        Path::new("{localappdata}/Programs/AnotherApp"),
+        &root,
+        "ChatJimmyTray",
+        &version
+    )
+    .unwrap());
+    assert!(matches_crimson_destination(
+        Path::new("{wrong-root}/ChatJimmyTray"),
+        &root,
+        "ChatJimmyTray",
+        &version
+    )
+    .is_err());
 }
 
 fn validate_request(request: &InstallRequest) -> Result<()> {
