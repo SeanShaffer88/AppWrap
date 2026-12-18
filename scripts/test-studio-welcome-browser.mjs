@@ -155,6 +155,16 @@ try {
   await page.keyboard.press('Escape');
   await page.getByRole('dialog', { name: 'Setup preview' }).waitFor({state:'hidden'});
   assert.ok(await welcome.isVisible(), 'Escape closes the nested preview before Setup Wizard');
+  for (const title of ['Installation Options', 'Appearance', 'Welcome & Text Pages', 'Shortcuts', 'Uninstaller', 'PortableApps', 'Build & Test']) {
+    await welcome.getByRole('button', { name: 'Next', exact: true }).click();
+    assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), title);
+  }
+  await welcome.locator('#wizard-build').waitFor();
+  assert.ok(await welcome.evaluate(node => node.matches(':modal')));
+  for (const title of ['PortableApps', 'Uninstaller', 'Shortcuts', 'Welcome & Text Pages', 'Appearance', 'Installation Options', 'Files']) {
+    await welcome.getByRole('button', { name: 'Back', exact: true }).click();
+    assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), title);
+  }
   await welcome.getByRole('button', { name: 'Back', exact: true }).click();
   await project.waitFor();
   await welcome.getByRole('button', { name: 'Back', exact: true }).click();
@@ -194,13 +204,31 @@ try {
   assert.deepEqual(errors, []);
 
   await page.reload();
+  await welcome.waitFor();
+  assert.equal(await skip.isChecked(), false);
+  const next = welcome.getByRole('button', { name: 'Next', exact: true });
+  await next.click();
+  await welcome.locator('#package-name').waitFor();
+  const nextBounds = await next.boundingBox();
+  assert.ok(nextBounds && nextBounds.y + nextBounds.height <= 560, 'Next remains visible at the minimum viewport');
+  if (evidence) await page.screenshot({ path: path.join(evidence, 'wizard-compact.png') });
+  await page.keyboard.press('Escape');
+  await welcome.waitFor({ state: 'hidden' });
+  await page.locator('#toolbar-wizard').click();
+  await skip.check();
+  assert.equal(await page.evaluate(() => localStorage.getItem('appwrap.skipSetupWizardOnLaunch')), 'true');
+  await welcome.getByRole('button', { name: 'Open Advanced' }).click();
+  await page.reload();
   await rail.waitFor();
   assert.equal(await welcome.count(), 0);
-  await page.getByRole('button', { name: 'Wizard…' }).click();
-  await welcome.waitFor();
+  await page.locator('#toolbar-wizard').click();
+  await skip.uncheck();
   await page.keyboard.press('Escape');
   await welcome.waitFor({ state: 'hidden' });
   assert.equal(await mode(), 'advanced');
+  await page.reload();
+  await welcome.waitFor();
+  assert.equal(await skip.isChecked(), false);
   await context.close();
   console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {

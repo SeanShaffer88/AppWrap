@@ -452,7 +452,7 @@
 
   // Move the live controls, never duplicate the editable project state.
   // The modal owns keyboard focus while Advanced remains visible behind it.
-  const wizard = { moves: [], active: false, guided: false };
+  const wizard = { moves: [], active: false, guided: false, visit: 0 };
   function moveIntoWizard(el, destination) {
     const anchor = document.createComment('Setup Wizard control');
     el.before(anchor);
@@ -461,6 +461,7 @@
   }
   function enterWizardPages() {
     wizard.guided = true;
+    wizard.visit++;
     $('setup-wizard-intro').hidden = true;
     $('setup-wizard-main').hidden = false;
     setMode('basic');
@@ -486,6 +487,7 @@
     wizard.active = false;
     wizard.guided = false;
     setMode('advanced');
+    if (wizard.originalEditor) setEditorMode(wizard.originalEditor);
     if (wizard.trigger?.isConnected && !wizard.trigger.closest('[hidden]')) wizard.trigger.focus();
     else $('studio-section-title').focus();
   }
@@ -494,6 +496,7 @@
     wizard.trigger = event?.currentTarget;
     setMode('advanced');
     studio.wizardStage = 'package';
+    wizard.originalEditor = $('toml-panel').hidden ? 'visual' : 'toml';
     const body = document.querySelector('#compiler-view .wizard-body');
     const pages = body.querySelector('.tab-pages');
     // Advanced retains its real header and navigation. Its non-interactive
@@ -2106,12 +2109,20 @@
       if (index === 0) showWizardIntro();
       if (index > 0) requestTab(wizardOrder[index - 1], { focusTab: true });
     });
-    $('wizard-next')?.addEventListener('click', () => {
+    $('wizard-next')?.addEventListener('click', async () => {
+      if (!wizard.guided || wizard.validating) return;
       const index = wizardOrder.indexOf(studio.currentStage || 'package');
-      if (studio.currentStage === 'package' && studio.portableMode === 'paf') {
-        if (!stepStatus('package').complete) guideMissing('package');
-        else requestTab('portableapps', { focusTab: true });
-        return;
+      if (studio.currentStage === 'package') {
+        const missing = stepStatus('package').missing[0];
+        if (missing && missing.id !== 'valid') { guideMissing('package'); return; }
+        const text = $('manifest-editor').value;
+        const visit = wizard.visit;
+        wizard.validating = true;
+        try { await validateManifest(true); }
+        catch (error) { toast(errorMessage(error), true); return; }
+        finally { wizard.validating = false; }
+        if (!wizard.guided || wizard.visit !== visit || studio.currentStage !== 'package' || $('manifest-editor').value !== text) return;
+        if (studio.portableMode === 'paf') { requestTab('portableapps', { focusTab: true }); return; }
       }
       if (studio.currentStage === 'files' && studio.portableMode !== 'paf' && !stepStatus('configure').complete) {
         guideMissing('configure');

@@ -178,7 +178,7 @@ try {
           text: getComputedStyle(active.querySelector('svg')).color,
           fill: getComputedStyle(active).backgroundColor,
           childFill: getComputedStyle(active.querySelector('svg')).backgroundColor,
-          forcedAdjust: getComputedStyle(active.querySelector('svg')).forcedColorAdjust,
+          forcedAdjust: getComputedStyle(active).forcedColorAdjust,
         };
       });
       assert.ok(contrast(selection.text, selection.fill) >= 4.5, JSON.stringify(selection));

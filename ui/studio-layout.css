@@ -105,6 +105,7 @@ body[data-setup-wizard] #compiler-view .wizard-body { grid-column: 2; }
 }
 @media (forced-colors: active) {
   .studio-rail-button[aria-current="page"], .studio-section-options [aria-current="true"] { border: 2px solid Highlight; }
+  .studio-rail-button[aria-current="page"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
 
 /* Keep File Options beside the list at normal desktop widths. At enlarged
