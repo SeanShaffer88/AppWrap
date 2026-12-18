@@ -35,7 +35,6 @@ fn unsupported() -> Error {
 
 pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<InstallSummary> {
     if ExecutionMode::for_request(request.simulate).is_dry_run()
-        || request.resume
         || request.update
         || request.allow_untrusted
         || request.install_root.is_some()
@@ -57,7 +56,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     else {
         return Err(unsupported());
     };
-    let source_lock = HeldLocation::open(source_path, false)?;
+    let source_lock = HeldLocation::open_for_publish(source_path, false)?;
     let (loaded, mut reader, overlay) =
         load_verified_installer(source_path, &request.trusted_keys)?;
     if !overlay.verify_signature(&request.trusted_keys)? {
@@ -138,13 +137,26 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     }
 
     let _mutex = platform::acquire_instance_mutex(&package.id, false)?;
-    let state = HeldLocation::open(&paths.state, true)?;
-    reject_pending(&paths)?;
-    require_absent(&paths.receipt())?;
-    require_absent(&paths.journal())?;
-    if !platform::user_arp_absent(&package.id)? {
+    let state = HeldLocation::open_for_publish(&paths.state, true)?;
+    let marker_path = pending_path(&paths);
+    let resumable = inventory.len() == 1;
+    if request.resume && !resumable {
         return Err(unsupported());
     }
+    require_absent(&paths.journal())?;
+    let installed_at = if request.resume {
+        retained_directory::recovery::recorded_time(&marker_path)?
+    } else {
+        reject_pending(&paths)?;
+        require_absent(&paths.receipt())?;
+        if !platform::user_arp_absent(&package.id)? {
+            return Err(unsupported());
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    };
     let executor = from_mode(ExecutionMode::Live);
     let mut retention = crate::uninstall_ownership::Retention {
         directories: manifest
@@ -167,10 +179,9 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     // Require the exact existing registered remover from the original package.
     // A rebuild with a different runtime image/key is not a valid shortcut.
     let uninstaller = registered_uninstaller_path(&paths.state, &overlay);
-    let remover = HeldLocation::open(&uninstaller, false)?;
-    if appwrap_core::integrity::sha256_file(&uninstaller)?
-        != appwrap_core::integrity::sha256_file(source_path)?
-    {
+    let remover = HeldLocation::open_for_publish(&uninstaller, false)?;
+    let carrier_sha256 = appwrap_core::integrity::sha256_file(source_path)?;
+    if appwrap_core::integrity::sha256_file(&uninstaller)? != carrier_sha256 {
         return Err(unsupported());
     }
     let installed_bytes = inventory.values().map(|entry| entry.size).sum();
@@ -182,10 +193,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         publisher: package.publisher.clone(),
         install_root: paths.root.clone(),
         scope: scope.label().into(),
-        installed_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
+        installed_at,
         uninstaller,
         estimated_size: installed_bytes,
         component_ids: plan.components.iter().cloned().collect(),
@@ -194,34 +202,62 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         license_accepted: true,
     };
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
-    let marker = retained_directory::write_installed_payload(
-        &paths.root,
-        observed.location,
-        &retention,
-        &mut reader,
-        &inventory,
-        pending_path(&paths),
-        || {
-            state.recheck()?;
-            source_lock.recheck()?;
-            remover.recheck()?;
-            require_absent(&paths.journal())?;
-            let mut owned_receipt = StateFile::create(paths.receipt())?;
-            let result = owned_receipt
-                .write(&receipt_bytes)
-                .and_then(|()| platform::create_retained_arp(&receipt));
-            if let Err(error) = result {
-                return match owned_receipt.remove() {
-                    Ok(()) => Err(error),
-                    Err(cleanup) => Err(Error::message(format!(
-                        "{error}; receipt cleanup incomplete: {cleanup}"
-                    ))),
-                };
-            }
-            Ok(())
-        },
-    )?;
-    marker.remove()?;
+    if let Some((name, signed)) = inventory.first_key_value().filter(|_| resumable) {
+        retained_directory::recovery::apply(
+            retained_directory::recovery::Plan {
+                root: &paths.root,
+                state: &paths.state,
+                marker: marker_path,
+                actual_receipt: &paths.receipt(),
+                original_observation: observed.location,
+                retention: &retention,
+                name,
+                signed: *signed,
+                archive_sha256: overlay.archive_hash,
+                carrier_sha256,
+                receipt_bytes: &receipt_bytes,
+                created_at: installed_at,
+                resume: request.resume,
+            },
+            &mut reader,
+            |operation| {
+                state.recheck()?;
+                source_lock.recheck()?;
+                remover.recheck()?;
+                require_absent(&paths.journal())?;
+                platform::finish_retained_arp(&receipt, Some(operation), request.resume)
+            },
+        )?;
+    } else {
+        let marker = retained_directory::write_installed_payload(
+            &paths.root,
+            observed.location,
+            &retention,
+            &mut reader,
+            &inventory,
+            pending_path(&paths),
+            || {
+                state.recheck()?;
+                source_lock.recheck()?;
+                remover.recheck()?;
+                require_absent(&paths.journal())?;
+                let mut owned_receipt = StateFile::create(paths.receipt())?;
+                let result = owned_receipt
+                    .write(&receipt_bytes)
+                    .and_then(|()| platform::create_retained_arp(&receipt));
+                if let Err(error) = result {
+                    return match owned_receipt.remove() {
+                        Ok(()) => Err(error),
+                        Err(cleanup) => Err(Error::message(format!(
+                            "{error}; receipt cleanup incomplete: {cleanup}"
+                        ))),
+                    };
+                }
+                Ok(())
+            },
+        )?;
+        marker.remove()?;
+    }
     sink.emit(InstallEvent::Log {
         level: "info".into(),
         message: "Reinstalled into the existing folder without replacing kept data.".into(),
@@ -239,7 +275,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         simulated: false,
         is_dry_run: false,
         planned_actions: Vec::new(),
-        resumed: false,
+        resumed: request.resume,
         profile: Default::default(),
         preview: None,
         health: HealthMonitor::default().snapshot(

@@ -23,6 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
 };
 
+pub(crate) mod recovery;
+
 const MAX_ENTRIES: usize = 18;
 const MAX_DEPTH: usize = 48;
 #[cfg(test)]
@@ -48,17 +50,31 @@ struct HeldEntry {
     file: File,
     kind: EntryKind,
     identity: Identity,
+    share: u32,
 }
 
 impl HeldEntry {
     fn open(path: &Path, kind: EntryKind) -> Result<Self> {
+        Self::open_with_share(path, kind, FILE_SHARE_READ)
+    }
+
+    fn open_for_publish(path: &Path, kind: EntryKind) -> Result<Self> {
+        let share = if kind == EntryKind::Directory {
+            FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE
+        } else {
+            FILE_SHARE_READ
+        };
+        Self::open_with_share(path, kind, share)
+    }
+
+    fn open_with_share(path: &Path, kind: EntryKind, share: u32) -> Result<Self> {
         // Deny write and delete access to this object for the life of the
         // proof. Attribute-only opens do not enforce share denial on Windows.
         // FILE_READ_DATA makes these sharing rules apply. No read is made.
         // Open each ancestor first; the flag only opens the final link itself.
         let file = OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
-            .share_mode(FILE_SHARE_READ)
+            .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
             .context(path)?;
@@ -68,6 +84,7 @@ impl HeldEntry {
             file,
             kind,
             identity,
+            share,
         })
     }
 
@@ -95,7 +112,7 @@ impl HeldEntry {
 
     fn recheck(&self) -> Result<()> {
         let identity = Self::inspect(&self.file, self.kind, &self.path)?;
-        let named = Self::open(&self.path, self.kind)?;
+        let named = Self::open_with_share(&self.path, self.kind, self.share)?;
         if identity != self.identity || named.identity != self.identity {
             return Err(refuse("a verified directory or entry changed identity"));
         }
@@ -122,7 +139,15 @@ struct RetainedObservation {
 
 impl RetainedDirectoryProof {
     fn observe(&self, approved: &BTreeMap<String, EntryKind>) -> Result<RetainedObservation> {
-        self.recheck(approved)?;
+        self.observe_with_created(approved, &BTreeSet::new())
+    }
+
+    fn observe_with_created(
+        &self,
+        approved: &BTreeMap<String, EntryKind>,
+        created: &BTreeSet<&str>,
+    ) -> Result<RetainedObservation> {
+        self.recheck_with_created(approved, created)?;
         let [.., parent, root] = &self.ancestors[..] else {
             return Err(refuse("the retained location has no verified parent"));
         };
@@ -181,6 +206,15 @@ impl RetainedDirectoryProof {
         exact_default_root: &Path,
         approved: &BTreeMap<String, EntryKind>,
     ) -> Result<Self> {
+        Self::hold_entries_with(root, exact_default_root, approved, HeldEntry::open)
+    }
+
+    fn hold_entries_with(
+        root: &Path,
+        exact_default_root: &Path,
+        approved: &BTreeMap<String, EntryKind>,
+        open_dir: impl Fn(&Path, EntryKind) -> Result<HeldEntry>,
+    ) -> Result<Self> {
         if !root.is_absolute()
             || root != exact_default_root
             || approved.is_empty()
@@ -209,7 +243,7 @@ impl RetainedDirectoryProof {
         }
         let mut ancestors = Vec::with_capacity(paths.len());
         for path in paths.into_iter().rev() {
-            ancestors.push(HeldEntry::open(path, EntryKind::Directory)?);
+            ancestors.push(open_dir(path, EntryKind::Directory)?);
         }
         let mut entries = BTreeMap::new();
         for (name, kind) in approved {
@@ -333,6 +367,18 @@ pub(crate) struct HeldLocation(Vec<HeldEntry>);
 
 impl HeldLocation {
     pub(crate) fn open(path: &Path, directory: bool) -> Result<Self> {
+        Self::open_with(path, directory, HeldEntry::open)
+    }
+
+    pub(crate) fn open_for_publish(path: &Path, directory: bool) -> Result<Self> {
+        Self::open_with(path, directory, HeldEntry::open_for_publish)
+    }
+
+    fn open_with(
+        path: &Path,
+        directory: bool,
+        open_entry: impl Fn(&Path, EntryKind) -> Result<HeldEntry>,
+    ) -> Result<Self> {
         let mut parts = path.components();
         if !matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
             || !matches!(parts.next(), Some(Component::RootDir))
@@ -349,7 +395,7 @@ impl HeldLocation {
             .into_iter()
             .rev()
             .map(|part| {
-                HeldEntry::open(
+                open_entry(
                     part,
                     if !directory && part == path {
                         EntryKind::LegacyFile
@@ -415,17 +461,10 @@ impl StateFile {
     }
 }
 
-pub(crate) fn write_installed_payload(
-    root: &Path,
-    expected: serde_json::Value,
+fn approved_observation(
+    expected: &RetainedObservation,
     allowed: &crate::uninstall_ownership::Retention,
-    reader: &mut appwrap_core::archive::ArchiveReader,
-    inventory: &BTreeMap<String, SignedFile>,
-    marker_path: PathBuf,
-    finish: impl FnOnce() -> Result<()>,
-) -> Result<StateFile> {
-    use appwrap_core::archive::PAYLOAD_PREFIX;
-    let expected: RetainedObservation = serde_json::from_value(expected)?;
+) -> Result<BTreeMap<String, EntryKind>> {
     let mut names = BTreeSet::new();
     let mut approved = BTreeMap::new();
     for (name, (kind, _)) in &expected.entries {
@@ -443,6 +482,21 @@ pub(crate) fn write_installed_payload(
         }
         approved.insert(name.clone(), *kind);
     }
+    Ok(approved)
+}
+
+pub(crate) fn write_installed_payload(
+    root: &Path,
+    expected: serde_json::Value,
+    allowed: &crate::uninstall_ownership::Retention,
+    reader: &mut appwrap_core::archive::ArchiveReader,
+    inventory: &BTreeMap<String, SignedFile>,
+    marker_path: PathBuf,
+    finish: impl FnOnce() -> Result<()>,
+) -> Result<StateFile> {
+    use appwrap_core::archive::PAYLOAD_PREFIX;
+    let expected: RetainedObservation = serde_json::from_value(expected)?;
+    let approved = approved_observation(&expected, allowed)?;
     let proof = RetainedDirectoryProof::hold_matching(root, root, &approved, &expected)?;
     let files: Vec<_> = inventory
         .iter()
@@ -870,6 +924,19 @@ mod tests {
             let _ = fs::remove_file(app.join("data"));
             let _ = fs::remove_dir(app.join("data"));
             let _ = fs::remove_dir(app);
+            let state = self.0.join("state");
+            for leaf in [
+                "retained-install-incomplete",
+                "retained-reinstall-v2.payload",
+                "retained-reinstall-v2.receipt",
+                "receipt.json",
+                "registered-mock",
+                "original-payload",
+            ] {
+                let _ = fs::remove_file(state.join(leaf));
+            }
+            let _ = fs::remove_dir(&state);
+            let _ = fs::remove_file(self.0.join("original-observation.json"));
             let _ = fs::remove_dir(&self.0);
         }
     }
@@ -1630,66 +1697,6 @@ component = "core"
     const STAGED_PAYLOAD: &[u8] = b"appwrap synthetic staged bytes";
     const STAGED_CASE: &str = "APPWRAP_TEST_RETAINED_STAGE_CASE";
 
-    fn publish_staged_without_replacement(
-        source: &File,
-        destination_root: &HeldEntry,
-        name: &str,
-    ) -> std::io::Result<()> {
-        use std::mem::{offset_of, size_of};
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::HANDLE;
-        use windows_sys::Win32::Storage::FileSystem::{FileRenameInfo, FILE_RENAME_INFO};
-
-        #[repr(C)]
-        struct RenameBuffer {
-            flags: u32,
-            root: HANDLE,
-            length: u32,
-            name: [u16; 1024],
-        }
-        const _: () = {
-            assert!(offset_of!(RenameBuffer, root) == offset_of!(FILE_RENAME_INFO, RootDirectory));
-            assert!(
-                offset_of!(RenameBuffer, length) == offset_of!(FILE_RENAME_INFO, FileNameLength)
-            );
-            assert!(offset_of!(RenameBuffer, name) == offset_of!(FILE_RENAME_INFO, FileName));
-        };
-        validate_leaf(&BTreeMap::new(), name).map_err(std::io::Error::other)?;
-        destination_root.recheck().map_err(std::io::Error::other)?;
-        let destination = destination_root.path.join(name);
-        let mut rename = RenameBuffer {
-            flags: 0,
-            root: std::ptr::null_mut(),
-            length: 0,
-            name: [0; 1024],
-        };
-        for (index, unit) in destination.as_os_str().encode_wide().enumerate() {
-            if index + 1 >= rename.name.len() {
-                return Err(std::io::Error::other(
-                    "destination exceeds the test path limit",
-                ));
-            }
-            rename.name[index] = unit;
-            rename.length += 2;
-        }
-        // The buffer is aligned and contains both the header and bounded leaf.
-        // ReplaceIfExists is false; no source path is reopened.
-        let ok = unsafe {
-            SetFileInformationByHandle(
-                source.as_raw_handle(),
-                FileRenameInfo,
-                std::ptr::from_ref(&rename).cast(),
-                (offset_of!(RenameBuffer, name) + rename.length as usize + 2)
-                    .max(size_of::<FILE_RENAME_INFO>()) as u32,
-            )
-        };
-        if ok == 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    }
-
     #[test]
     fn retained_stage_interruption_worker() {
         let Ok(case) = std::env::var(STAGED_CASE) else {
@@ -1705,18 +1712,7 @@ component = "core"
         let _held_parents = HeldLocation::open(&base, true).unwrap();
         let mut file = StateFile::create(stage.clone()).unwrap();
         file.write(STAGED_PAYLOAD).unwrap();
-        let directory = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
-            .share_mode(FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&app)
-            .unwrap();
-        let destination_root = HeldEntry {
-            identity: HeldEntry::inspect(&directory, EntryKind::Directory, &app).unwrap(),
-            file: directory,
-            path: app.clone(),
-            kind: EntryKind::Directory,
-        };
+        let destination_root = HeldEntry::open_for_publish(&app, EntryKind::Directory).unwrap();
         assert!(fs::rename(&app, base.join("renamed-root")).is_err());
         let record = StagedFileRecord {
             root: destination_root.identity.clone(),
@@ -1728,12 +1724,14 @@ component = "core"
         let target = app.join("payload.exe");
         match case.as_str() {
             "staged" => assert!(!target.exists()),
-            "published" => {
-                publish_staged_without_replacement(&file.0.file, &destination_root, "payload.exe")
-                    .unwrap()
-            }
+            "published" => recovery::publish_staged_without_replacement(
+                &file.0.file,
+                &destination_root,
+                "payload.exe",
+            )
+            .unwrap(),
             "collision" => {
-                let err = publish_staged_without_replacement(
+                let err = recovery::publish_staged_without_replacement(
                     &file.0.file,
                     &destination_root,
                     "payload.exe",
@@ -1833,5 +1831,214 @@ component = "core"
                 fs::remove_file(stage).unwrap();
             }
         }
+    }
+
+    const RECOVERY_POINT: &str = "APPWRAP_TEST_V2_RECOVERY_POINT";
+    const RECOVERY_BYTES: &[u8] = b"installed payload";
+    const RECOVERY_RECEIPT: &[u8] = b"verified test receipt";
+
+    fn recovery_fixture_plan<'a>(
+        base: &Path,
+        resume: bool,
+        root: &'a Path,
+        state: &'a Path,
+        receipt: &'a Path,
+        retention: &'a crate::uninstall_ownership::Retention,
+    ) -> recovery::Plan<'a> {
+        recovery::Plan {
+            root,
+            state,
+            marker: state.join("retained-install-incomplete"),
+            actual_receipt: receipt,
+            original_observation: serde_json::from_slice(
+                &fs::read(base.join("original-observation.json")).unwrap(),
+            )
+            .unwrap(),
+            retention,
+            name: "payload.exe",
+            signed: signed(RECOVERY_BYTES),
+            archive_sha256: [19; 32],
+            carrier_sha256: [87; 32],
+            receipt_bytes: RECOVERY_RECEIPT,
+            created_at: 126,
+            resume,
+        }
+    }
+
+    fn recovery_fixture_apply(
+        base: &Path,
+        resume: bool,
+        on_step: impl FnMut(recovery::Point) -> Result<()>,
+    ) -> Result<()> {
+        let root = base.join("app");
+        let state = base.join("state");
+        let receipt = state.join("receipt.json");
+        let retention = crate::uninstall_ownership::Retention {
+            directories: BTreeSet::from(["data".into()]),
+            legacy_files: BTreeSet::from(["install.json".into()]),
+            ..Default::default()
+        };
+        recovery::apply_with(
+            recovery_fixture_plan(base, resume, &root, &state, &receipt, &retention),
+            |(out, _)| {
+                assert!(!resume, "recovery must not stream a replacement file");
+                out.write_all(RECOVERY_BYTES).context(&root)
+            },
+            on_step,
+            |operation| {
+                let commit = state.join("registered-mock");
+                if resume && commit.exists() {
+                    if fs::read_to_string(&commit).context(&commit)? != operation {
+                        return Err(refuse("the mock registration differs"));
+                    }
+                    return Ok(());
+                }
+                let mut new = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&commit)
+                    .context(&commit)?;
+                new.write_all(operation.as_bytes()).context(&commit)?;
+                new.sync_all().context(&commit)
+            },
+        )
+    }
+
+    #[test]
+    fn retained_recovery_v2_interrupt_worker() {
+        let Ok(case) = std::env::var(RECOVERY_POINT) else {
+            return;
+        };
+        let point = match case.as_str() {
+            "prepared" => recovery::Point::Prepared,
+            "payload" => recovery::Point::Payload,
+            "receipt" => recovery::Point::Receipt,
+            "registered" => recovery::Point::Registered,
+            _ => panic!("unknown recovery checkpoint"),
+        };
+        let name = std::env::var(WORKER_FIXTURE).unwrap();
+        let suffix = name.strip_prefix("appwrap-held-retention-").unwrap();
+        let (pid, timestamp) = suffix.split_once('-').unwrap();
+        assert!(pid.parse::<u32>().is_ok() && timestamp.parse::<u128>().is_ok());
+        let base = std::env::temp_dir().join(name);
+        recovery_fixture_apply(&base, false, |reached| {
+            if reached == point {
+                std::process::exit(WORKER_EXIT);
+            }
+            Ok(())
+        })
+        .unwrap();
+        panic!("the child did not reach the recovery checkpoint");
+    }
+
+    fn start_interrupted_recovery(fixture: &Fixture, case: &str) {
+        let app = fixture.root();
+        let keep = approved();
+        let held = RetainedDirectoryProof::hold(&app, &app, &keep).unwrap();
+        fs::write(
+            fixture.0.join("original-observation.json"),
+            serde_json::to_vec(&held.observe(&keep).unwrap()).unwrap(),
+        )
+        .unwrap();
+        drop(held);
+        fs::create_dir(fixture.0.join("state")).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "retained_directory::tests::retained_recovery_v2_interrupt_worker",
+            ])
+            .env(RECOVERY_POINT, case)
+            .env(WORKER_FIXTURE, fixture.0.file_name().unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(
+            child.status.code(),
+            Some(WORKER_EXIT),
+            "{case}: {} {}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+
+    #[test]
+    fn retained_recovery_v2_finishes_four_actual_process_stops() {
+        for case in ["prepared", "payload", "receipt", "registered"] {
+            let fixture = Fixture::new();
+            start_interrupted_recovery(&fixture, case);
+            let state = fixture.0.join("state");
+            let marker = state.join("retained-install-incomplete");
+            let payload = fixture.root().join("payload.exe");
+            let receipt = state.join("receipt.json");
+            let registration = state.join("registered-mock");
+            assert_eq!(recovery::recorded_time(&marker).unwrap(), 126);
+            assert_eq!(payload.exists(), case != "prepared");
+            assert_eq!(receipt.exists(), matches!(case, "receipt" | "registered"));
+            assert_eq!(registration.exists(), case == "registered");
+            let payload_identity = payload.exists().then(|| {
+                HeldEntry::open(&payload, EntryKind::CreatedFile)
+                    .unwrap()
+                    .identity
+            });
+            let registered_before = fs::read(&registration).ok();
+            recovery_fixture_apply(&fixture.0, true, |_| Ok(()))
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert!(!marker.exists());
+            assert_eq!(fs::read(&payload).unwrap(), RECOVERY_BYTES);
+            assert_eq!(fs::read(&receipt).unwrap(), RECOVERY_RECEIPT);
+            assert!(registration.exists());
+            if let Some(prior) = registered_before {
+                assert_eq!(fs::read(&registration).unwrap(), prior);
+            }
+            if let Some(prior) = payload_identity {
+                assert_eq!(
+                    HeldEntry::open(&payload, EntryKind::CreatedFile)
+                        .unwrap()
+                        .identity,
+                    prior
+                );
+            }
+            assert_eq!(
+                fs::read(fixture.root().join("data/custom/untouched")).unwrap(),
+                b"user"
+            );
+            assert_eq!(
+                fs::read(fixture.root().join("install.json")).unwrap(),
+                b"old marker"
+            );
+            assert!(recovery_fixture_apply(&fixture.0, true, |_| Ok(())).is_err());
+        }
+    }
+
+    #[test]
+    fn retained_recovery_v2_refuses_same_bytes_and_legacy_marker_without_cleanup() {
+        let fixture = Fixture::new();
+        start_interrupted_recovery(&fixture, "payload");
+        let state = fixture.0.join("state");
+        let marker = state.join("retained-install-incomplete");
+        let before = fs::read(&marker).unwrap();
+        let payload = fixture.root().join("payload.exe");
+        let original = state.join("original-payload");
+        fs::rename(&payload, &original).unwrap();
+        fs::write(&payload, RECOVERY_BYTES).unwrap();
+        assert!(recovery_fixture_apply(&fixture.0, true, |_| Ok(()))
+            .unwrap_err()
+            .to_string()
+            .contains("not the recorded file"));
+        assert_eq!(fs::read(&marker).unwrap(), before);
+        assert_eq!(fs::read(&payload).unwrap(), RECOVERY_BYTES);
+        assert!(!state.join("receipt.json").exists());
+        assert!(!state.join("registered-mock").exists());
+        fs::write(&marker, b"retained-install-incomplete-v1\n").unwrap();
+        assert!(recovery::recorded_time(&marker).is_err());
+        assert!(recovery_fixture_apply(&fixture.0, true, |_| Ok(())).is_err());
+        assert_eq!(
+            fs::read(&marker).unwrap(),
+            b"retained-install-incomplete-v1\n"
+        );
+        assert_eq!(fs::read(&original).unwrap(), RECOVERY_BYTES);
+        assert_eq!(
+            fs::read(fixture.root().join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
     }
 }
