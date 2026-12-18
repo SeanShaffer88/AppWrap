@@ -2,7 +2,10 @@
 body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.4 "Segoe UI", system-ui, sans-serif; }
 main { min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
 header, footer { display: flex; gap: 14px; align-items: center; padding: 15px 22px; background: var(--control-gradient); }
-header { border-bottom: 1px solid var(--border); }
+header { border-bottom: 1px solid var(--border); border-inline-start: 4px solid var(--primary-edge); }
+.setup-eyebrow, .location-label { font-size: .75rem; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--text-muted); }
+.setup-eyebrow { margin-bottom: 2px; }
+.location-label { margin-bottom: 2px; }
 h1, p { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: 1.35rem; line-height: 1.28; }
 #setup-version, #setup-percent { color: var(--text-muted); }

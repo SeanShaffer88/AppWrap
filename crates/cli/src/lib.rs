@@ -593,6 +593,20 @@ fn dispatch(parsed: &Parsed, logger: &Logger) -> Result<i32> {
                     );
                 }
                 appwrap_runtime::migration::CrimsonInstallProbe::Present(candidate) => {
+                    if let Err(reason) = appwrap_runtime::migration::require_removable_adoption(
+                        &candidate,
+                        loaded.manifest.install.default_scope,
+                        &loaded.manifest.package.id,
+                        &loaded.manifest.package.version,
+                    ) {
+                        let reason = reason.to_string();
+                        print_output(
+                            parsed,
+                            &serde_json::json!({"outcome": "unsupported_removal", "adoptable": false, "reason": reason}),
+                            &format!("{reason}\n"),
+                        );
+                        return Ok(0);
+                    }
                     let preview = candidate.preview();
                     print_output(
                         parsed,
@@ -1369,6 +1383,7 @@ fn install_request(parsed: &Parsed, installer: &str) -> Result<InstallRequest> {
         update: parsed.flags.contains("silent-update"),
         simulate: parsed.flags.contains("simulate") || parsed.flags.contains("dry-run"),
         resume: parsed.flags.contains("resume"),
+        retained_evidence: parsed.options.get("retained-evidence").map(PathBuf::from),
         launch: !parsed.flags.contains("no-launch"),
         no_launch: parsed.flags.contains("no-launch"),
         verbose: parsed.flags.contains("verbose"),
@@ -1466,6 +1481,7 @@ fn parse(arguments: &[String]) -> Result<Parsed> {
                     "lines",
                     "name",
                     "template-version",
+                    "retained-evidence",
                     "previous",
                 ]
                 .contains(&name)

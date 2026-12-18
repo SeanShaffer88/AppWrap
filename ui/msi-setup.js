@@ -166,7 +166,7 @@
     if (typeof installed !== 'boolean') throw new Error('Could not determine current installation status.');
     remove = installed;
     get('setup-version').textContent = version + ' · Windows 11 x64 · Current user';
-    status.textContent = 'Close AppWrap before continuing. Setup installs Studio for your Windows account.';
+    status.textContent = 'Save your work and close AppWrap before you install. Setup installs Studio for this Windows account only.';
     if (remove) {
       heading.textContent = 'Uninstall AppWrap Studio?';
       status.textContent = 'Remove this version and its shortcuts for your account? Your projects, preferences and recovery data will stay on this PC.';

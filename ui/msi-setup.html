@@ -17,12 +17,12 @@
   <main id="main-content" tabindex="-1">
     <header>
       <img src="icons/128x128.png" alt="" width="48" height="48">
-      <div><h1 id="setup-heading">Install AppWrap Studio</h1><p id="setup-version">Windows 11 x64 · Current user</p></div>
+      <div><p class="setup-eyebrow">AppWrap Setup</p><h1 id="setup-heading">Install AppWrap Studio</h1><p id="setup-version">Windows 11 x64 · Current user</p></div>
     </header>
     <section aria-labelledby="setup-heading">
       <p id="setup-status" role="status">Checking Setup…</p>
       <div id="setup-choices">
-        <p class="location">%LOCALAPPDATA%\AppWrap Studio</p>
+        <div class="location"><p class="location-label">Install location</p><p>%LOCALAPPDATA%\AppWrap Studio</p></div>
         <label for="setup-desktop"><input type="checkbox" id="setup-desktop" checked> Create a desktop shortcut</label>
       </div>
       <div id="setup-progress" hidden>

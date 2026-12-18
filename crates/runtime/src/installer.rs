@@ -37,6 +37,7 @@ use crate::transaction::{self, IntegrationSnapshot};
 use crate::{backup_metadata, install_journal, migration};
 
 mod interactive_uninstall;
+mod retained_install;
 mod uninstall_progress;
 pub use interactive_uninstall::{registered_user_uninstall_target, InteractiveUninstallTarget};
 pub use uninstall_progress::UninstallProgress;
@@ -58,6 +59,17 @@ pub struct UninstallSummary {
     pub retained_state: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleanup_warnings: Vec<String>,
+    /// Local diagnostic only. An exported copy cannot authorize writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_removal: Option<RetainedRemovalEvidence>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedRemovalEvidence {
+    schema: u32,
+    package_archive_sha256: String,
+    location: serde_json::Value,
 }
 
 pub fn load_installer(
@@ -106,6 +118,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     let mut profiler = Profiler::default();
     profiler.start();
     validate_request(&request)?;
+    if request.retained_evidence.is_some() {
+        return retained_install::install(&request, sink);
+    }
     let mode = ExecutionMode::for_request(request.simulate);
     let dry_run = mode.is_dry_run();
     let executor = from_mode(mode);
@@ -173,7 +188,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     // --- Same-app CrimsonInstall adoption (explicit and verified) ----------
     // A package that declares [migration.crimson_install] may be the same
     // application as an existing CrimsonInstall installation. In that case
-    // the existing folder is adopted in place (scope, custom location,
+    // the supported default folder is adopted in place (scope,
     // data, associations and shortcuts are kept) instead of installing a
     // duplicate copy elsewhere. Nothing about the unknown-folder receipt
     // check is relaxed: rejected or absent candidates change nothing here.
@@ -191,12 +206,21 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             match migration::probe_crimson_install(executor.as_ref(), declaration) {
                 migration::CrimsonInstallProbe::NotFound => {}
                 migration::CrimsonInstallProbe::Present(candidate) => {
+                    migration::require_removable_adoption(
+                        &candidate,
+                        scope,
+                        &loaded.manifest.package.id,
+                        &loaded.manifest.package.version,
+                    )?;
                     if let Some(requested) = &request.install_root {
-                        if platform::normalize_image_path(requested)
-                            != platform::normalize_image_path(&candidate.install_dir)
-                        {
+                        if !matches_crimson_destination(
+                            requested,
+                            &candidate.install_dir,
+                            &loaded.manifest.package.id,
+                            &loaded.manifest.package.version,
+                        )? {
                             return Err(Error::Validation(format!(
-                                "this machine already has a CrimsonInstall installation of {} at {}. Re-run with --install-root {} to adopt it, or uninstall it first.",
+                                "this machine already has a CrimsonInstall installation of {} at {}. Choose that folder in Setup, or use --dir {} on the command line.",
                                 declaration.program_name,
                                 candidate.install_dir.display(),
                                 candidate.install_dir.display()
@@ -287,6 +311,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         &loaded.manifest.package.id,
         scope == InstallScope::PerMachine,
     )?;
+    retained_install::reject_pending(&paths)?;
     let mut health = HealthMonitor::default();
     health.start();
     install_journal::reject_linked_path(&paths.journal())?;
@@ -296,13 +321,39 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             .map_or((None, None), |(receipt, bytes)| {
                 (Some(receipt), Some(bytes))
             });
+    let legacy_registration = if let Some(candidate) = &migration_adoption {
+        if native_receipt.is_some() {
+            return Err(Error::Validation(
+                "Both a legacy installation and an AppWrap receipt exist. No migration was attempted.".into(),
+            ));
+        }
+        Some(crate::migration_registration::LegacyRegistration::capture(
+            candidate,
+            &loaded.manifest.package.id,
+        )?)
+    } else {
+        None
+    };
+    // A live legacy probe and captured registration, not a journal or an
+    // on-disk synthetic receipt, prove the predecessor of a rolled-back migration.
+    let verified_legacy_receipt = migration_adoption
+        .as_ref()
+        .map(|candidate| candidate.previous_receipt(&loaded.manifest.package.id));
     let previous_version = native_receipt
         .as_ref()
+        .or(verified_legacy_receipt.as_ref())
         .map(|receipt| receipt.version.clone());
-    let mut journal = install_journal::select_attempt(
-        InstallJournal::load(paths.journal())?,
-        &paths,
+    let existing_journal = InstallJournal::load(paths.journal())?;
+    let admission_receipt = install_journal::receipt_for_retry(
+        existing_journal.as_ref(),
         native_receipt.as_ref(),
+        verified_legacy_receipt.as_ref(),
+        request.resume,
+    );
+    let mut journal = install_journal::select_attempt(
+        existing_journal,
+        &paths,
+        admission_receipt,
         &loaded.manifest.package.id,
         &loaded.manifest.package.version,
         scope,
@@ -499,7 +550,11 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             scope,
             &shortcuts,
             &paths.state.join("ShortcutBackup"),
-            previous_receipt.clone(),
+            if legacy_registration.is_some() {
+                None
+            } else {
+                previous_receipt.clone()
+            },
         )
         .and_then(|snapshot| {
             snapshot.save(
@@ -553,6 +608,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
     let mut completed_actions = Vec::new();
     let mut receipt_committed = false;
+    let mut migration_receipt_bytes = None;
+    let mut installed_registration = None;
+    let mut registration_attempted = false;
     let result = (|| -> Result<InstallSummary> {
         let installed = install_files(
             executor.as_ref(),
@@ -630,7 +688,15 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             license_accepted: request.license_accepted
                 || !loaded.manifest.package.license.require_acceptance,
         };
+        if legacy_registration.is_some() {
+            migration_receipt_bytes =
+                Some(serde_json::to_vec_pretty(&receipt).map_err(Error::from)?);
+        }
+        registration_attempted = true;
         executor.register_arp(&receipt)?;
+        if let Some(legacy) = &legacy_registration {
+            installed_registration = Some(legacy.installed_entry()?);
+        }
         write_json_atomic(executor.as_ref(), &paths.receipt(), &receipt)?;
         receipt_committed = true;
         // The AppWrap entry is now registered and the receipt written. Only
@@ -639,6 +705,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         // here rolls the whole adoption back to the pre-migration backup;
         // the old copy and its uninstaller stay usable.
         if let Some(candidate) = &migration_adoption {
+            if let Some(legacy) = &legacy_registration {
+                legacy.unchanged()?;
+            }
             migration::finalize_adoption(executor.as_ref(), candidate, &paths.state, sink)?;
         }
         journal.stage = JournalStage::Complete;
@@ -722,6 +791,33 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 ) {
                     rollback_failures
                         .push(format!("rollback action '{}': {recovery}", action.name));
+                }
+            }
+        }
+        if let Some(legacy) = &legacy_registration {
+            if let Err(error) = legacy.restore() {
+                rollback_failures.push(format!(
+                    "restore exact CrimsonInstall registration: {error}"
+                ));
+            } else if registration_attempted {
+                if let Err(error) = legacy.remove_installed_entry(installed_registration.as_ref()) {
+                    rollback_failures.push(format!("remove failed AppWrap registration: {error}"));
+                } else if let Some(bytes) = &migration_receipt_bytes {
+                    let receipt = paths.receipt();
+                    let remove_owned_receipt = || -> Result<()> {
+                        install_journal::reject_linked_path(&receipt)?;
+                        match fs::read(&receipt) {
+                            Ok(current) if &current == bytes => executor.remove_file(&receipt),
+                            Ok(_) => Err(Error::Integrity(
+                                "The AppWrap receipt changed during migration; it was left untouched.".into(),
+                            )),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                            Err(error) => Err(error).context(&receipt),
+                        }
+                    };
+                    if let Err(error) = remove_owned_receipt() {
+                        rollback_failures.push(format!("remove failed AppWrap receipt: {error}"));
+                    }
                 }
             }
         }
@@ -1440,6 +1536,7 @@ fn uninstall_inner(
     }
     let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
     let _mutex = platform::acquire_instance_mutex(app_id, false)?;
+    retained_install::reject_pending(&paths)?;
     install_journal::reject_linked_path(&paths.receipt())?;
     let (receipt, receipt_bytes) = policy::load_validated_receipt_bytes(
         &paths.receipt(),
@@ -1447,7 +1544,9 @@ fn uninstall_inner(
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    if receipt.scope != scope.label() || receipt.install_root != paths.root {
+    if receipt.scope != scope.label()
+        || !migration::supports_owned_removal(scope, &receipt.install_root, &paths.root)
+    {
         return Err(Error::Validation(
             "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
         ));
@@ -1505,10 +1604,39 @@ fn uninstall_inner(
         Some(&selected),
     )?;
     let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
-    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory)?;
+    let mut retention = crate::uninstall_ownership::Retention {
+        directories: loaded
+            .manifest
+            .install
+            .retain_on_uninstall
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect(),
+        ..Default::default()
+    };
+    if let Some(adoption) = loaded
+        .manifest
+        .migration
+        .crimson_install
+        .as_ref()
+        .filter(|_| !retention.directories.is_empty())
+    {
+        retention.legacy_files = migration::retained_legacy_files(&paths, scope, adoption)?;
+    }
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory, &retention)?;
+    let preserved_user_entries = proof.retained;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
+    let retained_probe = (!executor.mode().is_dry_run() && !preserved_user_entries.is_empty())
+        .then(|| {
+            crate::retained_directory::RemovalObservation::begin(
+                &paths.root,
+                &receipt.install_root,
+                &preserved_user_entries,
+                &retention,
+            )
+        });
     // Unverified uninstall actions were refused above. No staging directory
     // is needed to remove the verified inventory.
     for shortcut in &loaded.manifest.install.shortcuts {
@@ -1574,13 +1702,39 @@ fn uninstall_inner(
         executor.remove_empty_dir(&directory)?;
     }
     executor.remove_arp(app_id, scope)?;
-    let (retained_state, cleanup_warnings) = cleanup_uninstall_state(
+    let (mut retained_state, mut cleanup_warnings) = cleanup_uninstall_state(
         executor.as_ref(),
         &paths,
         &reader,
         &receipt_identity,
         journal_identity.as_ref(),
     )?;
+    let retained_removal = match retained_probe.map(|probe| {
+        let probe = probe?;
+        for path in [paths.receipt(), paths.journal()] {
+            transaction::validate_no_links(&path)?;
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context(path),
+                Ok(_) => return Err(Error::Validation("Active installer state remains.".into())),
+            }
+        }
+        if !platform::user_arp_absent(app_id)? {
+            return Err(Error::Validation("Installed Apps entry remains.".into()));
+        }
+        Ok::<_, Error>(RetainedRemovalEvidence {
+            schema: 1,
+            package_archive_sha256: hex::encode(overlay.archive_hash),
+            location: probe.finish()?,
+        })
+    }) {
+        Some(Ok(evidence)) => Some(evidence),
+        Some(Err(error)) => {
+            cleanup_warnings.push(format!("Retained folder verification unavailable: {error}"));
+            None
+        }
+        None => None,
+    };
     for warning in &cleanup_warnings {
         sink.emit(InstallEvent::Log {
             level: "warning".into(),
@@ -1600,6 +1754,16 @@ fn uninstall_inner(
             )
         },
     });
+    if !preserved_user_entries.is_empty() {
+        sink.emit(InstallEvent::Log {
+            level: "info".into(),
+            message: format!(
+                "Kept user data and recovery files at {}.",
+                paths.root.display()
+            ),
+        });
+        retained_state.extend(preserved_user_entries);
+    }
     Ok(UninstallSummary {
         app_id: app_id.into(),
         version: receipt.version,
@@ -1609,6 +1773,7 @@ fn uninstall_inner(
         planned_actions: executor.planned_actions(),
         retained_state,
         cleanup_warnings,
+        retained_removal,
     })
 }
 
@@ -1663,6 +1828,7 @@ pub fn rollback_to(
     // Backups are copied back into the install root; secure them first.
     executor.secure_state(&paths)?;
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
+    retained_install::reject_pending(&paths)?;
     let source = paths.version_backup(target);
     install_journal::reject_linked_path(&source)?;
     if !source.is_dir() {
@@ -2023,6 +2189,49 @@ fn runtime_context() -> Result<RuntimeContext> {
         accent_color: accent,
         webview2_available: platform::webview2_available(),
     })
+}
+
+// The desktop wizard supplies the manifest destination as a template.
+// Compare the same resolved path that the normal install would use; the
+// preceding adoption check still independently binds the live default folder.
+fn matches_crimson_destination(
+    requested: &Path,
+    verified: &Path,
+    app_id: &str,
+    version: &Version,
+) -> Result<bool> {
+    let requested = appwrap_core::paths::expand_install_root(requested, app_id, version)?;
+    Ok(platform::normalize_image_path(&requested) == platform::normalize_image_path(verified))
+}
+
+#[cfg(test)]
+#[test]
+fn crimson_destination_uses_the_wizards_expanded_folder() {
+    let version = Version::parse("0.2.4").unwrap();
+    let root =
+        appwrap_core::paths::default_install_root(InstallScope::PerUser, "ChatJimmyTray", &version)
+            .unwrap();
+    for alias in [
+        Path::new("{localappdata}/Programs/ChatJimmyTray"),
+        Path::new("{localappdata}/Programs/{app.id}"),
+        root.as_path(),
+    ] {
+        assert!(matches_crimson_destination(alias, &root, "ChatJimmyTray", &version).unwrap());
+    }
+    assert!(!matches_crimson_destination(
+        Path::new("{localappdata}/Programs/AnotherApp"),
+        &root,
+        "ChatJimmyTray",
+        &version
+    )
+    .unwrap());
+    assert!(matches_crimson_destination(
+        Path::new("{wrong-root}/ChatJimmyTray"),
+        &root,
+        "ChatJimmyTray",
+        &version
+    )
+    .is_err());
 }
 
 fn validate_request(request: &InstallRequest) -> Result<()> {

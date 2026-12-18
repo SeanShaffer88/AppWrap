@@ -11,6 +11,10 @@ on:
         description: Full reviewed commit SHA of the selected branch
         type: string
         required: true
+      ribbon_preview:
+        description: Build a separate Ribbon Setup test artifact without publishing it
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       version:
@@ -214,6 +218,38 @@ jobs:
             ${{ runner.temp }}/appwrap-staged-assets/release-public-key.txt
             ${{ runner.temp }}/appwrap-staged-assets/release-verification.md
             ${{ runner.temp }}/appwrap-staged-assets/stage-receipt.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build Ribbon Setup for qualification only
+        if: github.event_name == 'workflow_dispatch' && inputs.ribbon_preview == true
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.reviewed.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msiDir = Join-Path $env:RUNNER_TEMP 'appwrap-msi-output'
+          $name = "AppWrap-v$env:RELEASE_VERSION-x64-Setup.msi"
+          $wix = Join-Path $env:RUNNER_TEMP 'appwrap-wix-tool/wix.exe'
+          $msiHash = (Get-FileHash -LiteralPath (Join-Path $msiDir $name)).Hash
+          $stagedHash = (Get-FileHash -LiteralPath (Join-Path "$env:RUNNER_TEMP/appwrap-staged-assets" $name)).Hash
+          if ($msiHash -cne $stagedHash) { throw 'Ribbon Setup must use the verified staged MSI.' }
+          $source = Join-Path $env:RUNNER_TEMP 'appwrap-msi-source'
+          python "$source/scripts/build_ribbon_setup.py" --source $env:GITHUB_SHA `
+            --msi-dir $msiDir --msi-sha256 $msiHash --wix $wix `
+            --wix-sha256 (Get-FileHash -LiteralPath $wix).Hash `
+            --target-dir "$env:GITHUB_WORKSPACE/target" `
+            --out-dir "$env:RUNNER_TEMP/appwrap-ribbon-preview"
+
+      - name: Upload Ribbon Setup test files
+        if: github.event_name == 'workflow_dispatch' && inputs.ribbon_preview == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: appwrap-ribbon-qualification-v${{ steps.reviewed.outputs.version }}
+          path: |
+            ${{ runner.temp }}/appwrap-ribbon-preview/AppWrap-v${{ steps.reviewed.outputs.version }}-x64-Ribbon-Setup.exe
+            ${{ runner.temp }}/appwrap-ribbon-preview/ribbon-receipt.json
           if-no-files-found: error
           retention-days: 14
 

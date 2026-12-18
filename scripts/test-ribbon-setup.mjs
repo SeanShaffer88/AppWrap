@@ -222,3 +222,12 @@ for (const code of [1602, 1603, 0, 1641, undefined]) {
     assert.match(get('heading').textContent, success ? /installed/ : code === 1602 ? /cancelled/ : /failed/);
   });
 }
+
+test('welcome identifies the setup, location, and current-user scope', async () => {
+  assert.match(markup, /class="setup-eyebrow">AppWrap Setup</);
+  assert.match(markup, /class="location-label">Install location</);
+  const { get, calls } = await fixture();
+  assert.match(get('status').textContent, /this Windows account only/);
+  assert.equal(get('install').disabled, false);
+  assert.deepEqual(calls.map(call => call.name), ['setup_identity']);
+});

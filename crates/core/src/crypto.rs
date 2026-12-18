@@ -73,6 +73,14 @@ mod dpapi {
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
     pub fn protect(data: &[u8]) -> Result<Vec<u8>> {
+        protect_with(data, None)
+    }
+
+    pub fn protect_with(data: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>> {
+        let entropy = entropy.map(|bytes| DataBlob {
+            cb_data: bytes.len() as u32,
+            pb_data: bytes.as_ptr() as *mut u8,
+        });
         let input = DataBlob {
             cb_data: data.len() as u32,
             pb_data: data.as_ptr() as *mut u8,
@@ -85,7 +93,7 @@ mod dpapi {
             CryptProtectData(
                 &input,
                 ptr::null(),
-                ptr::null(),
+                entropy.as_ref().map_or(ptr::null(), std::ptr::from_ref),
                 ptr::null_mut(),
                 ptr::null(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -94,7 +102,7 @@ mod dpapi {
         };
         if ok == 0 {
             return Err(Error::Crypto(
-                "Windows DPAPI failed to protect the signing key".into(),
+                "Windows DPAPI failed to protect current-user data".into(),
             ));
         }
         let bytes = unsafe {
@@ -107,6 +115,14 @@ mod dpapi {
     }
 
     pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
+        unprotect_with(data, None)
+    }
+
+    pub fn unprotect_with(data: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>> {
+        let entropy = entropy.map(|bytes| DataBlob {
+            cb_data: bytes.len() as u32,
+            pb_data: bytes.as_ptr() as *mut u8,
+        });
         let input = DataBlob {
             cb_data: data.len() as u32,
             pb_data: data.as_ptr() as *mut u8,
@@ -119,7 +135,7 @@ mod dpapi {
             CryptUnprotectData(
                 &input,
                 ptr::null_mut(),
-                ptr::null(),
+                entropy.as_ref().map_or(ptr::null(), std::ptr::from_ref),
                 ptr::null_mut(),
                 ptr::null(),
                 CRYPTPROTECT_UI_FORBIDDEN,
@@ -128,7 +144,8 @@ mod dpapi {
         };
         if ok == 0 {
             return Err(Error::Crypto(
-                "Windows DPAPI could not unprotect the signing key (wrong user or machine?)".into(),
+                "Windows DPAPI could not unprotect current-user data (wrong user or machine?)"
+                    .into(),
             ));
         }
         let bytes = unsafe {
@@ -139,6 +156,28 @@ mod dpapi {
         };
         Ok(bytes)
     }
+}
+
+/// Seal a local recovery record with Windows current-user DPAPI. This
+/// detects ordinary editing, not a malicious program running as that user.
+#[cfg(windows)]
+pub fn seal_retained_record(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return Err(Error::Crypto(
+            "Invalid retained recovery record length".into(),
+        ));
+    }
+    dpapi::protect_with(bytes, Some(b"appwrap-retained-recovery-v2"))
+}
+
+#[cfg(windows)]
+pub fn open_retained_record(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
+        return Err(Error::Crypto(
+            "Invalid retained recovery record length".into(),
+        ));
+    }
+    dpapi::unprotect_with(bytes, Some(b"appwrap-retained-recovery-v2"))
 }
 
 pub fn parse_signing_key(path: impl AsRef<Path>) -> Result<SigningKey> {

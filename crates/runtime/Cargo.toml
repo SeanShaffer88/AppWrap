@@ -18,7 +18,7 @@ thiserror.workspace = true
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-winreg.workspace = true
+winreg = { workspace = true, features = ["transactions"] }
 windows-sys.workspace = true
 appwrap-plugin-api.workspace = true
 
@@ -26,3 +26,6 @@ appwrap-plugin-api.workspace = true
 # Produces the sample installer binary: every run defaults to the
 # dry-run executor and cannot be talked back into live mode.
 demo-dry-run = []
+
+[dev-dependencies]
+appwrap-core = { workspace = true, features = ["retained-removal-pilot-tests"] }

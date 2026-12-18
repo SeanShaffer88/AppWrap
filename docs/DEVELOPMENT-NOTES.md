@@ -46,6 +46,21 @@ or `--target-dir $cache` to select the Cargo output directory.
 `ribbon-receipt.json` records the source revision, worktree state, tool and
 package identities, profile and wrapper hash. Review that hash separately.
 The builder does not sign, install, publish or qualify the executable.
+
+### Prepare the next download
+
+On a reviewed, unpublished commit, the manual staging workflow has an optional
+`ribbon_preview` check. It builds a separate qualification artifact from the
+exact staged MSI. It does not add the EXE to the published file list.
+
+List the verified Ribbon Setup first for interactive installation. Keep the
+plain MSI as a separate download for unattended installation. Use the same
+unchanged MSI inside and outside the launcher. Keep the PortableApps and
+Sample downloads separate.
+
+Before publication, record both SHA-256 values. Test the exact wrapper and
+MSI in a disposable Windows 11 x64 guest. Keep any untested case open.
+Do not add files to an existing tagged release to make this change.
 Run `node --test scripts/test-ribbon-setup.mjs` for UI contracts and use a
 disposable Windows account to verify real install, cancellation and removal.
 

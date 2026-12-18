@@ -27,6 +27,29 @@ When `require_acceptance = true` (the default), the runtime refuses to install u
 
 ## Installation
 
+For supported native per-user removal, a package can name user-owned
+folders in the signed install options:
+
+```toml
+[install]
+retain_on_uninstall = ["data"]
+```
+
+Use distinct top-level names with only ASCII letters, numbers, hyphens
+and underscores. Do not put package files in these folders. Uninstall
+keeps a declared folder without opening its contents and leaves the
+installation root in place when needed. It still refuses an undeclared
+entry, changed package file, or link that it encounters in its scan.
+For an opted-in CrimsonInstall migration, the matching migration record
+also identifies the two legacy recovery files to keep. The rule grants
+no permission to remove or overwrite user files.
+
+This does not authorize reinstall into an existing folder with no
+installation receipt. Do not delete the retained data to work around a
+refusal. Keep the existing distribution process until the supported
+reinstall path is verified.
+
+
 ```toml
 [install]
 default_scope = "per_user"       # per_user | per_machine
@@ -202,6 +225,13 @@ publisher = "Example Publisher"  # optional; must match install.json and the reg
 
 Anything missing, mismatched, or ambiguous is rejected with every reason listed, and the folder is never adopted or overwritten — the unknown-folder receipt check is not relaxed. A rejected migration behaves exactly like a fresh install of the package.
 
-On a verified match the existing folder becomes the install root: scope, user-chosen location, data, associations, Run entries, and shortcuts are kept; the payload is upgraded in place with a full pre-install backup; and only after the AppWrap receipt and Apps & Features entry are registered does the migration retire the CrimsonInstall entry. `Uninstall.exe` is renamed aside (never deleted) and `install.json` is left untouched — a verbatim copy is kept in the `crimson-migration-backup.json` audit record in the state directory, along with the captured registry values, so the pre-migration registration can be inspected or restored. The legacy Start Menu "Uninstall <name>" shortcut (whose target moved) is removed; main-program shortcuts stay.
+A verified match is not enough if AppWrap cannot remove it. The current
+adoption gate accepts only the exact default per-user folder for the AppWrap
+package ID. For example, use package ID `ChatJimmyTray` to match the existing
+`%LOCALAPPDATA%/Programs/ChatJimmyTray` folder. It refuses a different
+path or all-users scope before changing the installation. Do not change
+an already deployed AppWrap package ID to bypass this check.
+
+On a verified, supported match the existing folder becomes the install root: scope, install location, data, associations, Run entries, and shortcuts are kept; the payload is upgraded in place with a full pre-install backup; and only after the AppWrap receipt and Apps & Features entry are registered does the migration retire the CrimsonInstall entry. `Uninstall.exe` is renamed aside (never deleted) and `install.json` is left untouched — a verbatim copy is kept in the `crimson-migration-backup.json` audit record in the state directory, along with the captured registry values, so the pre-migration registration can be inspected or restored. The legacy Start Menu "Uninstall <name>" shortcut (whose target moved) is removed; main-program shortcuts stay.
 
 A failure before finalize rolls the whole adoption back to the pre-migration backup; a failure inside finalize compensates in reverse order (uninstaller renamed back, shortcut restored from its saved binary copy, uninstall key values rewritten from the audit record) and reports whatever it could not restore explicitly. The CrimsonInstall Apps & Features entry is deleted only after everything else in finalize has succeeded. Use `appwrap --cli migrate <installer.exe>` to preview the verification without installing.

@@ -271,6 +271,78 @@ impl ArchiveReader {
         Ok(output)
     }
 
+    /// Copy one verified file into a caller-owned writer without allocating
+    /// the entire file or opening any destination. The caller must first
+    /// authenticate the package and must discard the output on any error.
+    pub fn copy_file_verified(
+        &mut self,
+        path: &str,
+        cipher: Option<&ArchiveCipher>,
+        expected_size: u64,
+        expected_hash: [u8; 32],
+        output: &mut impl Write,
+    ) -> Result<()> {
+        const MAX_PLAIN_CHUNK: u32 = 16 * 1024 * 1024;
+        const MAX_STORED_CHUNK: u32 = 17 * 1024 * 1024;
+        const MAX_CHUNKS: usize = 16_384;
+        let mut chunks = Vec::new();
+        for entry in self
+            .metadata
+            .entries
+            .iter()
+            .filter(|entry| entry.path == path)
+        {
+            if chunks.len() == MAX_CHUNKS {
+                return Err(Error::Format("verified stream has too many chunks".into()));
+            }
+            chunks.push(entry);
+        }
+        chunks.sort_unstable_by_key(|entry| entry.chunk_index);
+        let count = chunks.len();
+        let mut size = 0u64;
+        for (index, entry) in chunks.iter().enumerate() {
+            if entry.chunk_index as usize != index
+                || entry.chunk_count as usize != count
+                || entry.full_size != expected_size
+                || entry.file_hash != expected_hash
+                || entry.original_size > MAX_PLAIN_CHUNK
+                || entry.stored_size > MAX_STORED_CHUNK
+                || (entry.original_size == 0 && (count != 1 || expected_size != 0))
+                || entry
+                    .offset
+                    .checked_add(u64::from(entry.stored_size))
+                    .is_none_or(|end| end > self.metadata.payload_len)
+                || self.payload_offset.checked_add(entry.offset).is_none()
+            {
+                return Err(Error::Integrity(format!(
+                    "invalid verified stream layout for '{path}'"
+                )));
+            }
+            size = size
+                .checked_add(u64::from(entry.original_size))
+                .ok_or_else(|| Error::Integrity("verified stream size overflow".into()))?;
+        }
+        if chunks.is_empty() || size != expected_size {
+            return Err(Error::Integrity(format!(
+                "verified stream size mismatch for '{path}'"
+            )));
+        }
+        let mut hasher = Sha256::new();
+        for entry in chunks {
+            let plain = read_entry_bounded(&mut self.file, self.payload_offset, entry, cipher)?;
+            hasher.update(&plain);
+            output
+                .write_all(&plain)
+                .context("write verified archive stream")?;
+        }
+        if <[u8; 32]>::from(hasher.finalize()) != expected_hash {
+            return Err(Error::Integrity(format!(
+                "verified stream hash mismatch for '{path}'"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn verify_file(&self, path: &str, cipher: Option<&ArchiveCipher>) -> Result<()> {
         let entries = self.grouped_entries();
         let chunks = entries
@@ -486,6 +558,55 @@ fn read_entry_with(
     if plain.len() != entry.original_size as usize || sha256(&plain) != entry.hash {
         return Err(Error::Integrity(format!(
             "chunk hash mismatch for '{}' #{}",
+            entry.path, entry.chunk_index
+        )));
+    }
+    Ok(plain)
+}
+
+/// Called only after the caller bounds compressed and plain chunk sizes.
+fn read_entry_bounded(
+    file: &mut File,
+    payload_offset: u64,
+    entry: &ArchiveEntry,
+    cipher: Option<&ArchiveCipher>,
+) -> Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(payload_offset + entry.offset))
+        .context("seek verified archive chunk")?;
+    let mut stored = vec![0u8; entry.stored_size as usize];
+    file.read_exact(&mut stored)
+        .context("read verified archive chunk")?;
+    let compressed = if entry.encrypted {
+        cipher
+            .ok_or_else(|| {
+                Error::Crypto("hardware-bound payload requires this device's key".into())
+            })?
+            .decrypt(&stored, entry)?
+    } else {
+        stored
+    };
+    let bounded_size = entry.original_size as usize;
+    let plain = match entry.codec {
+        Codec::None => compressed,
+        Codec::Lz4 => lz4_flex::block::decompress(&compressed, bounded_size)
+            .map_err(|error| Error::Format(format!("lz4 decode failed: {error}")))?,
+        Codec::Zstd => {
+            let mut decoder = zstd::stream::read::Decoder::new(compressed.as_slice())
+                .context("open verified zstd chunk")?;
+            decoder
+                .window_log_max(24)
+                .context("limit verified zstd window")?;
+            let mut plain = Vec::with_capacity(bounded_size);
+            decoder
+                .take(bounded_size as u64 + 1)
+                .read_to_end(&mut plain)
+                .context("decode bounded verified zstd chunk")?;
+            plain
+        }
+    };
+    if plain.len() != bounded_size || sha256(&plain) != entry.hash {
+        return Err(Error::Integrity(format!(
+            "verified chunk hash mismatch for '{}' #{}",
             entry.path, entry.chunk_index
         )));
     }
@@ -1241,7 +1362,59 @@ mod tests {
             writer.add_file(&source, "Demo.exe").unwrap();
             let archive = temp.path().join("test.awpkg");
             writer.finish(&manifest(), &archive).unwrap();
-            let reader = ArchiveReader::open(&archive).unwrap();
+            let mut reader = ArchiveReader::open(&archive).unwrap();
+            let expected = std::fs::read(&source).unwrap();
+            let expected_hash = sha256(&expected);
+            let mut streamed = Vec::new();
+            reader
+                .copy_file_verified(
+                    "Demo.exe",
+                    None,
+                    expected.len() as u64,
+                    expected_hash,
+                    &mut streamed,
+                )
+                .unwrap();
+            assert_eq!(streamed, expected);
+
+            let mut untouched = Vec::new();
+            assert!(reader
+                .copy_file_verified(
+                    "Demo.exe",
+                    None,
+                    expected.len() as u64,
+                    [0; 32],
+                    &mut untouched
+                )
+                .is_err());
+            let original_size = reader.metadata.entries[1].original_size;
+            reader.metadata.entries[1].original_size = 16 * 1024 * 1024 + 1;
+            assert!(reader
+                .copy_file_verified(
+                    "Demo.exe",
+                    None,
+                    expected.len() as u64,
+                    expected_hash,
+                    &mut untouched
+                )
+                .is_err());
+            reader.metadata.entries[1].original_size = original_size;
+            let original_index = reader.metadata.entries[1].chunk_index;
+            reader.metadata.entries[1].chunk_index = reader.metadata.entries[0].chunk_index;
+            assert!(reader
+                .copy_file_verified(
+                    "Demo.exe",
+                    None,
+                    expected.len() as u64,
+                    expected_hash,
+                    &mut untouched
+                )
+                .is_err());
+            reader.metadata.entries[1].chunk_index = original_index;
+            assert!(
+                untouched.is_empty(),
+                "invalid inventory must not write a byte"
+            );
             reader.verify(None, None).unwrap();
             let output = temp.path().join("out");
             reader.extract(&output, None, |_| true, None).unwrap();

@@ -16,6 +16,9 @@ pub mod portability_analysis;
 pub mod preview;
 pub mod profiler;
 pub mod recommend;
+#[cfg(any(test, feature = "retained-removal-pilot-tests"))]
+#[doc(hidden)]
+pub mod retained_removal_record;
 pub mod studio_project;
 pub mod telemetry;
 pub mod theme;

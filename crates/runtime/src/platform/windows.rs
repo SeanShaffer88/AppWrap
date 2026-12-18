@@ -1166,6 +1166,103 @@ pub fn remove_arp(app_id: &str, scope: InstallScope) -> Result<()> {
     Ok(())
 }
 
+/// Check the entire per-user entry, not just an optional registry value.
+pub(crate) fn user_arp_absent(app_id: &str) -> Result<bool> {
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{app_id}");
+    match root.open_subkey(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(registry_error(error)),
+    }
+}
+
+/// Publish a completely formed per-user entry, or leave the previous key alone.
+pub(crate) fn create_retained_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<()> {
+    finish_retained_arp(receipt, None, false)
+}
+
+pub(crate) fn finish_retained_arp(
+    receipt: &appwrap_core::journal::InstallReceipt,
+    operation: Option<&str>,
+    allow_existing: bool,
+) -> Result<()> {
+    use winreg::enums::REG_CREATED_NEW_KEY;
+    use winreg::transaction::Transaction;
+    use winreg::types::ToRegValue;
+
+    let transaction = Transaction::new().map_err(registry_error)?;
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let parent = root
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_READ | KEY_WRITE,
+        )
+        .map_err(registry_error)?;
+    {
+        let (key, disposition) = parent
+            .create_subkey_transacted(&receipt.app_id, &transaction)
+            .map_err(registry_error)?;
+        let command = format!(
+            r#""{}" --cli uninstall --app-id {} --silent"#,
+            receipt.uninstaller.display(),
+            receipt.app_id
+        );
+        let mut expected = [
+            ("DisplayName", receipt.name.to_reg_value()),
+            ("DisplayVersion", receipt.version.to_string().to_reg_value()),
+            ("Publisher", receipt.publisher.to_reg_value()),
+            (
+                "InstallLocation",
+                receipt
+                    .install_root
+                    .to_string_lossy()
+                    .into_owned()
+                    .to_reg_value(),
+            ),
+            ("UninstallString", command.to_reg_value()),
+            ("QuietUninstallString", command.to_reg_value()),
+            (
+                "EstimatedSize",
+                ((receipt.estimated_size / 1024).min(u32::MAX as u64) as u32).to_reg_value(),
+            ),
+            ("NoModify", 1u32.to_reg_value()),
+            ("NoRepair", 1u32.to_reg_value()),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+        if let Some(operation) = operation {
+            expected.insert(
+                "AppWrapRetainedOperation",
+                operation.to_string().to_reg_value(),
+            );
+        }
+        if disposition == REG_CREATED_NEW_KEY {
+            for (name, value) in expected {
+                key.set_raw_value(name, &value).map_err(registry_error)?;
+            }
+        } else {
+            // A resumed commit may recognize only its own complete raw state.
+            // Never repair, replace, or delete a key with unexpected values.
+            if !allow_existing
+                || operation.is_none()
+                || key.enum_keys().next().is_some()
+                || key.enum_values().take(expected.len() + 1).count() != expected.len()
+            {
+                return Err(Error::Validation(
+                    "A Windows entry already exists. It was not changed.".into(),
+                ));
+            }
+            for (name, value) in expected {
+                if key.get_raw_value(name).map_err(registry_error)? != value {
+                    return Err(Error::Validation("The existing Windows entry does not match this reinstall. It was not changed.".into()));
+                }
+            }
+        }
+    }
+    transaction.commit().map_err(registry_error)
+}
+
 pub fn launch_application(
     root: &Path,
     executable: &str,

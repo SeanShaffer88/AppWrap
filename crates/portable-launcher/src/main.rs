@@ -337,7 +337,7 @@ fn cleanup_ephemeral(data: &std::path::Path) -> std::io::Result<()> {
         "AppData/Roaming/Temp",
     ] {
         let path = data.join(relative);
-        match fs::remove_dir_all(&path) {
+        match remove_ephemeral_dir_with_backoff(|| fs::remove_dir_all(&path), std::thread::sleep) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -363,6 +363,35 @@ fn cleanup_ephemeral(data: &std::path::Path) -> std::io::Result<()> {
         &data.join("portable-launcher.log"),
         "portable session cleanup complete",
     )
+}
+
+// A just-closed WebView can still hold its profile or temp files after the
+// owning job is stopped. Retry only these package-local, disposable paths.
+// The caller holds the session mutex; another launch cannot enter mid-cleanup.
+#[cfg(any(windows, test))]
+fn remove_ephemeral_dir_with_backoff(
+    mut remove: impl FnMut() -> std::io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    const DELAYS_MS: [u64; 7] = [25, 50, 100, 200, 400, 600, 625];
+
+    for delay in DELAYS_MS.into_iter().map(Some).chain([None]) {
+        match remove() {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            // Windows ERROR_SHARING_VIOLATION or ERROR_LOCK_VIOLATION.
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+                if let Some(delay_ms) = delay {
+                    sleep(std::time::Duration::from_millis(delay_ms));
+                } else {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("the final removal attempt always returns");
 }
 
 #[cfg(any(windows, test))]
@@ -477,6 +506,77 @@ mod profile_tests {
         ));
         fs::create_dir(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn cleanup_retries_closed_webview_locks_then_stops() {
+        let mut attempts = 0;
+        let mut slept = Vec::new();
+        remove_ephemeral_dir_with_backoff(
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Err(std::io::Error::from_raw_os_error(32)),
+                    2 => Err(std::io::Error::from_raw_os_error(33)),
+                    _ => Ok(()),
+                }
+            },
+            |delay| slept.push(delay.as_millis()),
+        )
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert_eq!(slept, [25, 50]);
+
+        let mut budget = 0;
+        let blocked = remove_ephemeral_dir_with_backoff(
+            || Err(std::io::Error::from_raw_os_error(32)),
+            |delay| budget += delay.as_millis(),
+        )
+        .unwrap_err();
+        assert_eq!(blocked.raw_os_error(), Some(32));
+        assert_eq!(budget, 2000);
+
+        let permanent = remove_ephemeral_dir_with_backoff(
+            || {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "not a lock",
+                ))
+            },
+            |_| panic!("permanent failure must not be retried"),
+        )
+        .unwrap_err();
+        assert_eq!(permanent.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleanup_recovers_a_real_windows_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = root();
+        let cache = root.join("WebView2");
+        fs::create_dir_all(&cache).unwrap();
+        let file = cache.join("locked.tmp");
+        fs::write(&file, "disposable").unwrap();
+        let mut lock = Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1) // FILE_SHARE_READ, no delete sharing
+                .open(&file)
+                .unwrap(),
+        );
+        let mut retries = 0;
+        remove_ephemeral_dir_with_backoff(
+            || fs::remove_dir_all(&cache),
+            |_| {
+                retries += 1;
+                drop(lock.take());
+            },
+        )
+        .unwrap();
+        assert_eq!(retries, 1);
+        assert!(!cache.exists());
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

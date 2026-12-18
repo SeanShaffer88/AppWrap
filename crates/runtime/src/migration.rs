@@ -130,6 +130,59 @@ impl CrimsonInstallCandidate {
     }
 }
 
+/// The uninstaller can prove ownership only for the exact default per-user
+/// root. Use the same predicate here and in uninstall. A recognized legacy
+/// package is not necessarily safe to adopt.
+pub(crate) fn supports_owned_removal(
+    scope: InstallScope,
+    installed: &Path,
+    expected: &Path,
+) -> bool {
+    scope == InstallScope::PerUser && installed == expected
+}
+
+/// Refuse a legacy cutover before it makes an installation this version
+/// cannot remove. Do not redirect either path, edit identifiers, or treat
+/// a recognized but unsupported predecessor as a new install.
+pub fn require_removable_adoption(
+    candidate: &CrimsonInstallCandidate,
+    scope: InstallScope,
+    app_id: &str,
+    version: &Version,
+) -> Result<()> {
+    let expected = appwrap_core::paths::default_install_root(scope, app_id, version)?;
+    if scope != candidate.scope()
+        || !supports_owned_removal(scope, &candidate.install_dir, &expected)
+    {
+        return Err(Error::Validation(
+            "This CrimsonInstall copy cannot be adopted safely: AppWrap cannot uninstall it at its current path or scope. No installation changes were made.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn adoption_removal_requires_exact_per_user_root() {
+    let expected = Path::new(r"C:\Users\Lab\AppData\Local\Programs\ChatJimmyTray");
+    let other = Path::new(r"C:\Users\Lab\AppData\Local\Programs\chatjimmy-tray");
+    assert!(supports_owned_removal(
+        InstallScope::PerUser,
+        expected,
+        expected
+    ));
+    assert!(!supports_owned_removal(
+        InstallScope::PerUser,
+        expected,
+        other
+    ));
+    assert!(!supports_owned_removal(
+        InstallScope::PerMachine,
+        expected,
+        expected
+    ));
+}
+
 /// Human-readable preview of what adoption will do; shown before anything
 /// changes, and serialized as `--json` output for scripting.
 #[derive(Debug, Clone, Serialize)]
@@ -167,7 +220,7 @@ impl CrimsonInstallCandidate {
                     self.install_dir.display()
                 ),
                 "All files and data stored in the install folder".into(),
-                "Desktop and Start Menu shortcuts for the main program".into(),
+                "Existing main program shortcuts are kept. An old Start Menu shortcut can remain after uninstall. Remove it manually only if you recognize it.".into(),
                 "The Start-at-login entry (HKCU Run), if one exists".into(),
                 "File associations and Open With registration".into(),
                 "Component selection recorded by the CrimsonInstall installer".into(),
@@ -503,7 +556,7 @@ pub fn probe_crimson_install(
 /// changed, so the pre-migration CrimsonInstall registration can be
 /// inspected (or fully restored) afterwards — by a person, or by
 /// `finalize_adoption` itself when it compensates a failed migration.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrationBackup {
     pub taken_at: u64,
     pub install_dir: PathBuf,
@@ -517,6 +570,62 @@ pub struct MigrationBackup {
     /// copy exists so a person can recover or diff it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_json: Option<String>,
+}
+
+/// The audit marker permits keeping only the two named legacy files. It
+/// supplies no authority to change them or remove any other entry.
+pub(crate) fn retained_legacy_files(
+    paths: &appwrap_core::paths::InstallPaths,
+    scope: InstallScope,
+    adoption: &CrimsonInstallAdoption,
+) -> Result<std::collections::BTreeSet<String>> {
+    use appwrap_core::error::IoContext;
+    use std::{fs::OpenOptions, io::Read, os::windows::fs::OpenOptionsExt};
+    const LIMIT: u64 = 256 * 1024;
+    let audit = paths.state.join("crimson-migration-backup.json");
+    let file = match OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .custom_flags(0x0020_0000)
+        .open(&audit)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e).context(&audit),
+    };
+    let metadata = file.metadata().context(&audit)?;
+    if !metadata.is_file() || crate::uninstall_ownership::is_reparse(&metadata) {
+        return Err(Error::Validation(
+            "The legacy migration record is not a regular file.".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .context(&audit)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Error::Validation(
+            "The legacy migration record is too large.".into(),
+        ));
+    }
+    let backup: MigrationBackup = serde_json::from_slice(&bytes)?;
+    let key = format!("{UNINSTALL_BASE_USER}\\{}", adoption.program_name);
+    if scope != InstallScope::PerUser
+        || backup.scope != scope.label()
+        || backup.install_dir != paths.root
+        || !backup.uninstall_key.eq_ignore_ascii_case(&key)
+        || backup.taken_at == 0
+        || backup.install_json.is_none()
+    {
+        return Err(Error::Validation(
+            "The legacy migration record does not match this installation.".into(),
+        ));
+    }
+    Ok([
+        "install.json".to_owned(),
+        format!("uninstall.exe.crimsoninstall-migrated-{}", backup.taken_at),
+    ]
+    .into())
 }
 
 /// Finalize adoption after the AppWrap receipt and Apps & Features entry
@@ -721,6 +830,17 @@ mod tests {
             start_menu_shortcut: true,
             autostart: false,
         }
+    }
+
+    #[test]
+    fn adoption_preview_warns_that_legacy_app_shortcuts_are_preserved() {
+        let preview = test_candidate().preview();
+        assert!(preview.keeps.iter().any(|entry| {
+            entry.contains("Start Menu shortcut can remain after uninstall")
+                && entry.contains("only if you recognize it")
+        }));
+        assert_eq!(preview.removes.len(), 1);
+        assert!(preview.removes[0].contains("'Uninstall TrayNote.lnk'"));
     }
 
     fn test_executor() -> Box<dyn InstallerExecutor> {
