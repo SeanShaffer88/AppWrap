@@ -294,3 +294,6 @@ body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .
 #setup-wizard #paf-build { display: none; }
 
 body[data-mode="compiler"] .menu-popup { max-inline-size: min(30rem, calc(100vw - 8px)); min-inline-size: min(250px, calc(100vw - 8px)); }
+
+#paf-footer-status { flex: 0 1 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#paf-footer-status[hidden] { display: none; }

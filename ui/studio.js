@@ -1274,8 +1274,16 @@
     draft.dispatchEvent(new Event('input', {bubbles:true}));
     $('paf-readiness-status').textContent = 'Launcher draft updated. Validate format and paths before building.';
   }
+  function setPafFooter(text, details = '') {
+    const node = $('paf-footer-status');
+    if (!node) return;
+    node.textContent = text;
+    node.title = details || text;
+    node.hidden = !text;
+  }
   function clearPafCheck(message = 'Settings changed. Validate the PortableApps format again.') {
     pafCheck++;
+    setPafFooter('');
     $('paf-readiness-status').textContent = message;
     $('paf-appinfo-preview').textContent = 'Read Source Settings or Validate PortableApps Format to see the configuration.';
     $('paf-validation-issues').replaceChildren();
@@ -1373,6 +1381,7 @@
     const node = $('paf-readiness-status');
     const config = portableConfiguration();
     node.textContent = 'Validating PortableApps format and local paths. No tools are run.';
+    setPafFooter('PAF: checking format');
     try {
       const request = portableRequest(config);
       const result = await invoke('portable_format_validate', { request });
@@ -1381,7 +1390,10 @@
       $('paf-appinfo-preview').textContent = result.appInfoIni || 'No effective appinfo.ini was produced.';
       node.textContent = result.valid ? 'Format and path checks passed. Build tools and runtime portability were not checked.' :
         'PortableApps format validation found issues. Review the list before building.';
-    } catch (error) { if (stamp === pafCheck) node.textContent = 'Validation unavailable: ' + errorMessage(error); }
+      setPafFooter(result.valid ? 'PAF: format checks passed' : 'PAF: review format issues');
+    } catch (error) {
+      if (stamp === pafCheck) { node.textContent = 'Validation unavailable: ' + errorMessage(error); setPafFooter('PAF: format check unavailable'); }
+    }
   }
   async function checkPortableReadiness() {
     if (state.busy) return;
@@ -1445,6 +1457,7 @@
       if (expectedOutputs.length && !await confirmPortableReplacement(expectedOutputs)) {
         studio.workspace?.stage(null, 'Build cancelled');
         node.textContent = 'Build cancelled. No compiler was started.';
+        setPafFooter('PAF: build cancelled');
         $('build-state').textContent = 'Cancelled'; $('build-state').className = 'status-pill';
         $('build-stage').textContent = 'No compiler was started.';
         $('build-result').innerHTML = '<div class="empty-state"><h2>Build cancelled</h2><p>No compiler was started.</p></div>';
@@ -1470,7 +1483,10 @@
       $('build-state').textContent = 'Complete'; $('build-state').className = 'status-pill good';
       $('build-stage').textContent = 'Portable build finished.';
       $('build-progress').value = 100;
+      for (const item of result.outputs) appendLog(item.path + ' · SHA-256 ' + item.sha256);
       appendLog('Build returned ' + result.outputs.length + ' recorded file identities.');
+      const paf = result.outputs.find(item => pathKey(item.path) === pathKey(portable.output));
+      if (paf) setPafFooter('PAF: ' + paf.sha256.slice(0,12) + '…', paf.path + ' · SHA-256 ' + paf.sha256);
       toast(`${mode === 'both' ? 'Setup + PAF' : 'PAF'} build completed.`);
     } catch (error) {
       studio.workspace?.stage(null, 'Build failed');

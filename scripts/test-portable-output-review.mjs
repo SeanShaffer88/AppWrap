@@ -29,7 +29,7 @@ async function scenario(options = {}) {
     resetBuildReport() { log.length = 0; artifacts = []; },
     appendLog: (message) => log.push(message),
     renderBuildArtifacts(outputs, note, portable) { artifacts = { outputs, note, portable }; },
-    pafCheck: 0, state, studio, $: (id) => id === 'paf-readiness-status' ? node : {}, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
+    pafCheck: 0, setPafFooter() {}, state, studio, $: (id) => id === 'paf-readiness-status' ? node : {}, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
     portableConfiguration: () => ({ ...config }), compileRequest: () => ({ ...setupDraft }),
     errorMessage: (error) => error.message, toast: (text) => notices.push(text),
     confirmPortableReplacement: async (actual) => {
