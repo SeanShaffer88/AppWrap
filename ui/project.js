@@ -58,7 +58,10 @@
   // which local compilers to execute and supply the hashes that authorize them.
   function portableProjectData(value) {
     const fields = ['outputMode', 'sourceRoot', 'appIcon', 'pngIcons', 'leftPane',
-      'installerIcon', 'output', 'launcherIni', 'installerIni'];
+      'installerIcon', 'output', 'launcherIni', 'installerIni',
+      'appId', 'displayVersion', 'packageVersion', 'name', 'publisher', 'homepage',
+      'category', 'language', 'launcherExe', 'licenseShareable', 'licenseOpenSource',
+      'licenseFreeware', 'licenseCommercialUse'];
     return Object.fromEntries(fields.filter((key) => typeof value?.[key] === 'string')
       .map((key) => [key, value[key]]));
   }

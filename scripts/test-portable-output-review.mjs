@@ -4,19 +4,19 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../ui/studio.js', import.meta.url), 'utf8');
-const start = source.indexOf('  async function buildPortable() {');
+const start = source.indexOf('  function portableRequest(');
 const end = source.indexOf('  function confirmPortableReplacement(', start);
 assert.ok(start >= 0 && end > start, 'canonical portable build function must exist');
 const buildSource = source.slice(start, end);
 const hash = 'a'.repeat(64);
 async function scenario(options = {}) {
   const config = {
-    output: 'C:/owned/App.paf.exe', sourceRoot: 'C:/owned/source', pngIcons: '',
+    output: 'C:/owned/App.paf.exe', name: 'Fixture on USB', sourceRoot: 'C:/owned/source', pngIcons: '',
     toolPins: options.noPins ? '' : JSON.stringify({ installerToolchain: { root: 'C:/owned/local-tools' } }),
     launcherIni: options.needsLauncher ? '[Launch]' : '',
   };
   const setupDraft = { manifestText: 'definition', format: 'toml', output: 'C:/owned/Setup.exe', runtimeTemplate: '', signingKey: 'C:/owned/key', keyId: 'release', hardwareId: null };
-  const paths = [config.output, `${config.output}.build.json`, setupDraft.output, `${setupDraft.output}.build.json`];
+  const paths = [config.output, config.output + '.build.json', ...(options.onlyPaf ? [] : [setupDraft.output, setupDraft.output + '.build.json'])];
   const identities = paths.map((path) => ({ path, bytes: 42, sha256: hash }));
   const state = { busy: false, manifest: { package: { id: 'fixture', version: '1.0.0' } } };
   const studio = { portableMode: 'both' };
@@ -29,7 +29,7 @@ async function scenario(options = {}) {
     resetBuildReport() { log.length = 0; artifacts = []; },
     appendLog: (message) => log.push(message),
     renderBuildArtifacts(outputs, note, portable) { artifacts = { outputs, note, portable }; },
-    state, studio, $: (id) => id === 'paf-readiness-status' ? node : {}, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
+    pafCheck: 0, state, studio, $: (id) => id === 'paf-readiness-status' ? node : {}, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
     portableConfiguration: () => ({ ...config }), compileRequest: () => ({ ...setupDraft }),
     errorMessage: (error) => error.message, toast: (text) => notices.push(text),
     confirmPortableReplacement: async (actual) => {
@@ -45,14 +45,16 @@ async function scenario(options = {}) {
         return options.invalidReview ? ['not an identity'] : identities;
       }
       assert.equal(command, 'build_portable');
+      assert.equal(request.request.portable.metadata.name, 'Fixture on USB');
       assert.equal(JSON.stringify(request.request.expectedOutputs), JSON.stringify(identities));
-      assert.equal(request.request.setup.manifestText, 'definition');
+      if (options.onlyPaf) assert.equal(request.request.setup, null);
+      else assert.equal(request.request.setup.manifestText, 'definition');
       if (options.buildFailure) throw new Error('recoveryRequired: retained backup');
       return { outputs: options.invalidResult ? [identities[0], identities[0], identities[0], identities[0]] : identities };
     },
   };
   const build = vm.runInNewContext(`(() => { ${buildSource}; return buildPortable; })()`, context);
-  await build();
+  await build(options.onlyPaf ? "paf" : undefined);
   assert.equal(state.busy, false, 'busy must always release');
   return { calls, text: node.textContent, notices, artifacts, log };
 }
@@ -85,4 +87,8 @@ for (const options of [{ noPins: true }, { needsLauncher: true }]) {
   assert.equal(result.calls.length, 0);
   assert.match(result.text, /trusted local Installer pins/);
 }
-console.log('Portable output review: 9 scenarios passed (no native execution).');
+const onlyPaf = await scenario({onlyPaf:true});
+assert.equal(onlyPaf.artifacts.outputs.length, 2);
+assert.match(onlyPaf.text, /PAF built/);
+assert.doesNotMatch(onlyPaf.text, /Setup \+ PAF/);
+console.log('Portable output review: 10 scenarios passed (no native execution).');

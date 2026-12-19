@@ -153,7 +153,7 @@ body[data-setup-wizard] #compiler-view .wizard-body { grid-column: 2; }
 .studio-welcome-illustration svg { width: 39px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .studio-welcome-body h3 { font-size: 22px; line-height: 1.15; margin: 4px 0 9px; }
 .studio-welcome-body p { margin-bottom: 9px; }
-@media (max-height: 440px) { .studio-rail-button { min-height: 37px; } }
+@media (max-height: 560px) { .studio-rail-button { min-height: 37px; } }
 @media (max-height: 355px) { .studio-rail { overflow-y: auto; scrollbar-width: thin; } }
 @media (max-width: 540px) {
   .studio-view-label { display: none; }
@@ -267,3 +267,30 @@ body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .
 body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .setup-wizard-finish, #source-tree)::-webkit-scrollbar { width: 9px; height: 9px; }
 body[data-mode="compiler"] :is(#compiler-view .tab-pages, .setup-wizard-pages, .setup-wizard-finish, #source-tree)::-webkit-scrollbar-thumb { background: var(--border-strong); }
 .quick-review-summary { overflow-wrap: anywhere; }
+
+/* The portable page uses the same card rhythm as Files. */
+#portableapps-step .files-workspace { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+#portableapps-step :is(.source-panel, .file-options-card) { min-height: 0; }
+.paf-form .paf-details { margin-top: 12px; }
+.paf-form fieldset { margin: 0; }
+.paf-form .paf-actions { flex-wrap: wrap; }
+.paf-inspector .info-rows dd { min-inline-size: 0; overflow-wrap: anywhere; }
+.paf-inspector .advanced-options { margin-top: 12px; }
+.paf-validation-list:empty { display: none; }
+.paf-validation-list { padding-inline-start: 22px; margin-block: 10px 0; }
+.paf-validation-list li { overflow-wrap: anywhere; margin-block-end: 5px; }
+@container editor (max-width: 780px) {
+  #portableapps-step .files-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 860px) { #setup-wizard #portableapps-step .files-workspace { grid-template-columns: minmax(0, 1fr); } }
+
+/* Optional editor pages can be opened from the longer wizard without
+   adding mandatory stages to the setup flow. */
+.full-optional-tools { display: none; }
+#setup-wizard[data-flow="detailed"] .full-optional-tools { display: block; }
+#registry-config-source { display: block; width: 100%; resize: vertical; font-family: ui-monospace, monospace; }
+#registry-config-summary { overflow-wrap: anywhere; }
+
+#setup-wizard #paf-build { display: none; }
+
+body[data-mode="compiler"] .menu-popup { max-inline-size: min(30rem, calc(100vw - 8px)); min-inline-size: min(250px, calc(100vw - 8px)); }

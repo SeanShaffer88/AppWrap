@@ -49,6 +49,13 @@
           <button class="menu-item" id="menu-exit" role="menuitem" type="button">Exit</button>
         </div>
       </div>
+      <div class="menu" data-menu="edit">
+        <button class="menu-button" id="menu-edit-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-edit">Edit</button>
+        <div class="menu-popup" id="menu-edit" role="menu" hidden>
+          <button class="menu-item" id="menu-edit-details" role="menuitem" type="button">App details</button>
+          <button class="menu-item" id="menu-edit-code" role="menuitem" type="button">Package code</button>
+        </div>
+      </div>
       <div class="menu" data-menu="view">
         <button class="menu-button" id="menu-view-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-view">View</button>
         <div class="menu-popup" id="menu-view" role="menu" hidden>
@@ -59,17 +66,30 @@
           <button class="menu-item" id="open-full-setup" role="menuitem" type="button">Full Setup Wizard…</button>
         </div>
       </div>
-      <div class="menu" data-menu="tools">
-        <button class="menu-button" id="menu-tools-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-tools">Tools</button>
-        <div class="menu-popup" id="menu-tools" role="menu" hidden>
+      <div class="menu" data-menu="project">
+        <button class="menu-button" id="menu-project-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-project">Project</button>
+        <div class="menu-popup" id="menu-project" role="menu" hidden>
+          <button class="menu-item" id="menu-project-files" role="menuitem" type="button">Files</button>
+          <button class="menu-item" id="menu-project-shortcuts" role="menuitem" type="button">Shortcuts</button>
+          <button class="menu-item" id="menu-project-paf" role="menuitem" type="button">PortableApps.com</button>
           <button class="menu-item" id="menu-preview" role="menuitem" aria-keyshortcuts="F8" type="button"><span class="menu-label">Preview installer screens</span><span class="menu-key" aria-hidden="true">F8</span></button>
-          <button class="menu-item" id="menu-sandbox" role="menuitem" aria-keyshortcuts="F6" type="button"><span class="menu-label">Test install plan (dry run)</span><span class="menu-key" aria-hidden="true">F6</span></button>
-          <button class="menu-item" id="menu-build" role="menuitem" aria-keyshortcuts="F7" type="button"><span class="menu-label">Build selected output</span><span class="menu-key" aria-hidden="true">F7</span></button>
-          <div class="menu-separator" role="separator"></div>
-          <button class="menu-item" id="menu-review" role="menuitem" type="button">Review build checks</button>
-          <button class="menu-item" id="menu-quality" role="menuitem" type="button">Safety &amp; accessibility checks</button>
-          <div class="menu-separator" role="separator"></div>
+        </div>
+      </div>
+      <div class="menu" data-menu="build">
+        <button class="menu-button" id="menu-build-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-build">Build</button>
+        <div class="menu-popup" id="menu-build" role="menu" hidden>
+          <button class="menu-item" id="menu-build-selected" role="menuitem" aria-keyshortcuts="F7" type="button"><span class="menu-label">Build selected output</span><span class="menu-key" aria-hidden="true">F7</span></button>
+          <button class="menu-item" id="menu-build-paf" role="menuitem" type="button">Build PAF</button>
           <button class="menu-item" id="open-run-log" role="menuitem" type="button">Open local run.log…</button>
+        </div>
+      </div>
+      <div class="menu" data-menu="validate">
+        <button class="menu-button" id="menu-validate-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-validate">Validate</button>
+        <div class="menu-popup" id="menu-validate" role="menu" hidden>
+          <button class="menu-item" id="menu-validate-paf" role="menuitem" type="button">Validate PortableApps Format</button>
+          <button class="menu-item" id="menu-review" role="menuitem" type="button">Review build checks</button>
+          <button class="menu-item" id="menu-sandbox" role="menuitem" aria-keyshortcuts="F6" type="button"><span class="menu-label">Test install plan (dry run)</span><span class="menu-key" aria-hidden="true">F6</span></button>
+          <button class="menu-item" id="menu-quality" role="menuitem" type="button">Safety &amp; accessibility checks</button>
         </div>
       </div>
       <div class="menu" data-menu="help">
@@ -109,6 +129,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-hammer" d="M14.8 3.2 20.8 9.2l-2.3 2.3-6-6z"/><path class="tb-hammer-claw" d="M9.8 8.2 6.3 4.7 3.8 7.2l3.5 3.5z"/><path class="tb-hammer-handle" d="M9.4 9.4l-5.9 5.9a1.4 1.4 0 0 0 2 2l5.9-5.9"/></svg>
         <span>Build</span>
       </button>
+      <button class="toolbar-button" id="toolbar-validate" type="button" title="Check the selected section without starting a build">Validate</button>
       <span class="toolbar-spacer" aria-hidden="true"></span>
       <button class="toolbar-button" id="toolbar-help" type="button" title="About AppWrap Install Creator">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="tb-help" cx="12" cy="12" r="9.5"/><path class="tb-help-q" d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.8.4-1.2 1-1.2 1.9"/><circle class="tb-help-dot" cx="12" cy="16.4" r="0.4"/></svg>
@@ -139,6 +160,9 @@
               <li><button class="studio-rail-button" type="button" data-studio-section="uninstaller" aria-label="Uninstaller">
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16v13H4z M3 4h18m-13 9.5h8"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Uninstaller</span>
               </button></li>
+              <li><button class="studio-rail-button" type="button" data-studio-section="portableapps" aria-label="PortableApps.com">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 2.5h10v5l3 3v11H4v-11l3-3z M7 7.5h10m-7-3v1m4-1v1m-4 8h4m-2-2v6"/></svg><span class="studio-rail-tooltip" aria-hidden="true">PortableApps.com</span>
+              </button></li>
               <li><button class="studio-rail-button" type="button" data-studio-section="build" aria-label="Build">
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 21 7.7v8.6l-9 5.2-9-5.2V7.7z M3 7.7l9 5.3 9-5.3m-9 5.3v8.5"/></svg><span class="studio-rail-tooltip" aria-hidden="true">Build</span>
               </button></li>
@@ -153,6 +177,7 @@
               <li role="presentation"><button class="wizard-step" id="tab-window" role="tab" type="button" data-tab="window" aria-controls="window-step" aria-selected="false"><span class="step-number">4</span><span class="step-text"><span class="step-title">Appearance</span><span class="step-desc">Theme artwork and branding</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-welcome" role="tab" type="button" data-tab="welcome" aria-controls="welcome-step" aria-selected="false"><span class="step-number">5</span><span class="step-text"><span class="step-title">Welcome &amp; Text Pages</span><span class="step-desc">What the wizard shows</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-shortcuts" role="tab" type="button" data-tab="shortcuts" aria-controls="shortcuts-step" aria-selected="false"><span class="step-number">6</span><span class="step-text"><span class="step-title">Shortcuts</span><span class="step-desc">Start menu and desktop links</span></span></button></li>
+              <li role="presentation"><button class="wizard-step" id="tab-registry" role="tab" type="button" data-tab="registry" aria-controls="registry-step" aria-selected="false"><span class="step-number">4</span><span class="step-text"><span class="step-title">Registry/Config</span><span class="step-desc">Optional configuration changes</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-uninstaller" role="tab" type="button" data-tab="uninstaller" aria-controls="uninstaller-step" aria-selected="false"><span class="step-number">7</span><span class="step-text"><span class="step-title">Uninstaller</span><span class="step-desc">Removal and rollback behavior</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-portableapps" role="tab" type="button" data-tab="portableapps" aria-controls="portableapps-step" aria-selected="false"><span class="step-number">8</span><span class="step-text"><span class="step-title">PortableApps</span><span class="step-desc">Optional portable output</span></span></button></li>
               <li role="presentation"><button class="wizard-step" id="tab-build" role="tab" type="button" data-tab="build" aria-controls="build-step" aria-selected="false"><span class="step-number">9</span><span class="step-text"><span class="step-title">Build &amp; Test</span><span class="step-desc">Review, rehearse and compile</span></span><svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button></li>
@@ -349,6 +374,13 @@
               <div class="panel-heading"><div><h2 id="minimum-heading">Minimum checking</h2><p>Oldest Windows the installer will accept.</p></div></div>
               <label for="minimum-windows">Minimum Windows version<input id="minimum-windows" type="text" placeholder="Optional, e.g. 10.0.19041" autocomplete="off" /><small>Leave blank unless the app has a known requirement.</small></label>
             </section>
+            <section class="panel options-panel full-optional-tools" aria-labelledby="full-optional-heading">
+              <div class="panel-heading"><div><h2 id="full-optional-heading">Optional Installer Customization</h2><p>Keep the defaults, or customize the installer screens before continuing.</p></div></div>
+              <div class="field-actions">
+                <button class="button secondary small" id="full-appearance" type="button">Appearance</button>
+                <button class="button secondary small" id="full-wizard-texts" type="button">Wizard Texts</button>
+              </div>
+            </section>
             <aside class="panel preview-panel build-summary-panel" aria-labelledby="build-summary-heading">
               <div class="panel-heading"><div><h2 id="build-summary-heading">Build summary</h2><p id="configure-summary">Choose your app files to continue.</p></div></div>
               <div class="preview-details">
@@ -463,7 +495,20 @@
             </div>
           </section>
 
-          <!-- ─────────── Uninstaller ─────────── -->
+          <!-- Registry and configuration -->
+          <section class="tab-page" id="registry-step" role="tabpanel" aria-labelledby="tab-registry" hidden>
+            <section class="panel" aria-labelledby="registry-config-heading">
+              <div class="panel-heading"><div><h2 id="registry-config-heading">Configuration Changes</h2><p>Review what the Setup installer declares. You can leave this page unchanged.</p></div></div>
+              <div id="registry-config-summary" aria-live="polite"></div>
+              <p class="help">Package configuration files belong in Files. PortableApps launcher configuration belongs on the PortableApps.com page.</p>
+              <div class="field-actions">
+                <button type="button" class="button secondary small" id="registry-config-edit">Edit Package Definition</button>
+                <button type="button" class="button ghost small" id="registry-config-refresh">Check Again</button>
+              </div>
+            </section>
+          </section>
+
+          <!-- Uninstaller -->
           <section class="tab-page" id="uninstaller-step" role="tabpanel" aria-labelledby="tab-uninstaller" hidden>
             <section class="panel uninstaller-panel" aria-labelledby="uninstall-heading">
               <div class="panel-heading"><div><h2 id="uninstall-heading">Uninstaller</h2><p>What the generated installer registers for removal.</p></div></div>
@@ -532,45 +577,72 @@
               <section class="panel source-panel" aria-labelledby="paf-heading">
                 <div class="panel-heading"><h2 id="paf-heading">PortableApps Builder</h2><span class="badge paf-badge">PAF only</span></div>
                 <div class="field-rows paf-form">
-                  <label class="field-row-control" for="paf-source"><span>Source</span><select id="paf-source" disabled><option>Existing PAF folder</option></select></label>
                   <label class="field-row-control" for="paf-folder"><span>Portable folder</span><span class="field-browse"><input id="paf-folder" type="text" autocomplete="off" spellcheck="false" /><button id="paf-browse-folder" class="button ghost small" type="button" aria-label="Browse for the portable folder">…</button></span></label>
+                  <div class="field-actions"><button class="button secondary small" id="paf-inspect" type="button">Read Source Settings</button><button class="button secondary small" id="paf-source-identity" type="button">Use Source ID and Version</button></div>
+                  <fieldset class="window-frame"><legend>App Identity</legend>
+                    <div class="form-grid">
+                      <label for="paf-app-id">AppID<input id="paf-app-id" type="text" maxlength="240" placeholder="Uses the Project ID if blank" /></label>
+                      <label for="paf-name">Name<input id="paf-name" type="text" maxlength="240" placeholder="Uses the source name if blank" /></label>
+                      <label for="paf-version">Display Version<input id="paf-version" type="text" maxlength="240" placeholder="Uses the Project version if blank" /></label>
+                      <label for="paf-package-version">Package Version<input id="paf-package-version" type="text" maxlength="240" placeholder="Four numbers, e.g. 1.0.0.0" /></label>
+                      <label for="paf-publisher">Publisher<input id="paf-publisher" type="text" maxlength="240" placeholder="Uses the source publisher if blank" /></label>
+                      <label for="paf-homepage">Homepage<input id="paf-homepage" type="text" maxlength="240" placeholder="https://…" /></label>
+                      <label for="paf-category">Category<input id="paf-category" type="text" maxlength="240" placeholder="e.g. Utilities" /></label>
+                      <label for="paf-language">Portable App Language<input id="paf-language" type="text" maxlength="80" placeholder="Uses the source language if blank" /></label>
+                      <label for="paf-launcher-exe">Launcher EXE<input id="paf-launcher-exe" type="text" maxlength="240" placeholder="e.g. ExamplePortable.exe" /><small>The launcher at the package root. Set ProgramExecutable in Launcher.ini for the app it runs.</small></label>
+                      <label for="paf-license-shareable">Shareable<select id="paf-license-shareable"><option value="">Use source setting</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+                      <label for="paf-license-opensource">Open Source<select id="paf-license-opensource"><option value="">Use source setting</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+                      <label for="paf-license-freeware">Freeware<select id="paf-license-freeware"><option value="">Use source setting</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+                      <label for="paf-license-commercial">Commercial Use<select id="paf-license-commercial"><option value="">Use source setting</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+                    </div>
+                  </fieldset>
+                  <label for="paf-output">PAF Output<span class="field-with-browse"><input id="paf-output" placeholder="New destination .paf.exe" /><button id="paf-browse-output" class="button secondary small" type="button">Browse…</button></span></label>
+                  <details class="advanced-options compact"><summary>Artwork, Launcher and Installer Settings</summary>
+                    <div class="field-rows paf-form paf-details">
                   <label class="field-row-control" for="paf-icon"><span>App icon</span><span class="field-browse"><input id="paf-icon" type="text" placeholder="appicon.ico" autocomplete="off" spellcheck="false" /><button id="paf-browse-icon" class="button ghost small" type="button" aria-label="Browse for the app icon">…</button></span></label>
                   <label class="field-row-control" for="paf-banner"><span>Left pane</span><span class="field-browse"><input id="paf-banner" type="text" placeholder="installer-left.bmp" autocomplete="off" spellcheck="false" /><button id="paf-browse-banner" class="button ghost small" type="button" aria-label="Browse for the installer left pane">…</button></span></label>
                   <label for="paf-installer-icon">Installer icon<input id="paf-installer-icon" placeholder="Custom installer .ico" /></label>
                   <label for="paf-png-icons">PNG icon variants (JSON)<textarea id="paf-png-icons" rows="3" spellcheck="false" placeholder='[{"size":32,"path":"C:\\Artwork\\appicon_32.png"}]'></textarea></label>
                   <label for="paf-tools">Offline tools folder (optional hint)<input id="paf-tools" autocomplete="off" placeholder="Official Installer and PAL tool directory" /></label>
                   <label for="paf-tool-pins">Trusted local tool pins (JSON)<textarea id="paf-tool-pins" autocomplete="off" rows="4" spellcheck="false" placeholder='{"installerToolchain":null,"launcherToolchain":null}'></textarea><small>Enter trusted paths and hashes here. AppWrap never loads them from projects or recovery drafts.</small></label>
-                  <label for="paf-output">PAF output<input id="paf-output" placeholder="New destination .paf.exe" /></label>
-                  <label for="paf-launcher-ini">Launcher.ini<textarea id="paf-launcher-ini" rows="7" spellcheck="false" placeholder="[Launch]&#10;ProgramExecutable=Sample\Sample.exe&#10;WaitForProgram=true"></textarea></label>
-                  <label for="paf-installer-ini">Installer.ini preservation rules<textarea id="paf-installer-ini" rows="5" spellcheck="false" placeholder="[DirectoriesToPreserve]&#10;PreserveDirectory1=Data"></textarea></label>
-                  <button id="paf-readiness" class="button secondary" type="button">Check offline readiness</button>
+                  <fieldset class="window-frame"><legend>Launcher Options</legend>
+                    <p class="help" id="paf-pal-help">Applying options edits the Launcher.ini draft. Building that draft needs the pinned PortableApps Launcher Generator.</p>
+                    <div class="form-grid" aria-describedby="paf-pal-help">
+                      <label for="paf-pal-program">App EXE inside App<input id="paf-pal-program" type="text" maxlength="240" placeholder="e.g. Example\\Example.exe" /></label>
+                      <label for="paf-pal-splash">Splash Time (ms)<input id="paf-pal-splash" type="number" min="0" max="60000" step="1" placeholder="Keep current setting" /></label>
+                      <label for="paf-pal-registry">Launcher Registry Handling<select id="paf-pal-registry"><option value="">Keep current setting</option><option value="false">Off (no launcher registry handling)</option><option value="true">On (apply declared registry rules)</option></select></label>
+                    </div>
+                    <div class="field-actions">
+                      <button id="paf-load-launcher" class="button secondary small" type="button">Use Source Launcher Settings</button>
+                      <button id="paf-apply-launcher" class="button secondary small" type="button">Apply to Draft</button>
+                    </div>
+                  </fieldset>
+                  <label for="paf-launcher-ini">Launcher.ini<textarea id="paf-launcher-ini" rows="7" spellcheck="false" placeholder="[Launch]&#10;ProgramExecutable=Sample\Sample.exe&#10;WaitForProgram=true"></textarea><small>Use PAL launcher settings for the program path, splash timing, and registry handling.</small></label>
+                  <label for="paf-installer-ini">Installer.ini Options<textarea id="paf-installer-ini" rows="5" spellcheck="false" placeholder="[DirectoriesToPreserve]&#10;PreserveDirectory1=Data"></textarea><small>Set installer languages and preservation rules here. Runtime behavior is not verified by format validation.</small></label>
+                    </div>
+                  </details>
+                  <div class="field-actions paf-actions">
+                    <button id="paf-validate" class="button secondary" type="button">Validate PortableApps Format</button>
+                    <button id="paf-readiness" class="button secondary" type="button">Check Build Readiness</button>
+                    <button id="paf-build" class="button primary" type="button">Build PAF</button>
+                  </div>
                   <p id="paf-readiness-status" class="help" role="status">Not checked. No tools will be downloaded and no package will be executed.</p><button id="view-portable-build-results" class="button secondary small" type="button" hidden>View Build Results</button>
                 </div>
-                <div class="paf-divider" aria-hidden="true"></div>
-                <label class="check-row paf-check"><input type="checkbox" checked disabled /> Keep user data on upgrade</label>
               </section>
-              <section class="panel file-options-card" aria-labelledby="paf-preview-heading">
-                <div class="panel-heading"><h2 id="paf-preview-heading">Installer preview</h2><span class="badge">Illustrative</span></div>
-                <figure class="paf-preview" role="img" aria-label="Illustration of the planned portable installer: a navy left pane with a compass-star mark, an off-white right pane reading Sample App Portable — Welcome, and an amber Next button beside Cancel.">
-                  <div class="paf-mock" aria-hidden="true">
-                    <div class="paf-mock-art">
-                      <svg viewBox="0 0 120 128">
-                        <circle cx="60" cy="40" r="24" fill="none" stroke="#e8a33d" stroke-width="4"/>
-                        <polygon points="60,12 66,34 88,34 70,46 77,68 60,53 43,68 50,46 32,34 54,34" fill="#e8a33d" opacity="0.95"/>
-                        <path d="M30 128V78l30-14 30 14v50z" fill="#16233a"/>
-                        <path d="M38 124V84l22-10.5L82 84v40z" fill="#1e2f4c"/>
-                        <path d="M34 96h52l8 28H26z" fill="#f3ead8"/>
-                        <path d="M42 106h36M42 114h28" stroke="#1c2431" stroke-width="3" stroke-linecap="round"/>
-                      </svg>
-                    </div>
-                    <div class="paf-mock-body">
-                      <strong>Sample App Portable</strong>
-                      <span>Welcome</span>
-                      <div class="paf-mock-footer"><button class="paf-mock-cancel" type="button" tabindex="-1">Cancel</button><button class="paf-mock-next" type="button" tabindex="-1">Next</button></div>
-                    </div>
-                  </div>
-                </figure>
-                <p class="help paf-note">The illustration previews the planned wizard look. Build uses the pinned local PortableApps tool closure; lifecycle testing remains separate.</p>
+              <section class="panel file-options-card paf-inspector" aria-labelledby="paf-preview-heading">
+                <div class="panel-heading"><div><h2 id="paf-preview-heading">PortableApps Properties</h2><p>Review configuration and paths without building.</p></div></div>
+                <dl id="paf-properties" class="info-rows">
+                  <div><dt>Start Menu Folder</dt><dd>Not part of PAF. Configure Windows Setup shortcuts separately.</dd></div>
+                  <div><dt>Launcher EXE</dt><dd data-paf-fact="launcherExe">Not inspected</dd></div>
+                  <div><dt>Install Directory</dt><dd data-paf-fact="installDirectory">Chosen by the installer or the PortableApps platform.</dd></div>
+                  <div><dt>Data Directory</dt><dd data-paf-fact="dataDirectory">Data (inside the portable package)</dd></div>
+                  <div><dt>Language</dt><dd data-paf-fact="language">Not inspected</dd></div>
+                  <div><dt>Splash</dt><dd data-paf-fact="splashTime">Not inspected</dd></div>
+                  <div><dt>Registry Configuration</dt><dd data-paf-fact="registryMode">Not inspected</dd></div>
+                </dl>
+                <p class="help">A launcher with no registry rules is not proof that the app itself leaves the registry unchanged.</p>
+                <details class="advanced-options compact"><summary>appinfo.ini Preview</summary><pre id="paf-appinfo-preview" class="code-output" tabindex="0">Read Source Settings or Validate PortableApps Format to see the configuration.</pre></details>
+                <ul id="paf-validation-issues" class="paf-validation-list" aria-live="polite"></ul>
               </section>
             </div>
           </section>

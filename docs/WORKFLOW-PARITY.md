@@ -38,21 +38,35 @@ fields or that any package preserves data during upgrade.
 | Installer options | Show the selected installer options and whether registry-free mode is configured. Do not promise registry-free behavior without runtime evidence for that package. |
 | Validation and delivery | Validate paths and PortableApps Format separately from building. State missing dependencies and validation limits. Build to an explicit `.paf.exe` path and report the checksum from the finished output. |
 
-## What we can claim today
+## Current implementation and limits
 
-- The current draft keeps the three-step flow as the default, with optional
-  Advanced settings and Full Setup. It does **not** yet provide the target
-  Full Setup ordering, menu groups, or a dedicated PortableApps navigation
-  entry before Build.
-- The current PortableApps editor accepts an existing portable folder, artwork,
-  output path, launcher/installer INI settings, and pinned local tools. It
-  checks offline readiness. Full metadata authoring, a unified validation
-  report, and package-specific runtime behavior are separate parity work.
+- The three-step wizard remains the default. **View → Full Setup Wizard**
+  follows the detailed order above. Access the optional appearance and text
+  pages from Installer Options. Registry/Config edits or validates declarations
+  without writing to the Windows registry.
+- Advanced has a dedicated **PortableApps.com** page. Its inputs apply to a
+  **prepared portable source folder**, not an arbitrary setup EXE. AppWrap
+  reads source settings, previews the effective appinfo.ini, and applies
+  edits only to the build's private copy. Use the source identity explicitly or
+  choose an AppID and Display Version. **Both** requires matching Setup and PAF
+  IDs and versions.
+- **Validate PortableApps Format** checks format inputs and paths without
+  starting tools. **Check Build Readiness** separately checks pinned local
+  toolchains. **Build PAF** produces only PAF, without changing the project's
+  chosen output mode. The build log and result show output paths and checksums.
+- The PortableApps platform or installer chooses the install location.
+  **Data** is the PortableApps data folder. Windows Start menu placement is
+  a Setup shortcut setting, not a general PAF metadata field. The
+  [PortableApps format reference](https://github.com/PortableApps/Launcher/tree/master/Other/Source/Manual/ref/paf)
+  defines the project INI files. For language options use the metadata or
+  Installer.ini, depending on which behavior you need. Editing splash time or
+  disabling launcher registry handling is not proof that the app itself uses
+  no registry.
 - Track each behavior as **Verified**, **Partial**, **Planned**, or **Not
-  applicable**. For Verified, record the reference edition, test input,
-  observed behavior, and AppWrap revision. A similar label is not enough.
-  Record actual differences and distinguish installer-payload signing from
-  Windows Authenticode signing.
+  applicable**. Record the reference edition, test input, observed behavior,
+  and AppWrap revision. A similar label is not proof of parity. Format
+  validation is not installation, upgrade, relocation, certification, or
+  registry behavior testing.
 
 ## Canonical vocabulary
 

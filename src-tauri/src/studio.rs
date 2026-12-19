@@ -77,6 +77,30 @@ pub async fn sandboxie_capture(
     .map_err(|error| error.to_string())?
 }
 
+/// Read prepared metadata without running tools or changing files.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn portable_inspect(
+    source_root: std::path::PathBuf,
+) -> Result<appwrap_compiler::portable::metadata::PortableInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_compiler::portable::metadata::inspect(&source_root)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Check PortableApps metadata and paths independently of tool readiness.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn portable_format_validate(
+    request: appwrap_compiler::portable::PortableRequest,
+) -> Result<appwrap_compiler::portable::PortableFormatReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_compiler::portable::validate_format(&request)
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// Inert configuration/readiness planning, deliberately distinct from a build.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn portable_readiness(

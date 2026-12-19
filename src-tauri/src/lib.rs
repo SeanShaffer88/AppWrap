@@ -795,6 +795,8 @@ pub fn run() {
             studio::studio_environment,
             studio::sandboxie_capability,
             studio::sandboxie_capture,
+            studio::portable_inspect,
+            studio::portable_format_validate,
             studio::portable_readiness,
             studio::build_portable,
             studio::compile_portable,

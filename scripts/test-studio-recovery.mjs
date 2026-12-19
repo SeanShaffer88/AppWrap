@@ -110,7 +110,7 @@ test('opening an empty project does not keep prior build or signing paths', asyn
 });
 
 const portable = {
-  outputMode: 'both', sourceRoot: 'C:/Fixture/App', output: 'C:/Fixture/App.paf.exe',
+  outputMode: 'both', appId: 'FixturePortable', name: 'USB Fixture', licenseFreeware: 'yes', sourceRoot: 'C:/Fixture/App', output: 'C:/Fixture/App.paf.exe',
   launcherIni: '[Launch]', toolchainRoot: 'C:/untrusted', toolPins: '{"installerToolchain":{"root":"C:/untrusted"}}',
 };
 const retained = { draftId: 'other-editor', updatedAtMs: 100, project: { manifest: initial, studio: { portable } } };
@@ -131,6 +131,8 @@ for (const fromDraft of [false, true]) {
     const restored = app.editor.portableConfiguration;
     assert.equal(restored.outputMode, 'both');
     assert.equal(restored.launcherIni, portable.launcherIni);
+    assert.equal(restored.appId, portable.appId);
+    assert.equal(restored.licenseFreeware, 'yes');
     assert.equal(restored.toolchainRoot, undefined);
     assert.equal(restored.toolPins, undefined);
     restored.toolPins = 'local pins';

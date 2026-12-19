@@ -90,18 +90,22 @@ try {
     await page.keyboard.press('Escape');
     assert.equal(await menu.isVisible(), false);
     assert.equal(await file.evaluate(node => document.activeElement === node), true);
-    for (const id of ['view', 'tools', 'help']) {
+    for (const id of ['edit', 'view', 'project', 'build', 'validate', 'help']) {
       await page.locator('#menu-' + id + '-button').click();
       const box = await page.locator('#menu-' + id).boundingBox();
       assert.ok(box && box.x >= 0 && box.x + box.width <= 760, name + ': ' + id + ' fits viewport');
       await page.keyboard.press('Escape');
     }
-    await page.locator('#menu-tools-button').click();
-    const tools = page.locator('#menu-tools');
-    assert.deepEqual(await tools.locator('[aria-keyshortcuts]').evaluateAll(items =>
-      items.map(item => [item.querySelector('.menu-label').textContent, item.getAttribute('aria-keyshortcuts')])),
-      [['Preview installer screens', 'F8'], ['Test install plan (dry run)', 'F6'], ['Build selected output', 'F7']]);
-    await tools.locator('#menu-preview').click();
+    for (const [group, label, code] of [['project','Preview installer screens','F8'],
+      ['validate','Test install plan (dry run)','F6'], ['build','Build selected output','F7']]) {
+      await page.locator('#menu-' + group + '-button').click();
+      assert.deepEqual(await page.locator('#menu-' + group + ' [aria-keyshortcuts]').evaluateAll(items =>
+        items.map(item => [item.querySelector('.menu-label').textContent, item.getAttribute('aria-keyshortcuts')])),
+        [[label,code]]);
+      await page.keyboard.press('Escape');
+    }
+    await page.locator('#menu-project-button').click();
+    await page.locator('#menu-preview').click();
     await page.keyboard.press('F6');
     await page.keyboard.press('F7');
     await page.keyboard.press('F8');

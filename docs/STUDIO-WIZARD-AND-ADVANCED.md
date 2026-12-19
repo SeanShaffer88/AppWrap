@@ -23,3 +23,9 @@ The left rail has six sections: Files, Wizard Texts, Window, Options, Uninstalle
 Studio starts in a larger window that fits the display's usable area without covering the taskbar. The usual Setup pages fit on a standard desktop. Long lists, optional PortableApps settings, and smaller displays can still scroll.
 
 New AppWrap Studio profiles use AMOLED: pure black background, pure white text, deep red accents, and Segoe UI Variable with a system fallback. Classic Desktop and local custom themes remain available in Preferences. The Studio theme does not change what generated installers look like.
+
+## Full Setup and PortableApps
+
+In **View → Full Setup Wizard**, follow Project → Files → Shortcuts → Registry/Config → Uninstall → Installer Options → PortableApps → Build. The optional appearance and wizard text pages are available from Installer Options. The default three-step wizard is unchanged.
+
+In Advanced, **PortableApps.com** opens the prepared-folder editor. Format validation never starts a build. Use **Check Build Readiness** for compiler pins, and **Build PAF** for a PAF-only build without changing your selected output mode. See [the workflow and option standard](WORKFLOW-PARITY.md) for limitations.

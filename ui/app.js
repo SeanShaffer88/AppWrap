@@ -922,7 +922,15 @@ function initMenuBar() {
   const setOpen = (menu, open) => {
     menu.classList.toggle('open', open);
     menu.querySelector('.menu-button').setAttribute('aria-expanded', String(open));
-    menu.querySelector('.menu-popup').hidden = !open;
+    const popup = menu.querySelector('.menu-popup');
+    popup.hidden = !open;
+    popup.style.translate = '';
+    if (open) {
+      const box = popup.getBoundingClientRect();
+      const width = document.documentElement.clientWidth;
+      const offset = box.left < 4 ? 4 - box.left : box.right > width - 4 ? width - 4 - box.right : 0;
+      if (offset) popup.style.translate = offset + 'px';
+    }
   };
   const closeAll = (refocus = false) => {
     const wasOpen = openMenu;
@@ -973,7 +981,7 @@ function initMenuBar() {
         target.querySelector('.menu-item')?.focus();
       }
     });
-    popup.addEventListener('click', (event) => { if (event.target.closest('.menu-item')) closeAll(true); });
+    popup.addEventListener('click', (event) => { if (event.target.closest('.menu-item')) closeAll(popup.contains(document.activeElement)); });
   }
   document.addEventListener('click', (event) => { if (openMenu && !event.target.closest('.menu')) closeAll(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAll(); });
@@ -1085,7 +1093,7 @@ async function boot() {
   $('menu-review').addEventListener('click', () => window.AppWrapStudio?.go('review'));
   $('menu-preview').addEventListener('click', () => $('toolbar-preview').click());
   $('menu-sandbox').addEventListener('click', () => $('toolbar-test').click());
-  $('menu-build').addEventListener('click', () => $('toolbar-build').click());
+  $('menu-build-selected').addEventListener('click', () => $('toolbar-build').click());
   $('menu-quality').addEventListener('click', () => $('run-quality').click());
   $('menu-preferences').addEventListener('click', () => openDialog('preferences-dialog'));
   $('menu-about').addEventListener('click', () => openDialog('about-dialog'));

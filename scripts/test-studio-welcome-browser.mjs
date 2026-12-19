@@ -95,7 +95,7 @@ try {
   assert.equal(await page.locator('body').getAttribute('aria-current'), null);
   const rail = page.getByRole('navigation', { name: 'Advanced sections' });
   assert.deepEqual(await rail.getByRole('button').evaluateAll(nodes => nodes.map(n => n.getAttribute('aria-label'))),
-    ['Files', 'Wizard Texts', 'Window', 'Options', 'Uninstaller', 'Build']);
+    ['Files', 'Wizard Texts', 'Window', 'Options', 'Uninstaller', 'PortableApps.com', 'Build']);
   assert.equal(await rail.locator('.studio-rail-tooltip:visible').count(), 0);
   await rail.getByRole('button', { name: 'Wizard Texts' }).hover();
   await rail.getByText('Wizard Texts').waitFor();
@@ -220,21 +220,35 @@ try {
   await page.getByRole('button', { name: 'Wizard…' }).click();
   await fullSetup();
   assert.equal(await mode(), 'basic');
+  assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), 'Project');
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
   const source = welcome.locator('#source-root');
   await source.waitFor();
   assert.ok(await welcome.evaluate(node => node.matches(':modal')));
   await page.locator('#studio-rail').waitFor({ state: 'visible' });
   assert.ok(await source.evaluate(node => !!node.closest('#setup-wizard')));
   assert.equal(await welcome.locator('#file-options-heading').isVisible(), false, 'guided source step does not show the advanced inspector');
-  for (const title of ['Project', 'Appearance', 'Welcome & Text Pages', 'Installation Options', 'Shortcuts', 'Uninstaller', 'PortableApps', 'Build & Test']) {
+  for (const title of ['Shortcuts', 'Registry/Config', 'Uninstall', 'Installer Options', 'PortableApps', 'Build']) {
     await welcome.getByRole('button', { name: 'Next', exact: true }).click();
     assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), title);
-    if (title === 'Appearance') {
+    if (title === 'Registry/Config') {
+      await welcome.getByText('None declared', {exact:true}).first().waitFor();
+      await welcome.getByRole('button', {name:'Edit Package Definition'}).click();
+      await page.getByRole('dialog', {name:'Edit Package Configuration'}).getByRole('button',{name:'Cancel'}).click();
+    }
+    if (title === 'Installer Options') {
+      await welcome.getByRole('button', {name:'Appearance',exact:true}).click();
+      assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(),'Appearance');
       await welcome.getByRole('button', { name: 'Preview Setup' }).click();
       await page.getByRole('dialog', { name: 'Setup preview' }).waitFor();
       await page.keyboard.press('Escape');
       await page.getByRole('dialog', { name: 'Setup preview' }).waitFor({state:'hidden'});
       assert.ok(await welcome.isVisible(), 'Escape closes the nested preview before Setup Wizard');
+      await welcome.getByRole('button', {name:'Back',exact:true}).click();
+      await welcome.getByRole('button', {name:'Wizard Texts',exact:true}).click();
+      assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(),'Wizard Texts');
+      await welcome.getByRole('button', {name:'Next',exact:true}).click();
+      assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(),'Installer Options');
     }
   }
   const review = welcome.getByRole('button', { name: 'Review in Advanced', exact: true });
@@ -275,7 +289,7 @@ try {
   await page.keyboard.press('Enter');
   assert.equal(await advancedHeading().textContent(), 'Wizard Texts');
   const bounds = await rail.getByRole('button', { name: 'Build', exact: true }).boundingBox();
-  assert.ok(bounds && bounds.y + bounds.height <= 560, 'All six rail buttons must fit at minimum size and 125% zoom');
+  assert.ok(bounds && bounds.y + bounds.height <= 560, 'All seven rail buttons must fit at minimum size and 125% zoom');
   if (evidence) await page.screenshot({ path: path.join(evidence, 'compact-125.png') });
   const calls = await page.evaluate(() => [...new Set(fixtureCalls.map(item => item.command))]);
   assert.equal(await page.evaluate(() => fixtureCalls.filter(item => item.command === 'studio_write_draft').length), priorDraftWrites, 'wizard navigation and handoff did not cause another save');
@@ -311,33 +325,56 @@ try {
   // A clean launch begins with the bundled example. A real source folder
   // replaces only that untouched example through an explicit starter review.
   await fullSetup();
+  await welcome.locator('#package-name').fill('New App');
+  await welcome.locator('#package-publisher').fill('Fixture');
+  await welcome.locator('#package-version').fill('2.1.0');
+  await welcome.locator('#package-description').fill('A desktop layout fixture.');
+  await welcome.getByRole('button', { name: 'Next', exact: true }).click();
   await welcome.locator('#source-root').fill('C:\\Fixture\\NewSource');
   await welcome.locator('#source-root').dispatchEvent('change');
   await welcome.locator('#source-tree .tree-file').first().waitFor();
   await welcome.getByRole('button', { name: 'Next', exact: true }).click();
   const folder = page.getByRole('dialog', { name: 'Start from a folder' });
   await folder.waitFor();
-  await folder.locator('#folder-starter-name').fill('New App');
-  await folder.locator('#folder-starter-publisher').fill('Fixture');
+  assert.equal(await folder.locator('#folder-starter-name').inputValue(), 'New App');
+  assert.equal(await folder.locator('#folder-starter-publisher').inputValue(), 'Fixture');
   await folder.getByRole('button', { name: 'Create editable project' }).click();
   await folder.waitFor({ state: 'hidden' });
-  assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), 'Project');
+  assert.equal(await welcome.locator('#setup-wizard-stage-title').textContent(), 'Shortcuts');
   const newManifest = JSON.parse(await page.locator('#manifest-editor').inputValue());
   assert.equal(newManifest.package.name, 'New App');
+  assert.equal(newManifest.package.version, '2.1.0');
+  assert.equal(newManifest.package.description, 'A desktop layout fixture.');
   assert.deepEqual(newManifest.files.map(item => item.source), ['App.exe', 'readme.txt', 'assets\\extra.txt']);
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.evaluate(() => { document.documentElement.style.zoom = ''; });
-  await welcome.locator('#package-description').fill('A desktop layout fixture.');
   const pageOverflows = [];
   const noPageScroll = async title => {
     const size = await welcome.locator('#setup-wizard-pages').evaluate(node => [node.clientHeight, node.scrollHeight]);
     if (size[1] > size[0] + 2) pageOverflows.push(title + ': ' + size.join('/'));
   };
-  await noPageScroll('Project');
-  for (const title of ['Appearance', 'Welcome & Text Pages', 'Installation Options', 'Shortcuts', 'Uninstaller', 'PortableApps']) {
+  await noPageScroll('Shortcuts');
+  for (const title of ['Registry/Config', 'Uninstall', 'Installer Options', 'PortableApps']) {
     await welcome.getByRole('button', { name: 'Next', exact: true }).click();
     await welcome.getByRole('heading', {name: title, exact: true}).first().waitFor();
     await noPageScroll(title);
+    if (title === 'Registry/Config') {
+      await welcome.getByRole('button', {name:'Edit Package Definition'}).click();
+      const configuration = page.getByRole('dialog', {name:'Edit Package Configuration'});
+      const updated = {...newManifest,registry:[{id:'sample-setting',hive:'hkcu',path:'Software\\Fixture',name:'Sample',value:{type:'string',data:'example'}}]};
+      const configEditor = configuration.locator('#registry-config-source');
+      await configEditor.fill('{not valid JSON');
+      await configuration.getByRole('button', {name:'Validate and Apply'}).click();
+      await configuration.locator('#registry-config-error').filter({hasText:/JSON|position/}).waitFor();
+      assert.deepEqual(JSON.parse(await page.locator('#manifest-editor').inputValue()), newManifest);
+      await configEditor.fill(JSON.stringify(updated));
+      await configuration.getByRole('button', {name:'Validate and Apply'}).click();
+      await configuration.waitFor({state:'hidden'});
+      await welcome.locator('#registry-config-summary').getByText(/1 declared.*Fixture/).waitFor();
+      const retained = JSON.parse(await page.locator('#manifest-editor').inputValue());
+      assert.deepEqual(retained.registry, updated.registry);
+      assert.deepEqual(retained.files, newManifest.files);
+    }
   }
   const choose = welcome.getByRole('button', {name: 'Choose Setup output', exact: true});
   const pathInput = page.locator('#output-path');
@@ -432,7 +469,7 @@ try {
   assert.equal(requestQ.overwrite, false);
   await qp.getByRole('heading',{name:'Installer built successfully',exact:true}).waitFor();
   await quick.close();
-  console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, six Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
+  console.log('PASS: Wizard on each launch, opt-out and opt-in persistence, same modal through Next/Back, focus, seven Advanced icons, unchanged project and review inputs, read-only preview/test, compact layout.');
 } finally {
   await browser.close();
 }
