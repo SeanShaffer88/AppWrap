@@ -1519,6 +1519,57 @@ pub fn uninstall_with_progress(
     )
 }
 
+fn unowned_install_root() -> Error {
+    Error::Validation(
+        "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
+    )
+}
+
+fn same_owned_windows_leaf(installed: &Path, expected: &Path) -> Result<bool> {
+    if installed.parent() != expected.parent()
+        || !installed
+            .file_name()
+            .and_then(|name| name.to_str())
+            .zip(expected.file_name().and_then(|name| name.to_str()))
+            .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
+    {
+        return Ok(false);
+    }
+    // Case-insensitive spelling is not proof on a case-sensitive NTFS directory.
+    // Require both ordinary paths to resolve to the same physical directory.
+    install_journal::reject_linked_path(installed)?;
+    install_journal::reject_linked_path(expected)?;
+    Ok(installed.is_dir()
+        && expected.is_dir()
+        && fs::canonicalize(installed).context(installed)?
+            == fs::canonicalize(expected).context(expected)?)
+}
+
+#[cfg(test)]
+#[test]
+fn owned_root_accepts_only_the_same_windows_leaf() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = std::env::temp_dir()
+        .join(format!("appwrap-owned-root-{}-{unique}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let upper = directory.join("TrayPad");
+    let lower = directory.join("traypad");
+    fs::create_dir(&upper).unwrap();
+    assert_eq!(same_owned_windows_leaf(&upper, &lower).unwrap(), lower.is_dir());
+    assert!(!same_owned_windows_leaf(&upper, &directory.join("OtherApp")).unwrap());
+    let other = directory.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::create_dir(other.join("traypad")).unwrap();
+    assert!(!same_owned_windows_leaf(&upper, &other.join("traypad")).unwrap());
+    fs::remove_dir(other.join("traypad")).unwrap();
+    fs::remove_dir(other).unwrap();
+    fs::remove_dir(upper).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
 fn uninstall_inner(
     app_id: &str,
     scope: InstallScope,
@@ -1554,7 +1605,7 @@ fn uninstall_inner(
             "AppWrap cannot yet prove uninstall file ownership for an all-users install. No files were removed.".into(),
         ));
     }
-    let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
+    let mut paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
     let _mutex = platform::acquire_instance_mutex(app_id, false)?;
     retained_install::reject_pending(&paths)?;
     install_journal::reject_linked_path(&paths.receipt())?;
@@ -1564,12 +1615,15 @@ fn uninstall_inner(
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    if receipt.scope != scope.label()
-        || !migration::supports_owned_removal(scope, &receipt.install_root, &paths.root)
-    {
-        return Err(Error::Validation(
-            "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
-        ));
+    if receipt.scope != scope.label() {
+        return Err(unowned_install_root());
+    }
+    if !migration::supports_owned_removal(scope, &receipt.install_root, &paths.root) {
+        if !same_owned_windows_leaf(&receipt.install_root, &paths.root)? {
+            return Err(unowned_install_root());
+        }
+        // Keep the exact receipt spelling for the existing journal and removal checks.
+        paths.root = receipt.install_root.clone();
     }
     verify_registered_uninstaller(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
     if !dry_run {
