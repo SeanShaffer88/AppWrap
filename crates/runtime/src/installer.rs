@@ -1552,13 +1552,18 @@ fn owned_root_accepts_only_the_same_windows_leaf() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let directory = std::env::temp_dir()
-        .join(format!("appwrap-owned-root-{}-{unique}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!(
+        "appwrap-owned-root-{}-{unique}",
+        std::process::id()
+    ));
     fs::create_dir(&directory).unwrap();
     let upper = directory.join("TrayPad");
     let lower = directory.join("traypad");
     fs::create_dir(&upper).unwrap();
-    assert_eq!(same_owned_windows_leaf(&upper, &lower).unwrap(), lower.is_dir());
+    assert_eq!(
+        same_owned_windows_leaf(&upper, &lower).unwrap(),
+        lower.is_dir()
+    );
     assert!(!same_owned_windows_leaf(&upper, &directory.join("OtherApp")).unwrap());
     let other = directory.join("other");
     fs::create_dir(&other).unwrap();
