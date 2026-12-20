@@ -406,6 +406,8 @@ async function showInstaller(pkg) {
   $('installer-name').textContent = manifest.package.name;
   $('installer-version').textContent = manifest.package.version;
   $('installer-title').textContent = manifest.package.name;
+  const chromeTitle = $('installer-chrome-title');
+  if (chromeTitle) chromeTitle.textContent = `${manifest.package.name} Setup`;
   state.publisherKey = null;
   updateInstallerTrustCard();
   for (const step of ['license', 'components', 'path', 'ready', 'progress', 'finish']) {
@@ -485,7 +487,10 @@ async function loadBranding(preloaded = {}) {
     try {
       const asset = preloaded[key] || await invoke('read_asset', { name: key });
       if (key === 'icon') $(id).src = `data:${asset.mime};base64,${asset.dataBase64}`;
-      else $(id).style.backgroundImage = `linear-gradient(90deg, rgb(0 0 0 / 35%), transparent), url("data:${asset.mime};base64,${asset.dataBase64}")`;
+      else if (asset.dataBase64) {
+        $(id).style.backgroundImage = `linear-gradient(90deg, rgb(0 0 0 / 35%), transparent), url("data:${asset.mime};base64,${asset.dataBase64}")`;
+        $(id).classList.add('has-art');
+      }
     } catch { /* branding is optional */ }
   }
 }
@@ -508,18 +513,35 @@ function setStep(step) {
   renderStep();
 }
 
-function renderStep() {
+function renderStep({ preserveView = false } = {}) {
   const node = $('installer-step');
   if (!state.manifest) return;
+  const oldScroll = preserveView ? node.querySelector('.installer-step-scroll')?.scrollTop || 0 : 0;
+  const focusId = preserveView ? document.activeElement?.id : null;
+  const diagnostics = [$('health-dashboard'), $('installer-log')].filter(Boolean);
   const renderers = { welcome: renderWelcome, license: renderLicense, components: renderComponents, path: renderPath, ready: renderReady, progress: renderProgress, finish: renderFinish };
   node.innerHTML = renderers[state.step]?.() || '';
+  const scroll = node.querySelector('.installer-step-scroll');
+  scroll?.append(...diagnostics);
   wireStep();
-  node.querySelector('h1')?.setAttribute('tabindex', '-1');
-  node.querySelector('h1')?.focus({ preventScroll: true });
+  const exit = $('installer-exit');
+  if (exit) {
+    exit.disabled = state.step === 'progress';
+    exit.title = exit.disabled ? 'Wait for setup to complete or roll back' : 'Exit Setup';
+  }
+  const heading = node.querySelector('h1');
+  const previous = focusId && $(focusId);
+  if (previous && node.contains(previous) && !previous.disabled) previous.focus({ preventScroll: true });
+  else heading?.focus({ preventScroll: true });
+  if (scroll) scroll.scrollTop = oldScroll;
 }
 
 function shell(title, body, actions = '') {
-  return `<h1>${escapeHtml(title)}</h1>${body}<div class="step-actions"><button class="button secondary" type="button" data-action="cancel" ${state.step === 'welcome' ? 'hidden' : ''}>${escapeHtml(t('cancel', 'Cancel'))}</button><div class="right">${actions}</div></div>`;
+  const back = ['license', 'components', 'path', 'ready'].includes(state.step)
+    ? '<button class="button secondary" type="button" data-action="back">Back</button>' : '';
+  const cancel = !['progress', 'finish'].includes(state.step)
+    ? `<button class="button secondary" type="button" data-action="cancel">${escapeHtml(t('cancel', 'Cancel'))}</button>` : '';
+  return `<div class="installer-step-scroll" role="region" aria-labelledby="installer-step-title" tabindex="0"><h1 id="installer-step-title" tabindex="-1">${escapeHtml(title)}</h1>${body}</div><div class="step-actions" aria-label="Setup controls">${cancel}<div class="right">${back}${actions}</div></div>`;
 }
 function renderWelcome() {
   const manifest = state.manifest;
@@ -544,7 +566,7 @@ function enableLicenseButton() {
   const button = document.querySelector('[data-action="accept-license"]');
   if (button) {
     button.disabled = false;
-    button.textContent = 'Accept & continue';
+    button.textContent = state.manifest.package.license.require_acceptance !== false ? 'Accept & continue' : 'Continue';
   }
 }
 function refreshLicenseGate() {
@@ -566,13 +588,13 @@ function renderComponents() {
 }
 function renderPath() {
   const user = state.request.scope === 'per_user';
-  return shell('Installation location', `<p class="lede">Choose who should install the application. Paths are validated by the runtime before any changes.</p><div class="scope-options"><label class="scope-card"><input type="radio" name="scope" value="per_user" ${user ? 'checked' : ''}> <strong>Current user</strong><div class="help">No administrator privileges required.</div></label><label class="scope-card"><input type="radio" name="scope" value="per_machine" ${!user ? 'checked' : ''}> <strong>All users</strong><div class="help">Requires administrator approval (UAC).</div></label></div><label class="field-label" for="install-directory">Destination folder<input id="install-directory" type="text" value="${escapeHtml(state.request.directory)}" autocomplete="off" spellcheck="false"></label><p class="help">The installer creates the folder if necessary. UNC and network paths are rejected. <code>{localappdata}</code>, <code>{programfiles}</code>, <code>{programdata}</code>, <code>{app.id}</code> and <code>{version}</code> are expanded by the runtime before any change is made.</p><div class="shortcut-list">${(state.manifest.install.shortcuts || []).map((shortcut, index) => `<div class="shortcut-card"><input id="shortcut-${escapeHtml(shortcut.name)}" type="checkbox" data-shortcut="${escapeHtml(shortcut.name)}" ${state.request.shortcuts[shortcut.name] !== false ? 'checked' : ''}><label for="shortcut-${escapeHtml(shortcut.name)}"><strong>${escapeHtml(shortcut.name)}</strong><small>${escapeHtml(shortcut.target || '')}</small></label></div>`).join('')}</div><label class="check-row"><input id="launch-after" type="checkbox" ${state.request.launchAfterInstall ? 'checked' : ''}> Launch ${escapeHtml(state.manifest.package.name)} after installation</label>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
+  return shell('Installation location', `<p class="lede">Choose who should install the application. Paths are validated by the runtime before any changes.</p><div class="scope-options"><label class="scope-card"><input type="radio" name="scope" value="per_user" ${user ? 'checked' : ''}> <span><strong>Current user</strong><span class="help">No administrator privileges required.</span></span></label><label class="scope-card"><input type="radio" name="scope" value="per_machine" ${!user ? 'checked' : ''}> <span><strong>All users</strong><span class="help">Requires administrator approval (UAC).</span></span></label></div><label class="field-label" for="install-directory">Destination folder<input id="install-directory" type="text" value="${escapeHtml(state.request.directory)}" autocomplete="off" spellcheck="false"></label><p class="help">Setup creates the folder if needed. Use a local drive.</p><details class="installer-path-help"><summary>About folder variables</summary><p class="help">Setup expands <code>{localappdata}</code>, <code>{programfiles}</code>, <code>{programdata}</code>, <code>{app.id}</code> and <code>{version}</code> before making changes.</p></details><div class="shortcut-list">${(state.manifest.install.shortcuts || []).map((shortcut, index) => `<div class="shortcut-card"><input id="shortcut-${index}" type="checkbox" data-shortcut="${escapeHtml(shortcut.name)}" ${state.request.shortcuts[shortcut.name] !== false ? 'checked' : ''}><label for="shortcut-${index}"><strong>${escapeHtml(shortcut.name)}</strong><small>${escapeHtml(({ desktop: 'Desktop', start_menu: 'Start menu', startup: 'Start at login' })[shortcut.location] || shortcut.location || 'Shortcut')}</small></label></div>`).join('')}</div><label class="check-row"><input id="launch-after" type="checkbox" ${state.request.launchAfterInstall ? 'checked' : ''}> Launch ${escapeHtml(state.manifest.package.name)} after installation</label>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
 }
 function renderReady() {
   const manifest = state.manifest;
   const privileged = (manifest.actions || []).filter((action) => action.require_approval || !['invoker', undefined].includes(action.run_as));
   const plugins = manifest.plugins || [];
-  return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${state.request.components.length} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button secondary" type="button" data-action="back">Back</button><button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
+  return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${state.request.components.length} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
 }
 function renderProgress() {
   const label = state.ribbonSimulation ? 'Simulation progress' : 'Installation progress';
@@ -726,19 +748,24 @@ function wireStep() {
     });
   }
   if (state.step === 'license') {
-    $('license-content').textContent = state.fileBodies.license || 'Loading license…';
+    const licenseContent = $('license-content');
+    licenseContent.textContent = state.fileBodies.license || 'Loading license…';
     invoke('read_asset', { name: 'license' }).then((asset) => {
       const raw = atob(asset.dataBase64);
       const decoded = new TextDecoder().decode(Uint8Array.from(raw, (character) => character.charCodeAt(0)));
       state.fileBodies.license = asset.mime.startsWith('text/html') ? new DOMParser().parseFromString(decoded, 'text/html').body.textContent : decoded;
-      $('license-content').textContent = state.fileBodies.license;
+      if ($('license-content') !== licenseContent) return;
+      licenseContent.textContent = state.fileBodies.license;
       refreshLicenseGate();
-    }).catch((error) => { $('license-content').textContent = `License could not be read: ${errorMessage(error)}. Use "Open license file" to review it manually.`; });
+    }).catch((error) => {
+      if ($('license-content') === licenseContent) licenseContent.textContent = `License could not be read: ${errorMessage(error)}. Use "Open license file" to review it manually.`;
+    });
     $('license-file').addEventListener('change', async () => {
       try {
         const file = await loadFile('license-file');
         state.fileBodies.license = file.text;
-        $('license-content').textContent = file.text;
+        if ($('license-content') !== licenseContent) return;
+        licenseContent.textContent = file.text;
         state.request.licenseAccepted = true;
         document.querySelector('[data-action="accept-license"]').disabled = false;
       } catch (error) { toast(errorMessage(error), true); }
@@ -763,7 +790,7 @@ function wireStep() {
         for (const component of state.manifest.components || []) if (component.required || ((component.depends_on || []).length && (component.depends_on || []).every((id) => selected.has(id)))) selected.add(component.id);
       } while (changed && previous.join('\0') !== [...selected].join('\0'));
       state.request.components = [...selected];
-      renderStep();
+      renderStep({ preserveView: true });
     }));
   }
   if (state.step === 'path') {
@@ -771,7 +798,7 @@ function wireStep() {
       rememberInstallLocation();
       state.request.scope = node.value;
       if (!state.request.overrideDirectory) { state.request.directory = defaultInstallDirectory(state.manifest, state.request.scope); state.request.installRoot = state.request.directory; }
-      renderStep();
+      renderStep({ preserveView: true });
     }));
     document.querySelectorAll('[data-shortcut]').forEach((node) => node.addEventListener('change', () => { state.request.shortcuts[node.dataset.shortcut] = node.checked; }));
   }
@@ -798,7 +825,7 @@ function wireStep() {
 }
 
 async function cancelInstall() {
-  if (state.step === 'progress') { toast('The current transactional stage cannot be interrupted safely. Wait for completion or rollback.', true); return; }
+  if (state.busy || state.step === 'progress') { toast('The current transactional stage cannot be interrupted safely. Wait for completion or rollback.', true); return; }
   await closeInstallerWindow();
 }
 
@@ -997,6 +1024,7 @@ async function initWindowChrome() {
   wire('chrome-minimize', () => api?.minimize());
   wire('chrome-maximize', () => api?.toggleMaximize());
   wire('chrome-close', () => api?.close());
+  wire('installer-exit', cancelInstall);
 }
 
 async function boot() {
