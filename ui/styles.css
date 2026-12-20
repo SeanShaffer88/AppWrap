@@ -754,19 +754,34 @@ body[data-mode="compiler"][data-mode-level="expert"] .ide-view { display: block;
 /* ───────────────────────── Generated installer (wizard preview) ───────────────────────── */
 body[data-mode="installer"] { overflow: hidden; }
 body[data-mode="installer"] .caption-bar, body[data-mode="installer"] .menubar, body[data-mode="installer"] .toolbar, body[data-mode="installer"] .statusbar, body[data-mode="installer"] .output-bar, body[data-mode="installer"] .tabbar, body[data-mode="installer"] .wizard-footer { display: none; }
-body[data-mode="installer"] .app-shell { background: radial-gradient(circle at 18% 22%, rgba(0,0,0,0.05) 0 2px, transparent 2.5px) 0 0 / 26px 26px, radial-gradient(circle at 82% 78%, rgba(0,0,0,0.04) 0 2px, transparent 2.5px) 13px 13px / 26px 26px, var(--face); align-items: center; justify-content: center; }
-body[data-mode="installer"] #main-content { overflow: auto; width: 100%; display: flex; align-items: center; justify-content: center; padding: 22px; }
+body[data-mode="installer"] .app-shell { background: var(--face); }
+.installer-titlebar { display: none; }
+body[data-mode="installer"] .installer-titlebar {
+  display: flex; flex: 0 0 35px; align-items: center; justify-content: space-between;
+  gap: 12px; padding-inline-start: 14px; background: var(--chrome-gradient);
+  border-bottom: 1px solid var(--border);
+}
+#installer-chrome-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.installer-exit { align-self: stretch; flex: 0 0 auto; border: 0; padding-inline: 15px; color: var(--text); background: transparent; font: inherit; }
+.installer-exit:not(:disabled):hover { background: var(--danger); color: var(--bg); }
+.installer-exit:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.installer-exit:disabled { opacity: .5; }
+body[data-mode="installer"] #main-content {
+  overflow: hidden; width: 100%; display: flex; align-items: center;
+  padding: clamp(6px, 2.5vw, 20px);
+}
 .installer-view {
-  display: grid; grid-template-columns: 190px minmax(0, 640px);
+  display: grid; grid-template-columns: minmax(130px, 23%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr); flex: 1 1 0;
   border: 1px solid var(--border-strong); box-shadow: var(--shadow);
-  background: var(--panel); min-height: 430px; max-width: 880px; width: 100%;
+  background: var(--panel); min-height: 0; max-width: 880px; width: 100%;
   border-radius: var(--radius); overflow: hidden;
 }
 .installer-sidebar {
   display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px;
   padding: 24px 14px 14px; color: #fff;
   background: radial-gradient(circle at 50% 30%, rgba(255,255,255,0.14) 0 9%, transparent 42%), linear-gradient(168deg, #1a2c47 0%, #142238 52%, #0d1626 100%);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--border); min-width: 0; min-height: 0; overflow: auto;
 }
 .installer-brand { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .installer-brand img { background: #fff; border-radius: var(--radius); box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
@@ -779,17 +794,47 @@ body[data-mode="installer"] #main-content { overflow: auto; width: 100%; display
 }
 .trust-card.trusted { border-left: 3px solid var(--teal); }
 .trust-card.untrusted { border-left: 3px solid var(--danger); }
-.installer-content { display: flex; flex-direction: column; min-width: 0; background: var(--panel); }
+.installer-content { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
 .installer-banner {
-  flex: 0 0 54px; border-bottom: 1px solid var(--border);
+  flex: 0 0 6px; border-bottom: 1px solid var(--border);
   background: var(--face-2); background-position: right center; background-repeat: no-repeat; background-size: auto 100%;
   box-shadow: inset 0 -2px 0 var(--accent);
 }
-.installer-step { flex: 1 1 auto; padding: 16px 18px; overflow: auto; min-height: 0; color: var(--text); }
+.installer-banner.has-art { flex-basis: 54px; }
+.installer-step { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; color: var(--text); }
+.installer-step-scroll { flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto; overflow-wrap: anywhere;
+  padding: 12px 16px; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.installer-view :is(.installer-step-scroll, .installer-sidebar, .trust-card, .license-box, .health-events, #log-output, .plan-list) {
+  scrollbar-width: thin; scrollbar-color: var(--text-muted) var(--panel);
+}
+.installer-view :is(.installer-step-scroll, .installer-sidebar, .trust-card, .license-box, .health-events, #log-output, .plan-list)::-webkit-scrollbar { width: 10px; height: 10px; }
+.installer-view :is(.installer-step-scroll, .installer-sidebar, .trust-card, .license-box, .health-events, #log-output, .plan-list)::-webkit-scrollbar-thumb { background: var(--text-muted); }
+.installer-step-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .installer-step h1 { font-size: 16px; margin: 0 0 10px; font-weight: 700; }
-.installer-step .step-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
-.installer-step .step-actions .right { display: flex; gap: 8px; }
-.installer-step .step-actions[hidden] { display: none; }
+.installer-step .step-actions {
+  display: flex; flex: 0 0 auto; align-items: center; gap: 6px; flex-wrap: wrap;
+  border-top: 1px solid var(--border); min-height: 48px; background: var(--panel); padding: 6px 16px;
+}
+.installer-step .step-actions .right { display: flex; gap: 6px; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
+.installer-step .step-actions .button { min-height: 31px; padding-inline: 11px; white-space: normal; }
+.installer-step .step-actions .primary { min-width: 68px; }
+.installer-step .summary-grid { grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)); }
+.installer-step :is(.summary-item, .scope-card, .shortcut-card label, .component-card label, .action-card label) { min-width: 0; }
+.installer-step :is(.shortcut-card, .component-card, .action-card, .scope-card, .check-row) input { flex: 0 0 auto; }
+.installer-step :is(.scope-card strong, .scope-card .help) { display: block; }
+.installer-step .scope-options { flex-wrap: wrap; }
+.installer-step .scope-card { flex-basis: 136px; }
+.installer-step .shortcut-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(178px, 100%), 1fr)); gap: 4px; }
+.installer-step .shortcut-card { padding-block: 5px; }
+.installer-step .installer-path-help { margin: 0 0 8px; font-size: 11px; }
+.installer-step .installer-path-help summary { cursor: pointer; }
+.installer-step .health-dashboard, .installer-step .installer-log { margin-inline: 0; }
+body[data-mode="installer"] #toast { bottom: 86px; max-height: 24vh; overflow: auto; }
+@media (max-height: 460px) {
+  .installer-banner.has-art { flex-basis: 24px; }
+  .installer-sidebar { padding-block: 8px; }
+  .installer-brand { gap: 5px; }
+}
 .health-dashboard { margin: 0 18px 12px; border: 1px solid var(--border-strong); padding: 10px 12px; background: var(--panel-2); border-radius: var(--radius-sm); }
 .health-heading { display: flex; justify-content: space-between; align-items: center; }
 .health-heading h2 { margin: 0; font-size: 11px; }
@@ -864,9 +909,13 @@ body[data-mode="installer"] #main-content { overflow: auto; width: 100%; display
   .status-platform, .status-mode { display: none; }
   .output-bar { flex-wrap: wrap; row-gap: 8px; }
   .output-spacer { display: none; }
-  .installer-view { grid-template-columns: 1fr; }
-  .installer-sidebar { flex-direction: row; padding: 10px 12px; }
-  .trust-card { display: none; }
+  .installer-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .installer-sidebar { flex-direction: row; justify-content: space-between; padding: 5px 8px; max-height: 27vh; border-right: 0; border-bottom: 1px solid var(--border); text-align: start; }
+  .installer-brand { flex-direction: row; gap: 6px; min-width: 0; }
+  .installer-brand img { width: 26px; height: 26px; }
+  .trust-card { width: auto; margin: 0; max-width: 54%; max-height: min(70px, 23vh); padding: 4px 6px; }
+  .installer-banner.has-art { flex-basis: 20px; }
+  .installer-step-scroll, .installer-step .step-actions { padding-inline: 9px; }
   .ide-grid { grid-template-columns: 1fr; grid-template-rows: auto; grid-template-areas: 'center'; }
   .ide-explorer, .ide-right, .ide-console, .ide-splitter { display: none; }
 }

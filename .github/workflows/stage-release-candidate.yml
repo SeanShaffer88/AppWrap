@@ -116,6 +116,23 @@ jobs:
           python $checker $env:RELEASE_VERSION --file CHANGELOG.md --extract (Join-Path $env:RUNNER_TEMP 'changelog-entry.md')
 
 
+      - name: Gate candidate packaging on the generated wizard layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $workspace = Join-Path $env:RUNNER_TEMP 'appwrap-layout'
+          npm.cmd install --prefix $workspace --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          $env:APPWRAP_PLAYWRIGHT = Join-Path $workspace 'node_modules/playwright-core'
+          $paths = @(
+            (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Google/Chrome/Application/chrome.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe')
+          )
+          $env:APPWRAP_CHROMIUM = $paths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$env:APPWRAP_CHROMIUM) { throw 'A Chromium browser is required to qualify Setup layout.' }
+          node scripts/test-installer-layout-browser.mjs
+
       - name: Verify packaging inputs and build tools
         shell: pwsh
         run: |

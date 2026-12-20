@@ -65,6 +65,23 @@ jobs:
           node --check ui/project.js
           node --check scripts/dev-server.mjs
 
+  installer-layout:
+    name: Generated installer layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Test the wizard in the runner's Chromium browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$browser"
+          npm install --prefix "$RUNNER_TEMP/appwrap-layout" --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          export APPWRAP_PLAYWRIGHT="$RUNNER_TEMP/appwrap-layout/node_modules/playwright-core"
+          export APPWRAP_CHROMIUM="$browser"
+          node scripts/test-installer-layout-browser.mjs
+
   windows-workspace:
     runs-on: windows-latest
     steps:
