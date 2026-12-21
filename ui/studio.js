@@ -342,9 +342,9 @@
   function requestBuild() {
     if (state.busy || $('modal-root')?.firstElementChild || document.querySelector('.dialog-backdrop:not([hidden])')) return;
     if (window.AppWrapUnified.mounted) {
-      const setup = studio.portableMode !== 'paf';
-      const paf = (studio.portableMode || 'setup') !== 'setup';
-      if (!window.AppWrapUnified.ready({ setup, paf })) return;
+      const mode = window.AppWrapUnified.capabilities(studio.portableMode);
+      if (!window.AppWrapUnified.ready(mode)) return;
+      const {paf} = mode;
       void (paf ? buildPortable() : build());
       return;
     }

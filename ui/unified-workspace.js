@@ -22,6 +22,15 @@
   let selectedPath = '';
   let suggestions = {};
   let suggestedTargets = null;
+  const manualFields = new Set();
+  const metadataOrigins = {};
+  const fields = {name:'package-name', version:'package-version', publisher:'package-publisher', description:'package-description'};
+  const modes = Object.freeze({
+    setup: Object.freeze({setup:true,paf:false}),
+    paf: Object.freeze({setup:false,paf:true}),
+    both: Object.freeze({setup:true,paf:true}),
+  });
+  const capabilities = mode => modes[mode] || modes.setup;
 
   function mount(actions) {
     ops = actions;
@@ -60,6 +69,19 @@
     $('start-from-folder').hidden = true; // single shared source action
     $('unified-choose-source').addEventListener('click', choose);
     $('target-architecture').addEventListener('change', () => { suggestedTargets = null; });
+    for (const [key, id] of Object.entries(fields)) {
+      const input = $(id);
+      const detail = document.createElement('span');
+      detail.id = 'source-origin-' + key;
+      detail.className = 'sr-only';
+      input.after(detail);
+      input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'),detail.id].filter(Boolean).join(' '));
+      input.addEventListener('input', (event) => {
+        if (!event.isTrusted) return;
+        manualFields.add(key);
+        showOrigins();
+      });
+    }
     $('unified-choose-output').addEventListener('click', chooseOutput);
     $('unified-executable').addEventListener('change', (event) => selectCandidate(event.currentTarget.value));
     $('unified-preferences').addEventListener('click', () => $('menu-preferences').click());
@@ -118,6 +140,26 @@
   const cleanToken = (text) => text.replace(/[^a-z0-9.-]+/gi, '-').replace(/^[.-]+|[.-]+$/g, '').slice(0, 90);
   const isVersion = (text) => /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?$/i.test(text);
   const labels = {name: 120, version: 120, publisher: 120, description: 200};
+  const originLabels = {
+    manual:'Set manually', detected:'Detected from the selected source',
+    inferred:'Suggested from the path', missing:'Not detected',
+  };
+  function rememberOrigins(values, raw) {
+    for (const key of Object.keys(fields)) {
+      metadataOrigins[key] = !values[key] ? 'missing' :
+        typeof raw?.[key] === 'string' && raw[key].trim() ? 'detected' : 'inferred';
+    }
+    showOrigins();
+  }
+  function showOrigins() {
+    for (const [key, id] of Object.entries(fields)) {
+      const field = $(id), target = $('source-origin-' + key);
+      const value = originLabels[manualFields.has(key) ? 'manual' : metadataOrigins[key]] || '';
+      if (target) target.textContent = value ? value + '.' : '';
+      if (value) field.setAttribute('title', value);
+      else field.removeAttribute('title');
+    }
+  }
   function metadata(candidate, fallback) {
     return Object.fromEntries(Object.entries(labels).map(([key, limit]) => {
       let value = typeof candidate?.[key] === 'string' ? candidate[key].trim() : '';
@@ -191,6 +233,7 @@
       discovered = candidates;
       selectedPath = candidate?.relativePath || '';
       suggestions = found;
+      rememberOrigins(found, merged);
       const message = candidates.length && !candidate ? 'Choose the primary executable or select data files only.' :
         candidate && details ? 'Executable metadata detected. Review it and fill any blanks.' :
         'Folder ready. Fill in metadata that could not be detected.';
@@ -198,6 +241,9 @@
       if (portable?.appId) hints.push('Found existing PortableApps metadata.');
       if (scan.files.some(({source}) => /\.(?:runtimeconfig|deps)\.json$/i.test(source))) hints.push('Found .NET metadata; runtime requirements are not verified.');
       if (exes.length > 64) hints.push('Showing the first 64 executables; use the manifest to choose another.');
+      for (const warning of (Array.isArray(details?.warnings) ? details.warnings : []).slice(0,2)) {
+        if (typeof warning === 'string' && warning.length <= 240) hints.push(warning);
+      }
       showCandidates(candidates, selectedPath, [message, ...hints].join(' '));
     } catch (error) { status.textContent = `${errorMessage(error)} The project was not replaced.`; }
     finally { scanning = false; }
@@ -215,7 +261,10 @@
     const candidate = discovered.find((item) => item.relativePath === path);
     const found = metadata(candidate, candidate ? filename(path).replace(/\.exe$/i, '') : filename($('source-root').value));
     for (const key of Object.keys(labels)) {
-      if (!manifest.package[key] || manifest.package[key] === suggestions[key]) manifest.package[key] = found[key];
+      if (manualFields.has(key)) continue;
+      if ((manifest.package[key] ?? '') === (suggestions[key] ?? '')) {
+        manifest.package[key] = found[key];
+      } else manualFields.add(key);
     }
     if (candidate) manifest.package.main_executable = path;
     else delete manifest.package.main_executable;
@@ -229,6 +278,7 @@
     } else suggestedTargets = null;
     selectedPath = path;
     suggestions = found;
+    rememberOrigins(found, candidate);
     ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
     $('unified-source-status').textContent = candidate ? `Selected ${path}. Review metadata before building.` :
       path === '__none__' ? 'No executable will launch. The package contains data files only.' : 'Choose an executable, or select data files only.';
@@ -277,6 +327,9 @@
     selectedPath = '';
     suggestions = {};
     suggestedTargets = null;
+    manualFields.clear();
+    for (const key of Object.keys(fields)) delete metadataOrigins[key];
+    showOrigins();
     showCandidates([], null, 'AppWrap reads metadata locally without running the app.');
     $('unified-build-outcome').hidden = true;
     $('unified-last-success').hidden = true;
@@ -303,21 +356,22 @@
 
   function sync(mode) {
     if (!mounted) return;
+    const {setup,paf} = capabilities(mode);
     for (const group of $('unified-advanced-contents').querySelectorAll('[data-output-kind]')) {
-      group.hidden = group.dataset.outputKind === 'setup' ? mode === 'paf' : group.dataset.outputKind === 'paf' ? mode === 'setup' : false;
+      group.hidden = group.dataset.outputKind === 'setup' ? !setup : group.dataset.outputKind === 'paf' ? !paf : false;
     }
     // Format-independent source and descriptor editing are useful for both outputs,
     // but Windows runtime/signing inputs are not relevant to a PAF-only build.
-    $('signing-details').hidden = mode === 'paf';
+    $('signing-details').hidden = !setup;
     const raw = $('visual-panel').hidden;
     for (const id of ['package-name', 'package-version']) $(id).readOnly = raw;
     $('unified-code-notice').hidden = !raw;
-    const source = $('source-root').value.trim();
+    const source = $(setup ? 'source-root' : 'paf-folder').value.trim();
     $('unified-source-path').textContent = source || 'No folder selected';
     $('unified-source-path').title = source;
     const outputs = [];
-    if (mode !== 'paf') outputs.push($('output-path').value.trim() || 'Choose the Windows installer destination');
-    if (mode !== 'setup') outputs.push($('paf-output').value.trim() || 'Choose the PortableApps destination');
+    if (setup) outputs.push($('output-path').value.trim() || 'Choose the Windows installer destination');
+    if (paf) outputs.push($('paf-output').value.trim() || 'Choose the PortableApps destination');
     const list = $('unified-output-paths');
     list.replaceChildren(...outputs.map((item) => {
       const row = document.createElement('li');
@@ -363,5 +417,5 @@
     open.hidden = !path;
   }
 
-  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, get mounted() { return mounted; } };
+  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, capabilities, get mounted() { return mounted; } };
 })();
