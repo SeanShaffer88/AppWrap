@@ -168,6 +168,13 @@
       else field.removeAttribute('title');
     }
   }
+  function applicationIconHint(candidate) {
+    const icon = candidate?.applicationIcon;
+    if (!icon || !Number.isInteger(icon.width) || !Number.isInteger(icon.height) ||
+        !Number.isInteger(icon.bitDepth) || icon.width < 1 || icon.width > 256 ||
+        icon.height < 1 || icon.height > 256 || icon.bitDepth < 1 || icon.bitDepth > 32) return '';
+    return 'Embedded application icon: ' + icon.width + ' x ' + icon.height + ', ' + icon.bitDepth + '-bit. It has not been applied to the installer.';
+  }
   function runtimeHints(files) {
     const names = files.map(({source}) => filename(source).toLowerCase());
     const hints = [];
@@ -329,6 +336,8 @@
         candidate && details ? 'Executable metadata detected. Review it and fill any blanks.' :
         'Folder ready. Fill in metadata that could not be detected.';
       const hints = [];
+      const iconHint = applicationIconHint(candidate);
+      if (iconHint) hints.push(iconHint);
       if (portable?.appId) hints.push('Found existing PortableApps metadata.');
       hints.push(...runtimeHints(scan.files));
       if (exes.length > 64) hints.push('Showing the first 64 executables; use the manifest to choose another.');
@@ -410,7 +419,8 @@
     suggestions = found;
     rememberOrigins(found, candidate);
     ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
-    $('unified-source-status').textContent = candidate ? `Selected ${path}. Review metadata before building.` :
+    $('unified-source-status').textContent = candidate ?
+      [`Selected ${path}. Review metadata before building.`, applicationIconHint(candidate)].filter(Boolean).join(' ') :
       path === '__none__' ? 'No executable will launch. The package contains data files only.' : 'Choose an executable, or select data files only.';
   }
 
