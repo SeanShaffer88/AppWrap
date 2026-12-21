@@ -853,6 +853,17 @@ fn publish(
     expected: &[OutputIdentity],
     journal: &Path,
 ) -> Result<()> {
+    publish_with_journal(pairs, expected, journal, |path, map| {
+        write(path, &serde_json::to_vec_pretty(map)?)
+    })
+}
+
+fn publish_with_journal(
+    pairs: &[(PathBuf, PathBuf)],
+    expected: &[OutputIdentity],
+    journal: &Path,
+    persist: impl Fn(&Path, &RecoveryMap) -> Result<()>,
+) -> Result<()> {
     let mut map = RecoveryMap {
         schema_version: 1,
         phase: "prepared".into(),
@@ -896,7 +907,7 @@ fn publish(
             state: "prepared".into(),
         });
     }
-    write(journal, &serde_json::to_vec_pretty(&map)?)?;
+    persist(journal, &map)?;
     let result = (|| -> Result<()> {
         for index in 0..map.members.len() {
             let member = map.members[index].clone();
@@ -907,7 +918,7 @@ fn publish(
             if let Some(previous) = &member.previous {
                 move_absent(&member.destination, &member.backup)?;
                 map.members[index].state = "backedUp".into();
-                write(journal, &serde_json::to_vec_pretty(&map)?)?;
+                persist(journal, &map)?;
                 if !matches_content(&member.backup, previous) {
                     return Err(invalid(
                         "Previous output backup failed identity verification.",
@@ -916,12 +927,16 @@ fn publish(
             }
             move_absent(&member.prepared, &member.destination)?;
             map.members[index].state = "published".into();
-            write(journal, &serde_json::to_vec_pretty(&map)?)?;
+            persist(journal, &map)?;
             if !matches_content(&member.destination, &member.candidate) {
                 return Err(invalid("Published candidate failed identity verification."));
             }
         }
-        Ok(())
+        // Until the completion record is stored, publication remains
+        // reversible. A failed final write uses the same verified rollback
+        // as a failed member publication.
+        map.phase = "complete".into();
+        persist(journal, &map)
     })();
     if let Err(error) = result {
         let unresolved = restore_publication(&map.members);
@@ -931,16 +946,23 @@ fn publish(
             "recoveryRequired"
         }
         .into();
-        let _ = write(journal, &serde_json::to_vec_pretty(&map)?);
+        let details = if unresolved.is_empty() {
+            "Previous output state verified".into()
+        } else {
+            unresolved.join("; ")
+        };
+        let evidence = match persist(journal, &map) {
+            Ok(()) => format!("Exact identities retained in {}", journal.display()),
+            Err(journal_error) => format!(
+                "Could not record recovery phase: {journal_error}; last journal at {} may be stale",
+                journal.display()
+            ),
+        };
         return Err(invalid(format!(
-            "Publication stopped: {error}; recovery phase {}; {}. Exact identities retained in {}.",
-            map.phase,
-            unresolved.join("; "),
-            journal.display()
+            "Publication stopped: {error}; recovery phase {}; {details}. {evidence}.",
+            map.phase
         )));
     }
-    map.phase = "complete".into();
-    write(journal, &serde_json::to_vec_pretty(&map)?)?;
     Ok(())
 }
 
@@ -1231,6 +1253,71 @@ mod tests {
         assert_eq!(map.phase, "complete");
         assert!(map.members.iter().all(|member| member.state == "published"));
     }
+
+    #[test]
+    fn final_journal_failure_restores_both_outputs_and_receipts() {
+        for (change_output, fail_recovery_write) in [(false, false), (true, false), (false, true)] {
+            let root = tempfile::tempdir().unwrap();
+            let journal = root.path().join("publication.json");
+            let mut pairs = Vec::new();
+            let mut previous = Vec::new();
+            for (index, name) in ["Setup.exe", "Setup.json", "Demo.paf.exe", "Demo.paf.json"]
+                .into_iter()
+                .enumerate()
+            {
+                let destination = root.path().join(name);
+                let candidate = root.path().join(format!("candidate-{index}"));
+                // Include both replaced members and a newly created member.
+                if index != 3 {
+                    fs::write(&destination, format!("previous-{index}")).unwrap();
+                    previous.push(output_identity(&destination).unwrap());
+                }
+                fs::write(&candidate, format!("current-{index}")).unwrap();
+                pairs.push((candidate, destination));
+            }
+            let error = publish_with_journal(&pairs, &previous, &journal, |path, map| {
+                if map.phase == "complete" {
+                    for (index, (_, destination)) in pairs.iter().enumerate() {
+                        assert_eq!(
+                            fs::read(destination).unwrap(),
+                            format!("current-{index}").into_bytes()
+                        );
+                    }
+                    if change_output {
+                        fs::write(&pairs[2].1, b"foreign change").unwrap();
+                    }
+                    return Err(invalid("Injected completion journal write failure"));
+                }
+                if fail_recovery_write && map.phase == "rolledBack" {
+                    return Err(invalid("Injected recovery journal write failure"));
+                }
+                write(path, &serde_json::to_vec_pretty(map)?)
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("Injected completion journal write failure"));
+            let map: RecoveryMap = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+            assert!(!pairs[3].1.exists());
+            for (index, expected) in previous.iter().enumerate() {
+                if change_output && index == 2 {
+                    assert_eq!(fs::read(&expected.path).unwrap(), b"foreign change");
+                    assert!(matches_content(&map.members[index].backup, expected));
+                    assert_eq!(map.phase, "recoveryRequired");
+                    assert!(error.contains("recovery phase recoveryRequired"));
+                } else {
+                    assert_eq!(&output_identity(&expected.path).unwrap(), expected);
+                }
+            }
+            if fail_recovery_write {
+                assert_eq!(map.phase, "prepared");
+                assert!(error.contains("may be stale"));
+            } else if !change_output {
+                assert_eq!(map.phase, "rolledBack");
+                assert!(error.contains("recovery phase rolledBack"));
+            }
+        }
+    }
+
     #[test]
     fn metadata_interpolation_is_never_compiler_code() {
         assert!(checked_literal_ini("[Details]\nName=Example\n").is_ok());
