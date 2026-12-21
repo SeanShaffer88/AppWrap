@@ -1389,6 +1389,170 @@ mod tests {
         assert_eq!(fs::read(output).unwrap(), b"prior installer");
         assert_eq!(fs::read(receipt).unwrap(), b"prior receipt");
     }
+
+    #[cfg(windows)]
+    fn interruption_pairs(root: &Path, count: usize) -> Vec<(PathBuf, PathBuf)> {
+        [
+            "Demo.paf.exe",
+            "Demo.paf.exe.build.json",
+            "Setup.exe",
+            "Setup.exe.build.json",
+        ]
+        .into_iter()
+        .take(count)
+        .enumerate()
+        .map(|(index, name)| (root.join(format!("input-{index}")), root.join(name)))
+        .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_publication_interruption_worker() {
+        let Some(root) = std::env::var_os("APPWRAP_TEST_PORTABLE_INTERRUPTION_ROOT") else {
+            return;
+        };
+        let mode = std::env::var("APPWRAP_TEST_PORTABLE_INTERRUPTION_POINT").unwrap();
+        let root = PathBuf::from(root);
+        let count = if root.join("input-3").is_file() { 4 } else { 2 };
+        let pairs = interruption_pairs(&root, count);
+        let expected: Vec<_> = pairs
+            .iter()
+            .map(|(_, destination)| output_identity(destination).unwrap())
+            .collect();
+        publish_with_journal(
+            &pairs,
+            &expected,
+            &root.join("publication.json"),
+            |path, map| {
+                let stop = match (mode.as_str(), map.members[0].state.as_str()) {
+                    ("before-first-record", "prepared") => Some(71),
+                    ("before-backup-record", "backedUp") => Some(72),
+                    _ => None,
+                };
+                if let Some(code) = stop {
+                    // Exit without unwinding or running the lock guards. This
+                    // fixture does not simulate a machine reboot or power loss.
+                    std::process::exit(code);
+                }
+                write(path, &serde_json::to_vec_pretty(map)?)
+            },
+        )
+        .unwrap();
+        panic!("interruption worker reached the end of publication");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_interruption_between_journal_writes_retains_evidence_and_blocks_retry() {
+        for count in [2, 4] {
+            for (point, code) in [("before-first-record", 71), ("before-backup-record", 72)] {
+                let root = tempfile::tempdir().unwrap();
+                let pairs = interruption_pairs(root.path(), count);
+                let journal = root.path().join("publication.json");
+                for (index, (input, destination)) in pairs.iter().enumerate() {
+                    fs::write(input, format!("candidate-content-{index}")).unwrap();
+                    fs::write(destination, format!("previous-content-{index}")).unwrap();
+                }
+                let identities = |use_candidate: bool| -> Vec<_> {
+                    pairs
+                        .iter()
+                        .map(|(input, destination)| {
+                            output_identity(if use_candidate { input } else { destination })
+                                .unwrap()
+                        })
+                        .collect()
+                };
+                let previous = identities(false);
+                let candidates = identities(true);
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "portable::build::tests::portable_publication_interruption_worker",
+                    ])
+                    .env("APPWRAP_TEST_PORTABLE_INTERRUPTION_ROOT", root.path())
+                    .env("APPWRAP_TEST_PORTABLE_INTERRUPTION_POINT", point)
+                    .status()
+                    .unwrap();
+                assert_eq!(status.code(), Some(code));
+
+                let snapshot = || -> Vec<OutputIdentity> {
+                    let mut paths: Vec<_> = fs::read_dir(root.path())
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .collect();
+                    paths.sort();
+                    paths
+                        .into_iter()
+                        .map(|path| output_identity(&path).unwrap())
+                        .collect()
+                };
+                let evidence = snapshot();
+                let candidate_siblings: Vec<_> = evidence
+                    .iter()
+                    .filter(|item| {
+                        item.path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with(".appwrap-candidate-")
+                    })
+                    .collect();
+                let backups: Vec<_> = evidence
+                    .iter()
+                    .filter(|item| {
+                        item.path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with(".appwrap-pair-")
+                    })
+                    .collect();
+                assert_eq!(candidate_siblings.len(), count);
+                for (index, (input, destination)) in pairs.iter().enumerate() {
+                    assert_eq!(output_identity(input).unwrap(), candidates[index]);
+                    let sibling = candidate_siblings
+                        .iter()
+                        .find(|item| {
+                            item.path
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .ends_with(&format!("-{index}"))
+                        })
+                        .unwrap();
+                    assert!(matches_content(&sibling.path, &candidates[index]));
+                    assert!(destination.with_extension("appwrap-publish.lock").is_file());
+                    if code == 72 && index == 0 {
+                        assert!(!destination.exists());
+                    } else {
+                        assert_eq!(output_identity(destination).unwrap(), previous[index]);
+                    }
+                }
+                if code == 71 {
+                    assert!(!journal.exists());
+                    assert!(backups.is_empty());
+                } else {
+                    assert_eq!(backups.len(), 1);
+                    let record: RecoveryMap =
+                        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+                    assert_eq!(record.phase, "prepared");
+                    assert_eq!(record.members.len(), count);
+                    assert!(record
+                        .members
+                        .iter()
+                        .all(|member| member.state == "prepared"));
+                    assert_eq!(record.members[0].backup, backups[0].path);
+                    assert_eq!(record.members[0].previous.as_ref(), Some(&previous[0]));
+                    assert!(matches_content(&backups[0].path, &previous[0]));
+                }
+
+                let error = publish(&pairs, &previous, &journal).unwrap_err();
+                assert!(error.to_string().contains("another or unfinished build"));
+                assert_eq!(snapshot(), evidence, "retry must not change any evidence");
+            }
+        }
+    }
+
     #[test]
     fn complete_pair_is_regular_and_journaled() {
         let root = tempfile::tempdir().unwrap();
