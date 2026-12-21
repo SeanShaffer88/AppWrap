@@ -161,6 +161,21 @@
       else field.removeAttribute('title');
     }
   }
+  function runtimeHints(files) {
+    const names = files.map(({source}) => filename(source).toLowerCase());
+    const hints = [];
+    if (names.some(name => /[.](?:runtimeconfig|deps)[.]json$/.test(name))) {
+      hints.push('.NET metadata is present.');
+    } else if (names.some(name => name.endsWith('.exe.config'))) {
+      hints.push('An executable configuration file is present; it may be for .NET Framework.');
+    }
+    if (names.includes('webview2loader.dll')) hints.push('A WebView2 loader is included.');
+    if (names.some(name => /^(?:vcruntime|msvcp)140[0-9_.]*[.]dll$/.test(name))) {
+      hints.push('Visual C++ runtime files are included.');
+    }
+    if (hints.length) hints.push('These files are clues, not verified prerequisites.');
+    return hints;
+  }
   function metadata(candidate, fallback) {
     return Object.fromEntries(Object.entries(labels).map(([key, limit]) => {
       let value = typeof candidate?.[key] === 'string' ? candidate[key].trim() : '';
@@ -282,7 +297,7 @@
         'Folder ready. Fill in metadata that could not be detected.';
       const hints = [];
       if (portable?.appId) hints.push('Found existing PortableApps metadata.');
-      if (scan.files.some(({source}) => /\.(?:runtimeconfig|deps)\.json$/i.test(source))) hints.push('Found .NET metadata; runtime requirements are not verified.');
+      hints.push(...runtimeHints(scan.files));
       if (exes.length > 64) hints.push('Showing the first 64 executables; use the manifest to choose another.');
       for (const warning of (Array.isArray(details?.warnings) ? details.warnings : []).slice(0,2)) {
         if (typeof warning === 'string' && warning.length <= 240) hints.push(warning);

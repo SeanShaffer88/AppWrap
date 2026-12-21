@@ -39,7 +39,7 @@ try {
             case 'app_mode': return 'compiler';
             case 'choose_directory': return paths.shift();
             case 'inspect_studio_source': {
-              const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400}],totalBytes:4400},
+              const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400},{source:'Fixture.runtimeconfig.json',bytes:200},{source:'WebView2Loader.dll',bytes:600},{source:'vcruntime140_1.dll',bytes:700}],totalBytes:5900},
                 metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0',publisher:'Fixture Publisher',description:'Test fixture'}],truncated:false}};
               if (args.sourceRoot.endsWith('PortableFixtureReady')) answer.metadata.portableApps = {
                 appId:'ExamplePortable', name:'Package name must not replace manual input',
@@ -120,6 +120,8 @@ try {
     await page.keyboard.press('Enter');
     await page.locator('#unified-executable').waitFor();
     assert.equal(await page.locator('#unified-executable').inputValue(),'');
+    const hints = await page.locator('#unified-source-status').textContent();
+    for (const hint of ['.NET metadata','WebView2 loader','Visual C++ runtime files','not verified prerequisites']) assert.ok(hints.includes(hint));
     await page.locator('#unified-executable').selectOption('Fixture.exe');
     assert.equal(await page.locator('#package-name').inputValue(),'Fixture Tool');
     assert.equal(await page.locator('#package-version').inputValue(),'2.0.0');
@@ -128,6 +130,7 @@ try {
     assert.equal(manifest.package.main_executable,'Fixture.exe');
     assert.equal(manifest.install.launch_after_install,false);
     assert.equal(manifest.install.default_scope,'per_user');
+    assert.equal(manifest.prerequisites,undefined);
     assert.deepEqual(manifest.install.architectures,['x64']);
     await page.locator('#unified-executable').selectOption('__none__');
     const dataOnly = JSON.parse(await page.locator('#manifest-editor').inputValue());
