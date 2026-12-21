@@ -2104,6 +2104,7 @@
       },
       displayPath,
       outputMode: () => studio.portableMode || 'setup',
+      currentExecutable: () => readSection($('manifest-editor').value, 'package', 'main_executable'),
     });
     syncInstallFields();
     updateConfigureSummary();

@@ -152,6 +152,14 @@ try {
     assert.equal(await page.locator('#package-publisher').inputValue(),'');
     assert.equal(await page.locator('#package-publisher').getAttribute('title'),'Set manually');
     await page.locator('#package-publisher').fill('Fixture Publisher');
+    assert.deepEqual(await page.evaluate(()=>AppWrapUnified.metadataOverrides()),['publisher']);
+    await page.evaluate(()=>{AppWrapUnified.restoreMetadataOverrides(['publisher','unsupported']);});
+    assert.deepEqual(await page.evaluate(()=>AppWrapUnified.metadataOverrides()),['publisher']);
+    await page.evaluate(()=>paths.unshift('C:/Fixtures/Application'));
+    await page.locator('#unified-choose-source').click();
+    await page.waitForFunction(()=>document.querySelector('#unified-source-status').textContent.startsWith('Source inspection refreshed'));
+    assert.equal(await page.locator('#package-publisher').inputValue(),'Fixture Publisher');
+    assert.deepEqual(JSON.parse(await page.locator('#manifest-editor').inputValue()).install.architectures,['arm64']);
     await page.locator('#unified-advanced > summary').click();
     await page.locator('#output-mode-paf').click();
     assert.equal(await page.locator('#disclosure-options').getAttribute('hidden'),'');

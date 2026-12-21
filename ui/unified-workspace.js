@@ -83,6 +83,13 @@
         showOrigins();
       });
     }
+    $('manifest-editor').addEventListener('input', event => {
+      if (!event.isTrusted || !$('visual-panel').hidden) return;
+      // An explicit edit in Code view takes precedence over every suggestion.
+      for (const key of Object.keys(fields)) manualFields.add(key);
+      suggestedTargets = null;
+      showOrigins();
+    });
     $('unified-choose-output').addEventListener('click', chooseOutput);
     $('unified-executable').addEventListener('change', (event) => selectCandidate(event.currentTarget.value));
     $('unified-preferences').addEventListener('click', () => $('menu-preferences').click());
@@ -176,6 +183,18 @@
     if (hints.length) hints.push('These files are clues, not verified prerequisites.');
     return hints;
   }
+  function metadataOverrides() {
+    return Object.keys(fields).filter(key => manualFields.has(key));
+  }
+  function restoreMetadataOverrides(values) {
+    manualFields.clear();
+    if (Array.isArray(values)) {
+      for (const key of values.slice(0, 16)) {
+        if (Object.hasOwn(fields, key)) manualFields.add(key);
+      }
+    }
+    showOrigins();
+  }
   function metadata(candidate, fallback) {
     return Object.fromEntries(Object.entries(labels).map(([key, limit]) => {
       let value = typeof candidate?.[key] === 'string' ? candidate[key].trim() : '';
@@ -252,6 +271,20 @@
         ...(byPath.get(pathKey(source)) || { architecture: 'unknown' }), relativePath: source,
       }));
       const candidate = exes.length === 1 && !details?.truncated && byPath.has(pathKey(candidates[0].relativePath)) && !isHelper(candidates[0].relativePath) ? candidates[0] : null;
+      if (pathKey($('source-root').value.trim()) === pathKey(ops.displayPath(scan.root))) {
+        const note = 'Source inspection refreshed. Saved fields, file rules and output settings were kept.';
+        if ($('manifest-format').value !== 'json') {
+          status.textContent = note;
+          return;
+        }
+        const current = ops.currentExecutable();
+        discovered = candidates;
+        selectedPath = current && candidates.some(item => pathKey(item.relativePath) === pathKey(current)) ?
+          candidates.find(item => pathKey(item.relativePath) === pathKey(current)).relativePath :
+          (current ? '' : '__none__');
+        showCandidates(candidates, selectedPath, note);
+        return;
+      }
       const inferred = candidate ? filename(candidate.relativePath).replace(/\.exe$/i, '') : filename(scan.root);
       const portable = details?.portableApps;
       const fromPaf = portable ? {
@@ -522,5 +555,5 @@
     open.hidden = !path;
   }
 
-  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, capabilities, get mounted() { return mounted; } };
+  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, capabilities, metadataOverrides, restoreMetadataOverrides, get mounted() { return mounted; } };
 })();

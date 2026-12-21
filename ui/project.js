@@ -66,11 +66,17 @@
   function collect() {
     const build = {};
     for (const [key, id] of Object.entries(BUILD_FIELDS)) build[key] = $(id)?.value.trim() || '';
+    const metadataOverrides = window.AppWrapUnified?.metadataOverrides?.() || [];
     return {
       appwrapProject: 1,
       manifest: { format: $('manifest-format').value === 'json' ? 'json' : 'toml', text: $('manifest-editor').value },
       build,
-      studio: { fileEdits: window.AppWrapStudio?.fileEdits || {}, predecessorReceipt: window.AppWrapStudio?.releaseReceipt || null, portable: portableProjectData(window.AppWrapStudio?.portableConfiguration) },
+      studio: {
+        fileEdits: window.AppWrapStudio?.fileEdits || {},
+        predecessorReceipt: window.AppWrapStudio?.releaseReceipt || null,
+        portable: portableProjectData(window.AppWrapStudio?.portableConfiguration),
+        ...(metadataOverrides.length ? {metadataOverrides} : {}),
+      },
     };
   }
 
@@ -87,6 +93,7 @@
       window.AppWrapStudio?.setFileEdits?.(document.studio?.fileEdits || {});
       window.AppWrapStudio?.setReleaseReceipt?.(document.studio?.predecessorReceipt);
       window.AppWrapStudio?.setPortableConfiguration?.(portableProjectData(document.studio?.portable));
+      window.AppWrapUnified?.restoreMetadataOverrides?.(document.studio?.metadataOverrides);
       setEditorMode('visual');
       syncVisualFromEditor();
       updatePreview();
