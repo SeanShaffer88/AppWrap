@@ -201,6 +201,7 @@ function setEditorMode(mode) {
   $('toml-panel').hidden = visual;
   $('editor-state').textContent = visual ? 'Visual setup' : 'TOML manifest';
   if (visual) syncVisualFromEditor();
+  else window.AppWrapStudio?.onPreviewUpdate?.();
 }
 
 function updatePreview() {
@@ -378,10 +379,10 @@ async function showCompiler() {
   state.mode = 'compiler';
   state.manifest = state.manifest || { files: [], components: [], actions: [] };
   if (!$('manifest-editor').value.trim()) {
-    try {
-      const response = await fetch('examples/minimal.toml', { cache: 'no-store' });
-      $('manifest-editor').value = response.ok ? await response.text() : '';
-    } catch { /* remain empty */ }
+    $('manifest-format').value = 'json';
+    $('manifest-editor').value = JSON.stringify({ schema_version: 1, package: {
+      id: '', name: '', version: '', publisher: '', description: ''
+    }, install: { default_scope: 'per_user', launch_after_install: false }, files: [], components: [] }, null, 2);
   }
   syncVisualFromEditor();
   window.AppWrapStudio?.init();
@@ -1057,7 +1058,7 @@ async function boot() {
   $('toolbar-help').addEventListener('click', () => $('menu-about').click());
   $('menu-file-new').addEventListener('click', () => $('new-manifest').click());
   $('menu-file-open').addEventListener('click', () => $('toolbar-open').click());
-  $('wizard-cancel').addEventListener('click', () => $('menu-exit').click());
+  $('wizard-cancel')?.addEventListener('click', () => $('menu-exit').click());
   $('menu-exit').addEventListener('click', () => { window.close(); toast('If the window stays open, close it from the title bar.'); });
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented) return;
@@ -1108,11 +1109,6 @@ async function boot() {
   $('validate-button').addEventListener('click', () => validateManifest().catch((error) => toast(errorMessage(error), true)));
   $('preview-button').addEventListener('click', () => { renderPreview(); toast('Virtual preview updated. It does not write to the destination.'); });
   $('verbose-log').addEventListener('change', () => { state.verbose = $('verbose-log').checked; if (state.verbose && !$('log-output').textContent) $('log-output').textContent = 'Verbose logging enabled.\n'; });
-  $('telemetry-toggle').addEventListener('click', async () => {
-    const enabled = $('telemetry-toggle').getAttribute('aria-pressed') !== 'true';
-    try { const result = await invoke('set_telemetry', { enabled }); $('telemetry-toggle').setAttribute('aria-pressed', String(enabled)); $('telemetry-toggle').textContent = `Local telemetry: ${enabled ? 'on' : 'off'}`; toast(result.local_only ? 'Preference saved. Telemetry is local-only and opt-in.' : 'Telemetry preference saved.'); }
-    catch (error) { toast(errorMessage(error), true); }
-  });
   const listen = globalThis.__TAURI__?.event?.listen;
   if (listen) await listen('install://event', (event) => updateHealth(event.payload));
   try {

@@ -87,11 +87,47 @@
       window.AppWrapStudio?.setFileEdits?.(document.studio?.fileEdits || {});
       window.AppWrapStudio?.setReleaseReceipt?.(document.studio?.predecessorReceipt);
       window.AppWrapStudio?.setPortableConfiguration?.(portableProjectData(document.studio?.portable));
-      setEditorMode(window.document?.body?.dataset.modeLevel === 'basic' ? 'visual' : 'toml');
+      setEditorMode('visual');
       syncVisualFromEditor();
       updatePreview();
     } finally { project.applying = false; }
     void validateManifest(true).catch(() => {});
+  }
+
+  const RECENT_KEY = 'appwrap.recentProjects.v1';
+  function recentProjects() {
+    try {
+      const rows = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+      return Array.isArray(rows) ? rows.filter((item) =>
+        typeof item === 'string' && item.length <= 1024 && /^([a-z]:[\\/])/i.test(item) && /\.(awproj|toml|json)$/i.test(item)).slice(0, 5) : [];
+    } catch { return []; }
+  }
+  function renderRecent() {
+    const target = $('unified-recent');
+    if (!target || typeof target.replaceChildren !== 'function') return;
+    const rows = recentProjects();
+    target.hidden = !rows.length;
+    target.replaceChildren();
+    if (!rows.length) return;
+    const heading = document.createElement('span');
+    heading.className = 'recent-label';
+    heading.textContent = 'Recent Projects';
+    target.append(heading);
+    for (const path of rows) {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'menu-item'; item.setAttribute('role','menuitem');
+      item.textContent = fileName(path); item.title = path;
+      item.addEventListener('click', () => { if (!state.busy) void openPath(path); });
+      target.append(item);
+    }
+  }
+  function rememberRecent(path) {
+    if (typeof path !== 'string' || path.length > 1024 || !/^([a-z]:[\\/])/i.test(path) || !/\.(awproj|toml|json)$/i.test(path)) return;
+    try {
+      const rows = [path, ...recentProjects().filter(p => p.toLowerCase() !== path.toLowerCase())].slice(0, 5);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(rows));
+    } catch { /* persistence is optional */ }
+    renderRecent();
   }
 
   function adopt({ path, kind, fingerprint, savedAt = null }) {
@@ -100,6 +136,7 @@
     project.revision += 1;
     pendingSince = 0;
     clearTimeout(draftTimer);
+    if (path) rememberRecent(path);
     renderStatus();
   }
 
@@ -579,6 +616,7 @@
       event.preventDefault();
       event.returnValue = '';
     });
+    renderRecent();
     renderStatus();
   }
 

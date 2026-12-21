@@ -1,24 +1,22 @@
 # AppWrap
 
-Build Windows setup programs with a guided desktop editor or command-line tools.
+Build Windows and PortableApps installers in one desktop workspace. Use the command line to automate Windows Setup builds.
 
 **On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
 
 ## Start here
 
-Download the Windows setup or portable edition of **AppWrap itself**. In 1.15.0, the desktop editor provides guided Basic and configurable Expert workflows for Windows MSI, PortableApps.com, and sample installer output. The sample installer is a demo.
+[Download the latest verified AppWrap release](https://github.com/SeanShaffer88/AppWrap/releases/latest). Stable releases may still show the legacy workspace.
 
-[Download and release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.15.0)
-
-**First installer:** Open a starter project, add your app files, and choose **Build installer**. Test the result before distributing it.
+**First package:** Drop or choose the application folder, review the detected fields, select the package type and choose an output location. Expand **Advanced Options** for signing, PortableApps configuration, the manifest, or installation behavior. Test the resulting package before distributing it.
 
 **Studio needs Microsoft Edge WebView2 Runtime.** If Studio cannot open, install or repair the runtime, then open AppWrap again. For an offline PC, get the x64 [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) on a PC with internet access. The AppWrap CLI and MCP server do not need WebView2.
 
 ## Screenshots
 
-![AppWrap showing Basic and Expert modes over the setup editor](docs/screenshots/appwrap-1.13.0-first-launch.png)
+![AppWrap unified workspace on a synthetic application fixture](docs/screenshots/appwrap-unified-workspace.png)
 
-The screenshot is retained as a historical layout reference; current 1.15.0 builds use the Basic/Expert studio workflow.
+The new workspace shown here is under qualification. Older released versions open the legacy authoring interface.
 
 ## Help and reference
 
@@ -27,23 +25,16 @@ The screenshot is retained as a historical layout reference; current 1.15.0 buil
 
 AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
 
-> **Status:** v1.15.0 packages the Rust/Tauri compiler/runtime—including embedded MCP automation and CLI support—as a per-user MSI, a PortableApps.com `.paf.exe` installer, and an inert **Sample** demonstration installer. Basic mode is guided; Expert mode exposes the full configuration surface. AppWrap remains offline and does not require an Authenticode certificate. See [verification](docs/VERIFICATION.md) for observed Windows qualification and remaining limits.
+> Build and release qualification is tracked in [verification](docs/VERIFICATION.md). The authoring redesign does not change the generated installer's runtime or its normal installation prompts.
 
-## Guided studio
+## One workspace
 
-In the current source, choose **Basic** or **Expert** from **View**. Both edit the same project and apply the same build safeguards. Basic walks through the numbered setup stages, shows the next action beside the navigation buttons and checks the package before enabling Files and Build.
+1. **Choose Folder** or drop a folder. AppWrap inspects executable metadata without running the application. Select the main executable if there are several. Detected fields are suggestions, not proof of identity.
+2. Review the app name and version. Supply any missing publisher details in **Advanced Options**. A .NET metadata hint is not a dependency guarantee.
+3. Select **Windows Installer**, **PortableApps**, or **Both Packages** and review the output paths. Windows Setup requires an explicit local signing key. PortableApps requires an existing formatted source folder and locally authorized pinned tools.
+4. Build locally. The result reports names, sizes and validation, with open-folder and log actions. Installer preview, rehearsal, detailed logs, receipts and raw TOML/JSON remain under **Advanced Options**.
 
-**Expert** opens a pipeline beside a simulated installer preview. Select a node to edit its inputs or run checks. The bottom tabs open Manifest, Assets, Pipeline, Rehearsal, PortableApps, Build and Receipt. The timeline shows stage order. Its bars do not measure elapsed time. Read actual build messages and receipts in the output console.
-
-Drag a divider or use the arrow keys to resize panes. Toggle the explorer with **Ctrl+B**, inspector with **Ctrl+Alt+B**, and timeline and console with **Ctrl+J**. In small windows, use the same controls to open the side panels over the editor. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Manifest, Build and Receipt. **Ctrl+Shift+B** starts the build workflow.
-
-1. Describe the app in everyday language or choose a starter template.
-2. Select the app files folder **on the build machine** and choose **Include all files**. AppWrap generates editable package entries.
-3. Choose the output `.exe` path and create or select a local signing key. Private keys are never embedded in the installer.
-4. Review compatibility, planned changes, uninstall/rollback behavior, accessibility checks, and any warnings.
-5. Build locally. The Rust compiler reports progress; the result includes the output folder, hashes, and a reproducible receipt.
-
-The studio also provides an installer-screen preview, receipt comparison, grouped diagnostics, and an offline dry-run install rehearsal. Templates can be imported/exported as local versioned JSON. Complex TOML comments and multiline strings are best kept in Expert Code view; see the visual-editor limitations in [ROADMAP.md](ROADMAP.md). A true disposable-VM sandbox is also tracked there. The browser preview cannot invoke compiler commands; launch `AppWrap.exe` for real builds.
+Use **File** to open or save existing projects. **Ctrl+S** saves only; **F7** starts the build workflow. Recent projects and draft recovery stay local. The browser layout fixture cannot invoke the compiler. Use the Windows app for real packages and see the [redesign audit](docs/UNIFIED-WORKSPACE-AUDIT.md) for limits.
 
 ## Quick start (CLI)
 
@@ -117,7 +108,7 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The v1.15.0 release contains exactly three assets:
+The standard AppWrap release contains three assets. File names below show the format used for v1.15.0:
 
 - `AppWrap-v1.15.0-x64-Setup.msi` — per-user Windows installer.
 - `AppWrap-v1.15.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.

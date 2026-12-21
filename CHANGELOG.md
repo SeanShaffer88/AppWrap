@@ -2,6 +2,13 @@
 
 Full notes and checksums for older releases are in [GitHub Releases](https://github.com/SeanShaffer88/AppWrap/releases).
 
+## [Unreleased]
+
+### Changed
+- Replace the separate authoring modes with one workspace for Windows Setup, PortableApps, and Both.
+- Suggest application and PortableApps metadata from a selected folder without launching its executables.
+- Show output paths, build results, and advanced controls in the same workspace.
+
 ## [1.15.3] - 2026-12-18
 
 ### Added

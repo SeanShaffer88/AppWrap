@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="ribbon-progress.css" />
   <link rel="stylesheet" href="expert.css" />
+  <link rel="stylesheet" href="unified-workspace.css" />
 </head>
 <body data-mode="compiler">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -47,18 +48,12 @@
           <button class="menu-item" id="menu-file-open" role="menuitem" type="button"><span class="menu-key">Ctrl+O</span>Open…</button>
           <button class="menu-item" id="menu-file-save" role="menuitem" type="button"><span class="menu-key">Ctrl+S</span>Save</button>
           <button class="menu-item" id="menu-file-save-as" role="menuitem" type="button"><span class="menu-key">Ctrl+Shift+S</span>Save As…</button>
+          <div id="unified-recent" aria-label="Recent projects" hidden></div>
           <div class="menu-separator" role="separator"></div>
           <button class="menu-item" id="menu-exit" role="menuitem" type="button">Exit</button>
         </div>
       </div>
-      <div class="menu" data-menu="view">
-        <button class="menu-button" id="menu-view-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-view">View</button>
-        <div class="menu-popup" id="menu-view" role="menu" hidden>
-          <button class="menu-item menu-item-check active" id="mode-toggle-basic" role="menuitemradio" aria-checked="true" type="button">Basic mode</button>
-          <button class="menu-item menu-item-check" id="mode-toggle-expert" role="menuitemradio" aria-checked="false" type="button">Expert mode</button>
-          <span id="studio-mode-toggle" class="sr-only" role="switch" aria-checked="false" aria-label="Expert mode"></span>
-        </div>
-      </div>
+
       <div class="menu" data-menu="tools">
         <button class="menu-button" id="menu-tools-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-tools">Tools</button>
         <div class="menu-popup" id="menu-tools" role="menu" hidden>
@@ -116,26 +111,41 @@
     <main id="main-content" tabindex="-1">
       <!-- ══════════ The creator workspace ══════════ -->
       <section id="compiler-view" class="compiler-view" aria-label="AppWrap Install Creator workspace">
+        <section id="unified-workspace" class="unified-shell" aria-label="Create packages" hidden>
+          <button id="unified-preferences" class="button ghost small" type="button" title="Preferences" aria-label="Preferences">⚙</button>
+          <div id="unified-drop-zone" class="unified-drop">
+            <div><h2>Drop your application folder here</h2><p id="unified-source-path" class="help">No folder selected</p></div>
+            <button id="unified-choose-source" class="button secondary small" type="button">Choose Folder</button>
+            <p id="unified-source-status" class="help" role="status">AppWrap reads metadata locally without running the app.</p>
+          </div>
+          <label for="unified-executable" class="unified-executable" hidden>Primary executable
+            <select id="unified-executable"></select>
+          </label>
+          <div id="unified-identity"></div>
+          <p id="unified-inline" class="help" role="status" hidden></p>
+          <p id="unified-code-notice" class="help" hidden>Manifest code is open. Switch to Visual Setup to edit these fields here.</p>
+          <fieldset class="unified-choice"><legend>Package Type</legend><div id="unified-modes"></div></fieldset>
+          <div class="unified-destination" aria-label="Output locations">
+            <ul id="unified-output-paths"></ul>
+            <button id="unified-choose-output" class="button ghost small" type="button">Choose Location</button>
+          </div>
+          <details id="unified-advanced"><summary>Advanced Options</summary><div id="unified-advanced-contents"></div></details>
+          <section id="unified-build-outcome" aria-label="Build result" hidden>
+            <p id="unified-build-message" role="status"></p>
+            <p id="unified-last-success" class="help" hidden></p>
+            <div class="field-actions">
+              <button id="unified-open-output" class="button secondary small" type="button" hidden>Open Output Folder</button>
+              <button id="unified-log" class="button ghost small" type="button">View Build Log</button>
+              <button id="unified-retry" class="button ghost small" type="button" hidden>Retry Build</button>
+            </div>
+          </section>
+        </section>
         <div class="workspace">
-          <nav class="wizard-nav" aria-label="Setup stages">
-            <div class="wizard-nav-header">Setup stages</div>
-            <ol class="wizard-steps" role="tablist" aria-label="Setup stages">
-              <li role="presentation"><button class="wizard-step active" id="tab-package" role="tab" type="button" data-tab="package" aria-controls="package-step" aria-selected="true"><span class="step-number">1</span><span class="step-text"><span class="step-title">Project</span><span class="step-desc">Name, version and identity</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-files" role="tab" type="button" data-tab="files" aria-controls="files-step" aria-selected="false"><span class="step-number">2</span><span class="step-text"><span class="step-title">Files</span><span class="step-desc">Source folder and payload</span></span><svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-options" role="tab" type="button" data-tab="options" aria-controls="options-step" aria-selected="false"><span class="step-number">3</span><span class="step-text"><span class="step-title">Installation Options</span><span class="step-desc">Scope, folder and rollback</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-window" role="tab" type="button" data-tab="window" aria-controls="window-step" aria-selected="false"><span class="step-number">4</span><span class="step-text"><span class="step-title">Appearance</span><span class="step-desc">Theme artwork and branding</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-welcome" role="tab" type="button" data-tab="welcome" aria-controls="welcome-step" aria-selected="false"><span class="step-number">5</span><span class="step-text"><span class="step-title">Welcome &amp; Text Pages</span><span class="step-desc">What the wizard shows</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-shortcuts" role="tab" type="button" data-tab="shortcuts" aria-controls="shortcuts-step" aria-selected="false"><span class="step-number">6</span><span class="step-text"><span class="step-title">Shortcuts</span><span class="step-desc">Start menu and desktop links</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-uninstaller" role="tab" type="button" data-tab="uninstaller" aria-controls="uninstaller-step" aria-selected="false"><span class="step-number">7</span><span class="step-text"><span class="step-title">Uninstaller</span><span class="step-desc">Removal and rollback behavior</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-portableapps" role="tab" type="button" data-tab="portableapps" aria-controls="portableapps-step" aria-selected="false"><span class="step-number">8</span><span class="step-text"><span class="step-title">PortableApps</span><span class="step-desc">Optional portable output</span></span></button></li>
-              <li role="presentation"><button class="wizard-step" id="tab-build" role="tab" type="button" data-tab="build" aria-controls="build-step" aria-selected="false"><span class="step-number">9</span><span class="step-text"><span class="step-title">Build &amp; Test</span><span class="step-desc">Review, rehearse and compile</span></span><svg class="tab-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></button></li>
-            </ol>
-          </nav>
           <div class="wizard-body">
         <div class="tab-pages">
 
           <!-- ─────────── Project ─────────── -->
-          <section class="tab-page" id="package-step" role="tabpanel" aria-labelledby="tab-package">
+          <section class="tab-page" id="package-step">
             <section id="package-section" class="panel definition-panel" aria-labelledby="manifest-heading">
               <div class="panel-heading">
                 <div><h2 id="manifest-heading" data-i18n="packageDefinition">Tell us about your app</h2><p>These details appear in your installer.</p></div>
@@ -210,7 +220,7 @@
           </section>
 
           <!-- ─────────── Files ─────────── -->
-          <section class="tab-page" id="files-step" role="tabpanel" aria-labelledby="tab-files" hidden>
+          <section class="tab-page" id="files-step" hidden>
             <aside class="step-guide guide-inline files-guide" data-guide-panel="configure" aria-label="Basic mode checklist for your files">
               <div class="step-guide-checklist">
                 <div class="step-guide-head"><span>Before you review</span><span class="status-pill" data-guide-count>0 of 3</span></div>
@@ -288,7 +298,7 @@
           </section>
 
           <!-- ─────────── Installation Options ─────────── -->
-          <section class="tab-page" id="options-step" role="tabpanel" aria-labelledby="tab-options" hidden>
+          <section class="tab-page" id="options-step" hidden>
             <section class="panel options-panel" aria-labelledby="install-dir-heading">
               <div class="panel-heading"><div><h2 id="install-dir-heading">Installation directory</h2><p>Defaults used the first time the app installs.</p></div><button id="setup-preview-location" class="button secondary small" type="button">Preview location</button></div>
               <label for="install-dir">Default folder<input id="install-dir" type="text" placeholder="{localappdata}\Programs\{app.id}" autocomplete="off" spellcheck="false" aria-describedby="install-dir-hint" /></label>
@@ -324,7 +334,7 @@
           </section>
 
           <!-- ─────────── Appearance ─────────── -->
-          <section class="tab-page" id="window-step" role="tabpanel" aria-labelledby="tab-window" hidden>
+          <section class="tab-page" id="window-step" hidden>
             <section class="panel window-panel" aria-labelledby="window-heading">
               <div class="panel-heading"><div><h2 id="window-heading">Appearance</h2><p>How the installer looks on the installed PC.</p></div><button id="setup-preview-window" class="button secondary small" type="button">Preview</button></div>
               <fieldset class="window-frame">
@@ -351,7 +361,7 @@
           </section>
 
           <!-- ─────────── Welcome & Text Pages ─────────── -->
-          <section class="tab-page" id="welcome-step" role="tabpanel" aria-labelledby="tab-welcome" hidden>
+          <section class="tab-page" id="welcome-step" hidden>
             <div class="texts-grid">
             <aside class="panel preview-panel wizard-preview" aria-labelledby="build-heading">
               <div class="panel-heading"><div><h2 id="build-heading">Welcome page</h2><p>A quick look at this screen.</p></div></div>
@@ -395,7 +405,7 @@
           </section>
 
           <!-- ─────────── Shortcuts ─────────── -->
-          <section class="tab-page" id="shortcuts-step" role="tabpanel" aria-labelledby="tab-shortcuts" hidden>
+          <section class="tab-page" id="shortcuts-step" hidden>
             <div class="texts-grid">
               <section class="panel shortcuts-panel" aria-labelledby="shortcuts-heading">
                 <div class="panel-heading"><div><h2 id="shortcuts-heading">Shortcuts</h2><p>Where the installer puts Start menu and desktop links.</p></div><span class="status-pill">Declared in the definition</span></div>
@@ -416,7 +426,7 @@
           </section>
 
           <!-- ─────────── Uninstaller ─────────── -->
-          <section class="tab-page" id="uninstaller-step" role="tabpanel" aria-labelledby="tab-uninstaller" hidden>
+          <section class="tab-page" id="uninstaller-step" hidden>
             <section class="panel uninstaller-panel" aria-labelledby="uninstall-heading">
               <div class="panel-heading"><div><h2 id="uninstall-heading">Uninstaller</h2><p>What the generated installer registers for removal.</p></div></div>
               <dl class="info-rows">
@@ -433,7 +443,7 @@
           </section>
 
           <!-- ─────────── Build & Test ─────────── -->
-          <section class="tab-page" id="build-step" role="tabpanel" aria-labelledby="tab-build" hidden>
+          <section class="tab-page" id="build-step" hidden>
             <details class="plan-details" id="planned-files"><summary>Planned files (virtual install preview)</summary><div class="panel files-section"><div class="panel-heading"><div><h2 id="preview-heading">Files to install</h2><p>Read-only preview. Simulation never changes Windows.</p></div><span id="preview-summary" class="muted"></span></div><div id="preview-tree" class="tree listview" role="tree" aria-label="Installation preview"></div></div></details>
             <section class="panel review-panel" aria-labelledby="review-heading">
               <div class="panel-heading"><div><h2 id="review-heading">Pre-build review</h2><p id="review-status" class="help">Checking the package, build machine, and install plan…</p></div><button id="refresh-review" class="button secondary small" type="button">Run checks again</button></div>
@@ -474,7 +484,7 @@
           </section>
 
           <!-- ─────────── PortableApps ─────────── -->
-          <section class="tab-page" id="portableapps-step" role="tabpanel" aria-labelledby="tab-portableapps" hidden>
+          <section class="tab-page" id="portableapps-step" hidden>
             <div class="paf-notice" role="note"><strong>PortableApps configuration and offline build.</strong> PAF builds run from a pinned local PortableApps tool closure. Installation, upgrades, and runtime portability remain separate verification results.</div>
             <div class="files-workspace">
               <section class="panel source-panel" aria-labelledby="paf-heading">
@@ -524,15 +534,7 @@
           </section>
         </div>
 
-          <div class="wizard-footer" aria-label="Wizard controls">
-            <div class="wizard-footer-status"><span id="wizard-position">Stage 1 of 9</span><p id="wizard-guidance" role="status"></p></div>
-            <div class="wizard-footer-actions">
-              <button class="button secondary" id="wizard-back" type="button"><span aria-hidden="true">&lt;</span> Back</button>
-              <button class="button primary" id="wizard-next" type="button">Next <span aria-hidden="true">&gt;</span></button>
-              <button class="button primary" id="wizard-build" type="button" hidden>Build installer</button>
-              <button class="button secondary" id="wizard-cancel" type="button">Cancel</button>
-            </div>
-          </div>
+
           </div>
         </div>
       </section>
@@ -734,14 +736,13 @@
               <option value="en-US">English</option><option value="de-DE">Deutsch</option><option value="es-ES">Español</option><option value="fr-FR">Français</option><option value="ja-JP">日本語</option><option value="pt-BR">Português</option><option value="zh-CN">简体中文</option>
             </select>
           </label>
-          <p class="theme-note"><strong>Classic Desktop</strong> follows the Windows light or dark setting. Custom JSON tokens or CSS can restyle the workspace on this computer.</p>
+          <p class="theme-note"><strong>Studio</strong> uses a dark workspace. Custom theme files remain local.</p>
           <div class="preference-buttons">
             <label class="button secondary small" for="theme-json">Theme JSON</label><input id="theme-json" class="sr-only" type="file" accept="application/json,.json" />
             <label class="button secondary small" for="theme-css">Custom CSS</label><input id="theme-css" class="sr-only" type="file" accept="text/css,.css" />
           </div>
         </fieldset>
         <fieldset class="dialog-frame"><legend>Diagnostics &amp; data</legend>
-          <button id="telemetry-toggle" class="button ghost small full-width" type="button" aria-pressed="false">Local telemetry: off</button>
           <p class="help">Timestamped diagnostics stay on this computer. Secrets are redacted; the file opens automatically only after an interactive desktop crash.</p>
         </fieldset>
       </div>
@@ -773,6 +774,7 @@
   <noscript><div class="modal-backdrop"><div class="modal"><h2>JavaScript is required</h2><p>AppWrap’s local studio needs JavaScript. No account or network connection is required.</p></div></div></noscript>
 </body>
 <script src="expert.js"></script>
+<script src="unified-workspace.js"></script>
 <script src="studio.js"></script>
 <script src="ribbon-progress.js"></script>
 <script src="app.js"></script>

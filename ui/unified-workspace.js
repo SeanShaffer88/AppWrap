@@ -1,0 +1,352 @@
+'use strict';
+
+// One authoring surface. The original, already-wired controls are moved rather
+// than copied, so the manifest, project, and build pipeline remain authoritative.
+(() => {
+  let mounted = false;
+  const groups = [
+    ['package', 'Application Metadata and Manifest', 'all'],
+    ['files', 'Files, Output, and Signing', 'all'],
+    ['options', 'Installation Behavior', 'setup'],
+    ['window', 'Appearance and Branding', 'setup'],
+    ['welcome', 'Installer Text and License', 'setup'],
+    ['shortcuts', 'Shortcuts and File Associations', 'setup'],
+    ['uninstaller', 'Uninstaller and Rollback', 'setup'],
+    ['portableapps', 'PortableApps Configuration', 'paf'],
+    ['build', 'Build Checks, Rehearsal, and Logs', 'all'],
+  ];
+
+  let ops;
+  let scanning = false;
+  let discovered = [];
+  let selectedPath = '';
+  let suggestions = {};
+
+  function mount(actions) {
+    ops = actions;
+    if (mounted) return;
+    const host = $('unified-workspace');
+    if (!host) return;
+    mounted = true;
+    document.body.dataset.authoring = 'unified';
+    const groupRoot = $('unified-advanced-contents');
+    for (const [key, name, kind] of groups) {
+      const page = $(key + '-step');
+      if (!page) continue;
+      const group = document.createElement('details');
+      group.className = 'unified-group';
+      group.id = 'disclosure-' + key;
+      group.dataset.outputKind = kind;
+      const summary = document.createElement('summary');
+      summary.textContent = name;
+      group.append(summary, page);
+      page.hidden = false;
+      page.removeAttribute('role');
+      page.removeAttribute('aria-labelledby');
+      groupRoot.append(group);
+    }
+    for (const key of ['package-name', 'package-version']) {
+      const node = $(key);
+      $('unified-identity').append(node.closest('label'));
+    }
+    const outputMode = document.querySelector('.output-bar .segmented');
+    outputMode.setAttribute('aria-label', 'Package type');
+    for (const [key, label] of [['setup', 'Windows Installer (.exe)'], ['paf', 'PortableApps (.paf.exe)'], ['both', 'Both Packages']])
+      $('output-mode-' + key).textContent = label;
+    $('unified-modes').append(outputMode);
+    // Keep advanced setup-only fields reachable but not visible in a PAF-only job.
+    $('browse-output').hidden = true; // single shared Choose location action
+    $('start-from-folder').hidden = true; // single shared source action
+    $('unified-choose-source').addEventListener('click', choose);
+    $('unified-choose-output').addEventListener('click', chooseOutput);
+    $('unified-executable').addEventListener('change', (event) => selectCandidate(event.currentTarget.value));
+    $('unified-preferences').addEventListener('click', () => $('menu-preferences').click());
+    $('unified-log').addEventListener('click', () => {
+      if (document.querySelector('.log-details')) document.querySelector('.log-details').open = true;
+      reveal('build', 'build-log');
+    });
+    $('unified-retry').addEventListener('click', () => $('output-build-button').click());
+    host.addEventListener('input', () => {
+      const outcome = $('unified-build-outcome');
+      if (outcome.dataset.status === 'input') outcome.hidden = true;
+    });
+    $('unified-open-output').addEventListener('click', () => {
+      const path = $('unified-open-output').dataset.output;
+      if (path) void invoke('open_output_folder', { path }).catch((error) => toast(errorMessage(error), true));
+    });
+    const titleHeader = document.querySelector('.caption-bar');
+    titleHeader?.querySelector('.window-controls')?.before($('unified-preferences'));
+    const zone = $('unified-drop-zone');
+    zone.addEventListener('dragover', (event) => { event.preventDefault(); zone.classList.add('drop-active'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('drop-active'));
+    zone.addEventListener('drop', (event) => {
+      event.preventDefault(); zone.classList.remove('drop-active');
+      // Browsers intentionally hide native filesystem paths. Use Tauri's
+      // window event for the path instead of guessing from a File.name.
+      if (!globalThis.__TAURI__?.window) toast('Use Choose folder in the app to select a local folder.', true);
+    });
+    const nativeWindow = globalThis.__TAURI__?.window?.getCurrentWindow?.();
+    if (nativeWindow?.onDragDropEvent) {
+      void nativeWindow.onDragDropEvent((event) => {
+        const data = event.payload;
+        if (!mounted || document.body.dataset.mode !== 'compiler') return;
+        zone.classList.toggle('drop-active', data.type === 'enter' || data.type === 'over');
+        if (data.type !== 'drop' || !data.paths?.length) return;
+        if (data.paths.length !== 1) { toast('Drop one application folder at a time.', true); return; }
+        // Tauri positions are physical pixels. Respect the actual drop zone;
+        // dropping onto a manifest field should never replace the project.
+        if (data.position && !within(zone.getBoundingClientRect(), data.position, window.devicePixelRatio || 1)) return;
+        void drop(data.paths[0]);
+      }).catch(() => { $('unified-source-status').textContent = 'Drag and drop is unavailable. Choose a folder instead.'; });
+    }
+    const checks = $('validation-result'), inline = $('unified-inline');
+    new MutationObserver(() => {
+      const error = checks.classList.contains('error') && Boolean($('source-root').value.trim());
+      inline.hidden = !error;
+      inline.textContent = error ? checks.textContent : '';
+    }).observe(checks, { attributes:true, attributeFilter:['class'], childList:true, subtree:true });
+    host.hidden = false;
+    const LogicalSize = globalThis.__TAURI__?.dpi?.LogicalSize;
+    if (LogicalSize && nativeWindow?.setMinSize) void nativeWindow.setMinSize(new LogicalSize(430,330)).catch(() => {});
+    sync('setup');
+  }
+
+  const filename = (path) => String(path).split(/[\\/]/).filter(Boolean).at(-1) || '';
+  const isHelper = (path) => /^(?:unins\d*|uninstall(?:er)?|setup|installer|update(?:r)?|crashpad_handler|helper)\.exe$/i.test(filename(path));
+  const cleanToken = (text) => text.replace(/[^a-z0-9.-]+/gi, '-').replace(/^[.-]+|[.-]+$/g, '').slice(0, 90);
+  const isVersion = (text) => /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?$/i.test(text);
+  const labels = {name: 120, version: 120, publisher: 120, description: 200};
+  function metadata(candidate, fallback) {
+    return Object.fromEntries(Object.entries(labels).map(([key, limit]) => {
+      let value = typeof candidate?.[key] === 'string' ? candidate[key].trim() : '';
+      if (key === 'name' && !value) value = fallback;
+      if (key === 'version' && !isVersion(value)) value = '';
+      return [key, value.slice(0, limit)];
+    }));
+  }
+
+  async function choose() {
+    if (state.busy || scanning) return;
+    try { const path = await invoke('choose_directory'); if (path) await drop(path); }
+    catch (error) { toast(errorMessage(error), true); }
+  }
+
+  async function drop(path) {
+    if (state.busy || scanning || $('modal-root').firstElementChild || document.querySelector('.dialog-backdrop:not([hidden])')) return;
+    scanning = true;
+    const status = $('unified-source-status');
+    const previous = status.textContent;
+    const revision = window.AppWrapProject?.state.revision;
+    status.textContent = 'Inspecting the folder without running its files…';
+    try {
+      // The bounded scanner first refuses network, offline and linked roots.
+      // Only then ask the existing compiler to inventory the payload.
+      const details = await invoke('discover_source_metadata', { sourceDir: path });
+      const scan = await invoke('scan_source_folder', { sourceRoot: path });
+      if (!Array.isArray(scan.files) || !scan.files.length) throw new Error('The folder contains no package files.');
+      const pathKey = (value) => value.replace(/\\/g, '/').toLowerCase();
+      const byPath = new Map((details?.candidates || []).map((c) => [pathKey(c.relativePath), c]));
+      const exes = scan.files.filter((file) => /\.exe$/i.test(file.source));
+      const candidates = exes.slice(0, 64).map(({source}) => ({
+        ...(byPath.get(pathKey(source)) || { architecture: 'unknown' }), relativePath: source,
+      }));
+      const candidate = exes.length === 1 && !details?.truncated && byPath.has(pathKey(candidates[0].relativePath)) && !isHelper(candidates[0].relativePath) ? candidates[0] : null;
+      if (state.busy || $('modal-root').firstElementChild || window.AppWrapProject?.state.revision !== revision) {
+        throw new Error('The project changed during inspection. Choose the folder again.');
+      }
+      const inferred = candidate ? filename(candidate.relativePath).replace(/\.exe$/i, '') : filename(scan.root);
+      const portable = details?.portableApps;
+      const fromPaf = portable ? {
+        name: portable.name, version: portable.displayVersion,
+        publisher: portable.publisher, description: portable.description,
+      } : null;
+      const merged = Object.fromEntries(Object.keys(labels).map((key) => [key, candidate?.[key] || fromPaf?.[key]]));
+      const found = metadata(merged, inferred);
+      const install = { default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', launch_after_install: false };
+      if (['x86','x64','arm64'].includes(candidate?.architecture)) install.architectures = [candidate.architecture];
+      const manifest = {
+        schema_version: 1,
+        package: { id: cleanToken(found.name.toLowerCase()) || 'application', ...found, ...(candidate ? { main_executable: candidate.relativePath } : {}) },
+        install,
+        components: [{ id: 'core', name: found.name || 'Application', default: true, required: true }],
+        files: scan.files.map(({source}) => ({ source, destination: '{app}\\' + source, component: 'core' })),
+      };
+      const json = JSON.stringify(manifest, null, 2) + '\n';
+      if (new TextEncoder().encode(json).length > 4 * 1024 * 1024) throw new Error('This folder would exceed the project size limit.');
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { status.textContent = previous; return; }
+      if (state.busy) throw new Error('Wait for the active operation; the project was not replaced.');
+      ops.applySource(scan, json);
+      if (portable?.appId && !portable.appOnlySelection) {
+        $('paf-folder').value = ops.displayPath(scan.root);
+        const relativeIcon = portable.iconPath;
+        if (typeof relativeIcon === 'string' && /^App\/AppInfo\/appicon\.ico$/i.test(relativeIcon)) {
+          $('paf-icon').value = ops.displayPath(scan.root) + '\\' + relativeIcon.replace(/\//g, '\\');
+        }
+        sync(ops.outputMode());
+      }
+      discovered = candidates;
+      selectedPath = candidate?.relativePath || '';
+      suggestions = found;
+      const message = candidates.length && !candidate ? 'Choose the primary executable or select data files only.' :
+        candidate && details ? 'Executable metadata detected. Review it and fill any blanks.' :
+        'Folder ready. Fill in metadata that could not be detected.';
+      const hints = [];
+      if (portable?.appId) hints.push('Found existing PortableApps metadata.');
+      if (scan.files.some(({source}) => /\.(?:runtimeconfig|deps)\.json$/i.test(source))) hints.push('Found .NET metadata; runtime requirements are not verified.');
+      if (exes.length > 64) hints.push('Showing the first 64 executables; use the manifest to choose another.');
+      showCandidates(candidates, selectedPath, [message, ...hints].join(' '));
+    } catch (error) { status.textContent = `${errorMessage(error)} The project was not replaced.`; }
+    finally { scanning = false; }
+  }
+
+  function selectCandidate(path) {
+    let manifest;
+    try { manifest = JSON.parse($('manifest-editor').value); }
+    catch { toast('Correct the manifest syntax before changing the executable.', true); return; }
+    if (!manifest?.package || !manifest.install) return;
+    const candidate = discovered.find((item) => item.relativePath === path);
+    const found = metadata(candidate, candidate ? filename(path).replace(/\.exe$/i, '') : filename($('source-root').value));
+    for (const key of Object.keys(labels)) {
+      if (!manifest.package[key] || manifest.package[key] === suggestions[key]) manifest.package[key] = found[key];
+    }
+    if (candidate) {
+      manifest.package.main_executable = path;
+      if (['x86','x64','arm64'].includes(candidate.architecture)) manifest.install.architectures = [candidate.architecture];
+    } else delete manifest.package.main_executable;
+    selectedPath = path;
+    suggestions = found;
+    ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
+    $('unified-source-status').textContent = candidate ? `Selected ${path}. Review metadata before building.` :
+      path === '__none__' ? 'No executable will launch. The package contains data files only.' : 'Choose an executable, or select data files only.';
+  }
+
+  async function chooseOutput() {
+    if (state.busy) return;
+    try {
+      const path = await invoke('choose_directory');
+      if (!path) return;
+      const dir = ops.displayPath(path).replace(/[\\/]$/, '');
+      const name = cleanToken($('package-name').value.trim()) || 'Application';
+      const version = cleanToken($('package-version').value.trim());
+      const stem = version ? `${name}-${version}` : name;
+      const mode = ops.outputMode();
+      if (mode !== 'paf') $('output-path').value = dir + '\\' + stem + '-Setup.exe';
+      if (mode !== 'setup') $('paf-output').value = dir + '\\' + stem + '.paf.exe';
+      updatePreview();
+      markUnsaved();
+      sync(mode);
+    } catch (error) { toast(errorMessage(error), true); }
+  }
+
+  function ready({setup, paf}) {
+    const missing = [
+      [!$('package-name').value.trim(), null, 'package-name', 'Enter the application name.'],
+      [!isVersion($('package-version').value.trim()), null, 'package-version', 'Enter a version such as 1.0.0.'],
+      [!$('package-publisher').value.trim(), 'package', 'package-publisher', 'Enter the publisher in Application Metadata.'],
+      [setup && discovered.length && !selectedPath, null, 'unified-executable', 'Choose an executable or select data files only.'],
+      [setup && !$('source-root').value.trim(), null, 'unified-choose-source', 'Choose the application folder.'],
+      [setup && !$('output-path').value.trim(), null, 'unified-choose-output', 'Choose the Windows installer output location.'],
+      [setup && !$('signing-key').value.trim(), 'files', 'signing-key', 'Select or create your local signing key.'],
+      [paf && !$('paf-folder').value.trim(), 'portableapps', 'paf-folder', 'Choose an existing PortableApps-format folder.'],
+      [paf && !$('paf-output').value.trim(), null, 'unified-choose-output', 'Choose the PortableApps output location.'],
+    ].find(([condition]) => condition);
+    if (!missing) return true;
+    const [,group,id,message] = missing;
+    if (group) reveal(group, id); else $(id)?.focus();
+    showOutcome('input', message);
+    return false;
+  }
+
+  function resetSource() {
+    if (!mounted) return;
+    discovered = [];
+    selectedPath = '';
+    suggestions = {};
+    showCandidates([], null, 'AppWrap reads metadata locally without running the app.');
+    $('unified-build-outcome').hidden = true;
+    $('unified-last-success').hidden = true;
+    $('unified-last-success').textContent = '';
+    delete $('unified-last-success').dataset.output;
+  }
+
+  function within(rect, point, ratio) {
+    if (!(ratio > 0) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
+    const x = point.x / ratio, y = point.y / ratio;
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  function reveal(key, id, { scroll = true } = {}) {
+    const group = $('disclosure-' + key);
+    if (!group || group.hidden) return;
+    $('unified-advanced').open = true;
+    group.open = true;
+    const node = id ? $(id) : group.querySelector('summary');
+    let ancestor = node?.parentElement;
+    while (ancestor && ancestor !== group) { if (ancestor.tagName === 'DETAILS') ancestor.open = true; ancestor = ancestor.parentElement; }
+    if (scroll) { node?.scrollIntoView({ block: 'nearest' }); node?.focus({ preventScroll: true }); }
+  }
+
+  function sync(mode) {
+    if (!mounted) return;
+    for (const group of $('unified-advanced-contents').querySelectorAll('[data-output-kind]')) {
+      group.hidden = group.dataset.outputKind === 'setup' ? mode === 'paf' : group.dataset.outputKind === 'paf' ? mode === 'setup' : false;
+    }
+    // Format-independent source and descriptor editing are useful for both outputs,
+    // but Windows runtime/signing inputs are not relevant to a PAF-only build.
+    $('signing-details').hidden = mode === 'paf';
+    const raw = $('visual-panel').hidden;
+    for (const id of ['package-name', 'package-version']) $(id).readOnly = raw;
+    $('unified-code-notice').hidden = !raw;
+    const source = $('source-root').value.trim();
+    $('unified-source-path').textContent = source || 'No folder selected';
+    $('unified-source-path').title = source;
+    const outputs = [];
+    if (mode !== 'paf') outputs.push($('output-path').value.trim() || 'Choose the Windows installer destination');
+    if (mode !== 'setup') outputs.push($('paf-output').value.trim() || 'Choose the PortableApps destination');
+    const list = $('unified-output-paths');
+    list.replaceChildren(...outputs.map((item) => {
+      const row = document.createElement('li');
+      row.textContent = item;
+      row.title = item;
+      return row;
+    }));
+  }
+
+  function showCandidates(candidates, chosen, text) {
+    const select = $('unified-executable');
+    select.replaceChildren();
+    if (candidates.length) {
+      select.add(new Option('Choose an executable', ''));
+      for (const candidate of candidates) {
+        const arch = candidate.architecture !== 'unknown' ? ' · ' + candidate.architecture : '';
+        select.add(new Option(candidate.relativePath + arch, candidate.relativePath));
+      }
+      select.add(new Option('No executable (data files only)', '__none__'));
+      select.value = chosen || '';
+    }
+    select.closest('label').hidden = !candidates.length;
+    $('unified-source-status').textContent = text;
+  }
+
+  function showOutcome(status, message, output = '') {
+    const block = $('unified-build-outcome');
+    block.hidden = false;
+    block.dataset.status = status;
+    $('unified-build-message').textContent = message;
+    const last = $('unified-last-success');
+    if (status === 'success') {
+      last.textContent = 'Last successful result: ' + message;
+      last.dataset.output = output;
+    }
+    last.hidden = status === 'success' || !last.textContent;
+    $('unified-retry').hidden = status !== 'failed';
+    $('unified-log').hidden = status === 'building';
+    const open = $('unified-open-output');
+    const path = output || (status === 'failed' ? last.dataset.output : '');
+    open.textContent = output ? 'Open Output Folder' : 'Open Last Output';
+    open.dataset.output = path || '';
+    open.hidden = !path;
+  }
+
+  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, get mounted() { return mounted; } };
+})();

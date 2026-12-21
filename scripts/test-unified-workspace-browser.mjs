@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { mkdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.APPWRAP_PLAYWRIGHT || 'playwright-core');
+const ui = fileURLToPath(new URL('../ui/', import.meta.url));
+const origin = 'https://appwrap-unified.test';
+const mime = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png' };
+const evidence = process.env.APPWRAP_UNIFIED_EVIDENCE;
+if (evidence) await mkdir(evidence, { recursive: true });
+const browser = await chromium.launch({ executablePath: process.env.APPWRAP_CHROMIUM || undefined, headless: true,
+  args: ['--disable-background-networking', '--disable-component-update', '--no-first-run'] });
+
+try {
+  for (const [width, height, scale] of [[820,600,1],[760,560,1],[550,400,1.5],[430,330,2]]) {
+    const ctx = await browser.newContext({viewport:{width,height},deviceScaleFactor:scale});
+    await ctx.route('**/*', async (route) => {
+      try {
+        const url = new URL(route.request().url());
+        assert.equal(url.origin, origin);
+        const f = path.resolve(ui, '.' + decodeURIComponent(url.pathname));
+        const relative = path.relative(ui,f);
+        assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+        await route.fulfill({body:await readFile(f),contentType:mime[path.extname(f)]||'text/plain'});
+      } catch {await route.abort();}
+    });
+    await ctx.addInitScript(() => {
+      const app = { package:{id:'sample',name:'Sample',version:'1.0.0',publisher:'Fixture'}, install:{default_scope:'per_user',default_dir:'{localappdata}\\Fixture'},components:[],files:[],actions:[],security:{} };
+      globalThis.calls = [];
+      globalThis.paths = ['C:\\Fixtures\\Application','C:\\Output'];
+      globalThis.__TAURI__ = {
+        window:{getCurrentWindow:()=>({onDragDropEvent:async cb => {globalThis.dropFixture=cb; return ()=>{};}})},
+        event:{listen:async()=>()=>{}},core:{invoke:async(command,args)=>{
+          calls.push([command,args]);
+          switch(command) {
+            case 'app_mode': return 'compiler';
+            case 'choose_directory': return paths.shift();
+            case 'scan_source_folder': return {root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400}],totalBytes:4400};
+            case 'discover_source_metadata':return {candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0',publisher:'Fixture Publisher',description:'Test fixture'}],truncated:false};
+            case 'validate_manifest':return args.format === 'json' ? {...app,...JSON.parse(args.manifestText)} : app;
+            case 'system_appearance':return {};
+            case 'studio_environment':return {defaultSigningKey:'C:\\Key\\appwrap.key'};
+            case 'studio_recovery_status':return {drafts:[],unreadableDrafts:[],interruptedBuilds:[]};
+            case 'studio_write_draft':return args.draft;
+            case 'recommendations':return [];
+            case 'create_signing_key':return {path:'C:\\Key\\appwrap.key',created:true};
+            case 'analyze_package': return { issues:[], errorCount:0 };
+            case 'compile_package': if (globalThis.failBuild) throw new Error('Fixture build failure');
+              return {output:args.request.output,bytes:12345,sha256:'a'.repeat(64),archive_sha256:'b'.repeat(64),elapsed_ms:30};
+            case 'save_build_receipt':return args.output+'.receipt.json';
+            case 'open_output_folder':return null;
+            default: return null;
+          }
+        }}
+      };
+    });
+    const page = await ctx.newPage();
+    const errors=[]; page.on('pageerror',(e)=>errors.push(e.message));
+    await page.goto(origin+'/index.html');
+    await page.locator('#unified-workspace').waitFor();
+    assert.equal(await page.locator('.wizard-nav').isVisible(),false);
+    assert.equal(await page.locator('.ide-view').isVisible(),false);
+    assert.equal(await page.locator('#modal-root [role="dialog"]').count(),0);
+    assert.equal(await page.locator('#unified-advanced').getAttribute('open'),null);
+    await page.locator('#unified-choose-source').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('#unified-executable').waitFor();
+    assert.equal(await page.locator('#unified-executable').inputValue(),'');
+    await page.locator('#unified-executable').selectOption('Fixture.exe');
+    assert.equal(await page.locator('#package-name').inputValue(),'Fixture Tool');
+    assert.equal(await page.locator('#package-version').inputValue(),'2.0.0');
+    assert.equal(await page.locator('#package-publisher').inputValue(),'Fixture Publisher');
+    const manifest = JSON.parse(await page.locator('#manifest-editor').inputValue());
+    assert.equal(manifest.package.main_executable,'Fixture.exe');
+    assert.equal(manifest.install.launch_after_install,false);
+    assert.equal(manifest.install.default_scope,'per_user');
+    await page.locator('#output-mode-paf').click();
+    assert.equal(await page.locator('#disclosure-options').getAttribute('hidden'),'');
+    assert.equal(await page.locator('#signing-details').getAttribute('hidden'),'');
+    await page.locator('#output-mode-both').click();
+    assert.equal(await page.locator('#disclosure-options').getAttribute('hidden'),null);
+    await page.locator('#unified-choose-output').click();
+    assert.match(await page.locator('#paf-output').inputValue(),/Fixture-Tool-2\.0\.0\.paf\.exe$/);
+    assert.match(await page.locator('#output-path').inputValue(),/Fixture-Tool-2\.0\.0-Setup\.exe$/);
+    await page.locator('#output-mode-setup').click();
+    await page.locator('#output-build-button').click();
+    await page.waitForFunction(()=>document.activeElement?.id==='signing-key');
+    assert.equal(await page.evaluate(()=>calls.some(([c])=>c==='compile_package')),false);
+    await page.locator('#signing-key').fill('C:\\Key\\appwrap.key');
+    await page.locator('#unified-advanced > summary').click();
+    const button=page.locator('#output-build-button');
+    const initial=await button.boundingBox();
+    assert.ok(initial && initial.x >= 0 && initial.y + initial.height <= height);
+    if(evidence) await page.screenshot({path:path.join(evidence,`workspace-${width}.png`)});
+    await button.click();
+    await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='success');
+    const captured = await page.evaluate(()=>calls.filter(([command])=>command==='analyze_package'||command==='compile_package').slice(-2));
+    assert.deepEqual(captured[0][1].request,captured[1][1].request);
+    await page.evaluate(()=>{globalThis.failBuild=true;});
+    await button.click();
+    await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='failed');
+    assert.equal(await page.locator('#unified-retry').isVisible(),true);
+    assert.deepEqual(errors,[]);
+    console.log(`PASS unified workspace ${width}×${height} @ ${scale}x`);
+    await ctx.close();
+  }
+} finally {await browser.close();}

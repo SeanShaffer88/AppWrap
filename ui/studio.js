@@ -163,7 +163,7 @@
   function guideMissing(step) {
     const missing = stepStatus(step).missing[0];
     if (!missing) return;
-    activateTab(stepTab[step]);
+    if (!window.AppWrapUnified.mounted || step === 'review') activateTab(stepTab[step]);
     const field = $(requiredControl[missing.id]);
     if (field?.closest('#visual-panel')) setEditorMode('visual');
     if (field?.closest('details')) field.closest('details').open = true;
@@ -214,6 +214,12 @@
     updateGuidance();
   }
   function activateTab(name, { focusTab = false } = {}) {
+    if (window.AppWrapUnified.mounted) {
+      studio.currentStage = name;
+      if (name === 'shortcuts') renderDeclaredShortcuts();
+      window.AppWrapUnified.reveal(name, null, { scroll: focusTab });
+      return;
+    }
     for (const tab of document.querySelectorAll('.wizard-step[data-tab]')) {
       const selected = tab.dataset.tab === name;
       tab.classList.toggle('active', selected);
@@ -286,7 +292,7 @@
     activateTab(stepTab[step]);
     refreshGuide();
     $('header-build-label').textContent = outputAction();
-    if (options.scroll !== false) $('main-content').scrollTo({ top: 0, behavior: 'smooth' });
+    if (!window.AppWrapUnified.mounted && options.scroll !== false) $('main-content').scrollTo({ top: 0, behavior: 'smooth' });
     if (step === 'review') refreshReview();
     if (step === 'configure') scanSource(true);
   }
@@ -334,7 +340,14 @@
     });
   }
   function requestBuild() {
-    if (state.busy || $('modal-root')?.firstElementChild) return;
+    if (state.busy || $('modal-root')?.firstElementChild || document.querySelector('.dialog-backdrop:not([hidden])')) return;
+    if (window.AppWrapUnified.mounted) {
+      const setup = studio.portableMode !== 'paf';
+      const paf = (studio.portableMode || 'setup') !== 'setup';
+      if (!window.AppWrapUnified.ready({ setup, paf })) return;
+      void (paf ? buildPortable() : build());
+      return;
+    }
     const portable = studio.portableMode === 'paf' || studio.portableMode === 'both';
     if (studio.mode === 'basic') {
       const blocked = tabLocked('build');
@@ -350,57 +363,6 @@
     }
     if (studio.mode === 'expert' || reviewReady()) { build(); return; }
     go('review');
-  }
-  function setMode(mode, persist = true) {
-    studio.mode = mode === 'expert' ? 'expert' : 'basic';
-    const expert = studio.mode === 'expert';
-    document.body.dataset.modeLevel = studio.mode;
-    ideApplyMode(expert);
-    $('studio-mode-toggle').setAttribute('aria-checked', String(expert));
-    $('mode-toggle-basic').classList.toggle('active', !expert);
-    $('mode-toggle-expert').classList.toggle('active', expert);
-    $('mode-toggle-basic').setAttribute('aria-checked', String(!expert));
-    $('mode-toggle-expert').setAttribute('aria-checked', String(expert));
-    document.querySelectorAll('.expert-only').forEach((node) => { node.open = expert; });
-    if (expert && studio.step === 'package') setEditorMode('code');
-    if (!expert && persist) {
-      $('header-build-label').textContent = outputAction();
-      setEditorMode('visual');
-      syncWizardFooter(studio.currentStage || 'package');
-    }
-    if (persist) storageSet('appwrap.studioMode', studio.mode);
-    refreshGuide();
-  }
-  function firstRun() {
-    if (storageGet('appwrap.studioMode')) return;
-    const root = $('modal-root');
-    root.innerHTML = `<div class="first-run-backdrop"><section class="first-run" role="dialog" aria-modal="true" aria-labelledby="first-run-title" aria-describedby="first-run-description">
-      <div class="first-run-header"><img src="icons/128x128.png" alt="" width="52" height="52" /><div><p class="eyebrow">Welcome to AppWrap</p><h2 id="first-run-title">How would you like to work?</h2></div></div>
-      <p id="first-run-description">Choose a starting point. You can switch anytime from View.</p>
-      <div class="mode-cards">
-        <label class="mode-card"><input type="radio" name="first-mode" value="basic" checked /><strong>Basic</strong><span>Follow one step at a time. AppWrap shows what to fill in next.</span><small>Recommended</small></label>
-        <label class="mode-card"><input type="radio" name="first-mode" value="expert" /><strong>Expert</strong><span>Edit the package code, preview the installer and track each build stage.</span><small>Full workspace</small></label>
-      </div>
-      <div class="callout"><strong>Your files stay on this computer.</strong><p>Windows Setup uses a local key you can create in AppWrap. No certificate needed.</p></div>
-      <div class="first-run-footer"><span class="help">No account or network connection required.</span><button id="finish-first-run" class="button primary" type="button">Open Installer Studio</button></div>
-    </section></div>`;
-    const selected = () => root.querySelector('input[name="first-mode"]:checked')?.value || 'basic';
-    $('finish-first-run').addEventListener('click', () => {
-      const mode = selected();
-      setMode(mode);
-      root.innerHTML = '';
-      if (mode === 'expert') document.querySelector('.ide-tab.active')?.focus();
-      else $('package-name').focus();
-      toast(mode === 'expert' ? 'Expert mode is ready.' : 'Basic mode is ready.');
-    });
-    root.querySelector('input[name="first-mode"]')?.focus();
-    root.onkeydown = (event) => {
-      if (event.key !== 'Tab') return;
-      const focusable = [...root.querySelectorAll('button, input, [tabindex="0"]')].filter((node) => !node.disabled);
-      const first = focusable[0], last = focusable.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    };
   }
   function tomlRange(text, section) {
     const lines = text.split(/\r?\n/);
@@ -677,6 +639,7 @@
   }
   function resetDerivedProjectState() {
     studio.fileEdits = {}; studio.sourceScan = null; studio.selectedFile = null;
+    window.AppWrapUnified.resetSource();
     studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null; studio.reviewError = null;
     studio.predecessorReceipt = null;
     setPortableConfiguration({});
@@ -709,10 +672,11 @@
     $('header-build-label').textContent = outputAction();
     $('start-build').textContent = outputAction();
     updateOutputNames();
-    $('wizard-build').textContent = outputAction();
     if (studio.mode === 'expert') studio.workspace?.refresh();
     document.querySelector('.files-guide').hidden = mode === 'paf';
+    window.AppWrapUnified.sync(mode);
     if (!navigate) return;
+    if (window.AppWrapUnified.mounted) { markUnsaved(); refreshGuide(); return; }
     markUnsaved();
     refreshGuide();
     if (mode !== 'setup') {
@@ -748,6 +712,7 @@
     const unchanged = () => signature === JSON.stringify({ mode: studio.portableMode, config: portableConfiguration(), setupDraft: compileRequest() });
     const node = $('paf-readiness-status');
     setBusy(true, 'Reviewing portable build…');
+    globalThis.AppWrapUnified?.showOutcome('building', 'Checking PortableApps tools and output destinations…');
     studio.workspace?.resetTimeline(mode);
     studio.workspace?.stage('validating', 'Validating package');
     try {
@@ -777,7 +742,8 @@
       if (!unchanged()) throw new Error('Project settings changed during output review. Review again.');
       if (expectedOutputs.length && !await confirmPortableReplacement(expectedOutputs)) {
         studio.workspace?.stage(null, 'Build cancelled');
-        node.textContent = 'Build cancelled. No compiler was started.'; return;
+        node.textContent = 'Build cancelled. No compiler was started.';
+        globalThis.AppWrapUnified?.showOutcome('idle', node.textContent); return;
       }
       if (!unchanged()) throw new Error('Project settings changed after confirmation. Review again.');
       node.textContent = 'Building in a private workspace. No host installer is run.';
@@ -792,9 +758,13 @@
       studio.workspace?.stage(null, mode === 'both' ? 'Setup + PAF built' : 'PAF built');
       node.textContent = `${mode === 'both' ? 'Setup + PAF' : 'PAF'} built: ${result.outputs.map((item) => `${item.path} (${item.bytes} bytes)`).join(', ')}. Installation and runtime portability remain unverified.`;
       toast(`${mode === 'both' ? 'Setup + PAF' : 'PAF'} build completed.`);
+      const packages = result.outputs.filter((item) => !item.path.endsWith('.build.json'));
+      globalThis.AppWrapUnified?.showOutcome('success', `Built and verified: ${packages.map((item) => `${item.path.split(/[\\/]/).at(-1)} (${bytes(item.bytes)})`).join(' · ')}. Install testing is separate.`, packages[0]?.path);
     } catch (error) {
       studio.workspace?.stage(null, 'Build failed');
       node.textContent = `Build failed: ${errorMessage(error)}. Existing outputs and recovery evidence were preserved where possible.`;
+      globalThis.AppWrapUnified?.showOutcome('failed', node.textContent);
+      if (!config.toolPins.trim()) globalThis.AppWrapUnified?.reveal('portableapps', 'paf-tool-pins', { scroll: false });
       toast('Build failed.', true);
     } finally { setBusy(false); }
   }
@@ -1098,6 +1068,7 @@
     if (mode !== 'setup') paths.push($('paf-output').value.trim() || 'Choose PAF output');
     $('output-setup-name').textContent = paths.map((path) => path.split(/[\\/]/).at(-1)).join(' + ');
     $('output-setup-pill').title = paths.join('\n');
+    window.AppWrapUnified.sync(mode);
   }
   function updateConfigureSummary() {
     updateOutputNames();
@@ -1130,6 +1101,13 @@
   const settingTab = { 'install-as-admin': 'options', 'minimum-windows': 'options', 'target-architecture': 'options', 'install-dir': 'options', 'keep-previous': 'options' };
   function fixSetting(setting) {
     const target = settingTarget(setting);
+    if (window.AppWrapUnified.mounted) {
+      const key = settingTab[target.id] || (target.step === 'configure' ? 'files' : 'package');
+      const where = target.code ? 'manifest-editor' : target.id || 'manifest-editor';
+      if (target.code) setEditorMode('toml');
+      window.AppWrapUnified.reveal(key, where);
+      return;
+    }
     if (document.body.dataset.modeLevel === 'expert') {
       ideActivateTab(target.step === 'configure' || settingTab[target.id] ? 'build' : 'manifest');
       if (target.id && $(target.id)?.closest('details')) $(target.id).closest('details').open = true;
@@ -1390,11 +1368,13 @@
     $('build-log').textContent = 'Starting local build…';
     $('build-diagnostics').innerHTML = '';
     $('build-result').innerHTML = '<div class="empty-state"><h2>Checking the package…</h2><p>AppWrap validates the definition and build machine before compilation.</p></div>';
+    const request = Object.freeze(compileRequest());
     setBusy(true, 'Checking build…');
+    globalThis.AppWrapUnified?.showOutcome('building', 'Checking inputs before compiling the Windows installer…');
     try {
       ideSetStage('Checking the package…');
       await validateManifest(true);
-      studio.analysis = await invoke('analyze_package', { request: compileRequest() });
+      studio.analysis = await invoke('analyze_package', { request });
       const blocking = studio.analysis.issues.filter((item) => item.severity === 'error' || item.code === 'output-exists');
       if (blocking.length) {
         renderReview();
@@ -1404,6 +1384,7 @@
         setBusy(false);
         ideSetStage('Blocked by diagnostics');
         appendLog('Build blocked. Review the reported issues.');
+        globalThis.AppWrapUnified?.showOutcome('failed', blocking[0]?.message || 'Fix the blocking build checks first.');
         toast('Fix the blocking review items before building.', true);
         return;
       }
@@ -1417,7 +1398,7 @@
       ideSetStage('Starting the Rust compiler…');
       const listen = globalThis.__TAURI__?.event?.listen;
       if (listen) studio.unlistenBuild = await listen('build://progress', (event) => buildPhase(event.payload));
-      const result = await invoke('compile_package', { request: compileRequest() });
+      const result = await invoke('compile_package', { request });
       if (!studio.log.some((line) => line.includes('Build complete'))) buildPhase('complete');
       const receipt = await makeReceipt(result);
       studio.currentReceipt = receipt;
@@ -1432,6 +1413,7 @@
       $('result-open-folder').addEventListener('click', () => openOutput(result.output));
       $('result-copy-path').addEventListener('click', () => copyText(result.output, 'Installer path copied.'));
       $('result-verify').addEventListener('click', verifyReceipt);
+      globalThis.AppWrapUnified?.showOutcome('success', `Built and verified: ${result.output.split(/[\\/]/).at(-1)} (${bytes(Number(result.bytes))}). Install testing is separate.`, result.output);
       toast('Signed installer built successfully.');
     } catch (error) {
       appendLog(`BUILD FAILED: ${errorMessage(error)}`);
@@ -1447,6 +1429,7 @@
         if (document.body.dataset.modeLevel === 'expert') { ideShowConsoleView('output'); $('ide-log')?.focus(); return; }
         document.querySelector('.log-details').open = true; $('build-log').focus();
       });
+      globalThis.AppWrapUnified?.showOutcome('failed', errorMessage(error) || 'Build failed. Review the build log.');
       toast(errorMessage(error) || 'Build failed. Review the diagnostic and log.', true);
     } finally {
       if (studio.unlistenBuild) { await studio.unlistenBuild(); studio.unlistenBuild = null; }
@@ -2005,9 +1988,6 @@
     }
     for (const radio of document.querySelectorAll('input[name="theme-mode"]')) radio.addEventListener('change', () => writeSection('theme', 'mode', radio.value));
     $('use-system-accent').addEventListener('change', () => writeSection('theme', 'use_system_accent', $('use-system-accent').checked));
-    $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
-    $('mode-toggle-basic').addEventListener('click', () => setMode('basic'));
-    $('mode-toggle-expert').addEventListener('click', () => setMode('expert'));
     let guideTimer = null;
     const queueGuideRefresh = () => { clearTimeout(guideTimer); guideTimer = setTimeout(refreshGuide, 120); };
     document.addEventListener('input', queueGuideRefresh);
@@ -2142,14 +2122,40 @@
       try { const path = await invoke('choose_file', { filter }); if (path) { $(input).value = displayPath(path); $(input).dispatchEvent(new Event('input', { bubbles: true })); } } catch (error) { toast(errorMessage(error), true); }
     });
     $('paf-browse-folder')?.addEventListener('click', async () => { try { const path = await invoke('choose_directory'); if (path) { $('paf-folder').value = displayPath(path); $('paf-folder').dispatchEvent(new Event('input', { bubbles: true })); } } catch (error) { toast(errorMessage(error), true); } });
-    ideInit();
     wire();
-    const savedMode = storageGet('appwrap.studioMode', 'basic');
-    setMode(savedMode, false);
-    firstRun();
+    studio.mode = 'unified';
+    document.body.dataset.modeLevel = 'unified';
+    window.AppWrapUnified.mount({
+      applySource(scan, text) {
+        const preferred = studio.portableMode || 'setup';
+        window.AppWrapProject?.startUnnamed();
+        resetDerivedProjectState();
+        setOutputMode(preferred, false);
+        $('manifest-editor').value = text;
+        $('manifest-format').value = 'json';
+        $('source-root').value = displayPath(scan.root);
+        studio.sourceScan = scan;
+        setEditorMode('visual');
+        syncInstallFields();
+        renderSourceTree();
+        updateConfigureSummary();
+        $('source-summary').textContent = `${plural(scan.files.length, 'file')} included locally.`;
+        $('include-files').disabled = false;
+        markUnsaved();
+        scheduleVisualValidation();
+      },
+      applyManifest(text) {
+        $('manifest-editor').value = text;
+        setEditorMode('visual');
+        syncInstallFields();
+        markUnsaved();
+        scheduleVisualValidation();
+      },
+      displayPath,
+      outputMode: () => studio.portableMode || 'setup',
+    });
     syncInstallFields();
     updateConfigureSummary();
-    activateTab('package');
     refreshGuide();
     invoke('studio_environment').then((environment) => {
       studio.environment = environment;
