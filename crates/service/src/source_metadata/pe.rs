@@ -159,14 +159,16 @@ fn resource_entries(
     }
     let entries = read(base.checked_add(16)?, count * 8)?;
     entries
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|entry| Some((le32(entry, 0)?, le32(entry, 4)?)))
         .collect()
 }
 
 fn map_rva(sections: &[u8], rva: u32, size: u32) -> Option<u64> {
     let mut found = None;
-    for section in sections.chunks_exact(40) {
+    for section in sections.as_chunks::<40>().0 {
         let section_rva = le32(section, 12)?;
         let raw_size = le32(section, 16)?;
         let raw_offset = le32(section, 20)?;
@@ -246,7 +248,9 @@ fn blocks(mut bytes: &[u8]) -> impl Iterator<Item = Block<'_>> {
 fn clean_string(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf16(
         &bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .take_while(|&c| c != 0)
             .take(512)

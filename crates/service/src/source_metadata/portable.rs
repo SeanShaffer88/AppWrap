@@ -300,7 +300,9 @@ fn read_ini(root: &Path, path: &str, keys: Keys) -> Result<Ini, ProbeError> {
         }
         let le = bytes[0] == 0xff;
         let chars = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|entry| {
                 let pair = [entry[0], entry[1]];
                 if le {
@@ -371,7 +373,7 @@ fn ico_directory(bytes: &[u8]) -> bool {
     }
     let end = 6 + count * 16;
     bytes.get(6..end).is_some_and(|entries| {
-        entries.chunks_exact(16).all(|entry| {
+        entries.as_chunks::<16>().0.iter().all(|entry| {
             let size =
                 u32::from_le_bytes(entry[8..12].try_into().expect("fixed ICO directory entry"))
                     as usize;
