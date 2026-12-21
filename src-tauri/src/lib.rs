@@ -55,6 +55,14 @@ pub struct CompileRequest {
     pub overwrite: bool,
 }
 
+impl CompileRequest {
+    fn runtime_override(&self) -> Option<&str> {
+        self.runtime_template
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+    }
+}
+
 #[cfg(test)]
 mod studio_compile_request_tests {
     use super::CompileRequest;
@@ -86,6 +94,7 @@ mod studio_compile_request_tests {
         assert_eq!(compile.hardware_id, review.hardware_id);
         assert_eq!(compile.overwrite, review.overwrite);
         assert_eq!(compile.key_id, "fixture");
+        assert_eq!(compile.runtime_override(), None);
     }
 
     #[test]
@@ -282,12 +291,11 @@ async fn compile_package(
     request: CompileRequest,
 ) -> std::result::Result<appwrap_compiler::CompileResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let runtime = request.runtime_template.unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+        let runtime = if let Some(path) = request.runtime_override() {
+            PathBuf::from(path)
+        } else {
+            std::env::current_exe().map_err(|error| error.to_string())?
+        };
         let format = parse_format(&request.format)?;
         let manifest_path =
             PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
@@ -307,7 +315,7 @@ async fn compile_package(
                 manifest_path,
                 source_root: request.source_root.into(),
                 output: request.output.into(),
-                runtime_template: runtime.into(),
+                runtime_template: runtime,
                 signing_key: request.signing_key.into(),
                 key_id: request.key_id,
                 hardware_id: request.hardware_id,
