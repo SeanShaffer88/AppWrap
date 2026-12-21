@@ -21,3 +21,22 @@ Keep project data, source folders, previous successful packages and the live
 installation out of release tests. Use only exact signed test fixtures and a
 disposable Windows VM for installer and recovery checks. A synthetic negative
 test may prove a validation rule; it does not prove a general security claim.
+
+## Measured default-workspace density
+
+At 820×600 and device scale 1 in the same local Chromium, the legacy Studio on
+28ee60b showed 22 visible enabled authoring controls; the unified Studio on
+e7745bf showed 9. This count covers items intersecting the viewport in the
+authoring content or build/footer areas, excludes closed disclosures and hidden
+or disabled elements, and uses the same stubbed native bridge with no source
+selected. It is a screen-density measurement, not a native startup or task-time
+benchmark. The remaining performance and action-count measurements are open.
+
+To repeat this measurement, use the existing local Chromium/Playwright setup
+from the layout regression tests. Run the following with each path pointing
+to the relevant checkout's full UI folder:
+
+    node scripts/measure-workspace-controls.mjs <legacy-ui-folder> <unified-ui-folder>
+
+The script serves only those fixture files from an intercepted origin and
+does not invoke a real build or modify project files.
