@@ -59,6 +59,82 @@ pub struct ApplicationIcon {
     pub bit_depth: u16,
 }
 
+/// Source identity and a standalone ICO containing the validated, unchanged PE
+/// image bytes. This is content evidence, not approval to use a project path.
+#[derive(Debug)]
+pub struct ExtractedApplicationIcon {
+    pub relative_exe: String,
+    pub source_bytes: u64,
+    pub source_sha256: String,
+    pub description: ApplicationIcon,
+    pub ico_bytes: Vec<u8>,
+}
+
+/// Read one selected ordinary EXE, with no shell/image loader and no writes.
+/// Missing, unsupported, malformed or over-budget images yield `Ok(None)`.
+/// The caller must compare this receipt to its final payload/captured source.
+pub fn extract_application_icon(
+    source_root: &str,
+    relative_exe: &str,
+) -> Result<Option<ExtractedApplicationIcon>, String> {
+    const MAX_IDENTITY_BYTES: u64 = 128 * 1024 * 1024;
+    let bad_path = || "Select one ordinary relative EXE inside the source folder.".to_string();
+    if relative_exe.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS {
+        return Err(bad_path());
+    }
+    let parts: Vec<_> = relative_exe
+        .split(['/', '\\'])
+        .take(MAX_DEPTH + 2)
+        .collect();
+    if parts.is_empty()
+        || parts.len() > MAX_DEPTH + 1
+        || parts
+            .iter()
+            .any(|part| matches!(*part, "." | "..") || !ordinary_name(OsStr::new(part)))
+    {
+        return Err(bad_path());
+    }
+    let (name, folders) = parts.split_last().ok_or_else(bad_path)?;
+    if !Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err(bad_path());
+    }
+    let mut path = PathBuf::from(source_root);
+    let mut held = retain_root(&path, source_root)?;
+    for folder in folders {
+        path.push(folder);
+        held.push(open_ordinary(&path, true).map_err(|_| bad_path())?);
+    }
+    path.push(name);
+    let mut file = open_ordinary(&path, false).map_err(|_| bad_path())?;
+    let identity_error =
+        || "AppWrap could not verify the selected executable identity.".to_string();
+    let source_bytes = file.metadata().map_err(|_| identity_error())?.len();
+    if source_bytes > MAX_IDENTITY_BYTES {
+        return Ok(None);
+    }
+    let Some((description, ico_bytes)) = pe::extract_icon(&mut file) else {
+        return Ok(None);
+    };
+    let source_sha256 = hex::encode(
+        appwrap_core::integrity::sha256_range(&mut file, 0, source_bytes)
+            .map_err(|_| identity_error())?,
+    );
+    if file.metadata().map_err(|_| identity_error())?.len() != source_bytes {
+        return Err(identity_error());
+    }
+    Ok(Some(ExtractedApplicationIcon {
+        relative_exe: parts.join("/"),
+        source_bytes,
+        source_sha256,
+        description,
+        ico_bytes,
+    }))
+}
+
 pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
     let root = Path::new(source_dir);
     // Hold each directory open without write or delete sharing. Subsequent
@@ -405,6 +481,100 @@ pub(crate) fn open_ordinary(path: &Path, directory: bool) -> std::io::Result<Fil
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_exact_image_and_binds_it_to_ordinary_source_bytes() {
+        let work = tempfile::tempdir().unwrap();
+        let nested = work.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        let exe = nested.join("Tool.exe");
+        let mut original = pe::tests::icon_fixture();
+        original[752..760].copy_from_slice(&[1, 2, 3, 255, 0, 0, 0, 0]);
+        fs::write(&exe, &original).unwrap();
+        let root = work.path().to_str().unwrap();
+        let got = extract_application_icon(root, r"nested\Tool.exe")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.relative_exe, "nested/Tool.exe");
+        assert_eq!(
+            got.source_sha256,
+            appwrap_core::integrity::sha256_hex(&original)
+        );
+        assert_eq!(got.source_bytes, original.len() as u64);
+        assert_eq!(
+            got.description,
+            ApplicationIcon {
+                width: 1,
+                height: 1,
+                bit_depth: 32
+            }
+        );
+        assert_eq!(
+            &got.ico_bytes[..22],
+            &[
+                0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0
+            ]
+        );
+        assert_eq!(&got.ico_bytes[22..], &original[712..760]);
+        assert_eq!(fs::read(exe).unwrap(), original);
+        assert_eq!(fs::read_dir(nested).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn extraction_refuses_unsafe_selection_and_file_aliases() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().to_str().unwrap();
+        for path in [
+            "../Tool.exe",
+            "./Tool.exe",
+            "sub//Tool.exe",
+            "C:/Tool.exe",
+            "Tool.exe:stream",
+            "NUL.exe",
+            "Tool.ico",
+        ] {
+            assert!(extract_application_icon(root, path).is_err(), "{path}");
+        }
+        let target = work.path().join("Tool.exe");
+        fs::write(&target, pe::tests::icon_fixture()).unwrap();
+        let link = work.path().join("Alias.exe");
+        fs::hard_link(&target, &link).unwrap();
+        assert!(extract_application_icon(root, "Alias.exe").is_err());
+        assert!(extract_application_icon(root, "Tool.exe").is_err());
+        // Reparse creation needs privileges or Developer Mode on some Windows
+        // hosts; the hard-link and unsafe path refusals above always execute.
+        let nested = work.path().join("Nested");
+        fs::create_dir(&nested).unwrap();
+        let unique = nested.join("Tool.exe");
+        fs::write(&unique, pe::tests::icon_fixture()).unwrap();
+        assert!(extract_application_icon(root, "Nested/Tool.exe").unwrap().is_some());
+        let symlink = work.path().join("Reparse.exe");
+        if std::os::windows::fs::symlink_file(&unique, &symlink).is_ok() {
+            assert!(extract_application_icon(root, "Reparse.exe").is_err());
+        }
+        let linked_dir = work.path().join("Linked");
+        if std::os::windows::fs::symlink_dir(&nested, &linked_dir).is_ok() {
+            assert!(extract_application_icon(root, "Linked/Tool.exe").is_err());
+        }
+    }
+
+    #[test]
+    fn extraction_skips_files_over_the_identity_budget() {
+        let work = tempfile::tempdir().unwrap();
+        let exe = work.path().join("Large.exe");
+        fs::write(&exe, pe::tests::icon_fixture()).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&exe)
+            .unwrap()
+            .set_len(128 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(
+            extract_application_icon(work.path().to_str().unwrap(), "Large.exe")
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn combined_request_has_typed_cancel_and_complete_responses() {

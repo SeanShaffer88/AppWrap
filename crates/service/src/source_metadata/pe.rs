@@ -51,12 +51,19 @@ fn le32(b: &[u8], n: usize) -> Option<u32> {
     ))
 }
 
-pub(super) fn inspect<R: Read + Seek>(mut reader: R) -> Option<(&'static str, Fields)> {
+struct PeHeader {
+    architecture: &'static str,
+    optional: Vec<u8>,
+    number_of_dirs: usize,
+    sections: Vec<u8>,
+}
+
+fn begin<R: Read + Seek>(mut reader: R, remaining: usize) -> Option<(Bounded<R>, PeHeader)> {
     let len = reader.seek(SeekFrom::End(0)).ok()?;
     let mut read = Bounded {
         reader,
         len,
-        remaining: MAX_READ,
+        remaining,
     };
     let dos = read.read(0, 64)?;
     if &dos[..2] != b"MZ" {
@@ -94,10 +101,45 @@ pub(super) fn inspect<R: Read + Seek>(mut reader: R) -> Option<(&'static str, Fi
         _ => return None,
     };
     let sections = read.read(optional_offset + optional_size as u64, section_count * 40)?;
+    Some((
+        read,
+        PeHeader {
+            architecture,
+            optional,
+            number_of_dirs,
+            sections,
+        },
+    ))
+}
+
+pub(super) fn inspect<R: Read + Seek>(reader: R) -> Option<(&'static str, Fields)> {
+    let (mut read, pe) = begin(reader, MAX_READ)?;
     let mut fields =
-        read_version(&mut read, &optional, number_of_dirs, &sections).unwrap_or_default();
-    fields.application_icon = read_icon(&mut read, &optional, number_of_dirs, &sections);
-    Some((architecture, fields))
+        read_version(&mut read, &pe.optional, pe.number_of_dirs, &pe.sections).unwrap_or_default();
+    fields.application_icon = read_icon(&mut read, &pe, false).map(|(description, _)| description);
+    Some((pe.architecture, fields))
+}
+
+// 256x256 BGRA plus a 1-bit, four-byte-aligned AND mask and the header.
+// Other image formats are not extracted by this narrow service.
+const MAX_DIB_BYTES: u32 = 40 + 256 * 256 * 4 + 256 * 32;
+
+pub(super) fn extract_icon<R: Read + Seek>(reader: R) -> Option<(ApplicationIcon, Vec<u8>)> {
+    let (mut read, pe) = begin(reader, MAX_READ + MAX_DIB_BYTES as usize)?;
+    if pe.architecture == "unknown" {
+        return None;
+    }
+    let (icon, image) = read_icon(&mut read, &pe, true)?;
+    let image = image?;
+    let mut ico = Vec::with_capacity(22 + image.len());
+    ico.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    ico.extend([icon.width as u8, icon.height as u8, 0, 0]);
+    ico.extend(1u16.to_le_bytes());
+    ico.extend(icon.bit_depth.to_le_bytes());
+    ico.extend((image.len() as u32).to_le_bytes());
+    ico.extend(22u32.to_le_bytes());
+    ico.extend(image);
+    Some((icon, ico))
 }
 
 fn resource_table(
@@ -163,11 +205,11 @@ fn read_version<R: Read + Seek>(
 // This deliberately does not decode pixels or infer the Windows shell's choice.
 fn read_icon<R: Read + Seek>(
     read: &mut Bounded<R>,
-    optional: &[u8],
-    number_of_dirs: usize,
-    sections: &[u8],
-) -> Option<ApplicationIcon> {
-    let (resource_rva, extent, root) = resource_table(optional, number_of_dirs, sections)?;
+    pe: &PeHeader,
+    extract: bool,
+) -> Option<(ApplicationIcon, Option<Vec<u8>>)> {
+    let (resource_rva, extent, root) =
+        resource_table(&pe.optional, pe.number_of_dirs, &pe.sections)?;
     let read_len = read.len;
     let mut bytes_at = |at: u32, len: usize| -> Option<Vec<u8>> {
         if u64::from(at).checked_add(len as u64)? > u64::from(extent) {
@@ -231,12 +273,45 @@ fn read_icon<R: Read + Seek>(
         let dimensions = icon_header(&header)?;
         let dim = |value: u8| if value == 0 { 256 } else { u16::from(value) };
         let group_depth = le16(entry, 6)?;
-        (entry[3] == 0
-            && dimensions.width == dim(entry[0])
-            && dimensions.height == dim(entry[1])
-            && (group_depth == 0 || group_depth == dimensions.bit_depth))
-            .then_some(dimensions)
+        if entry[3] != 0
+            || dimensions.width != dim(entry[0])
+            || dimensions.height != dim(entry[1])
+            || (group_depth != 0 && group_depth != dimensions.bit_depth)
+        {
+            return None;
+        }
+        if !extract {
+            return Some((dimensions, None));
+        }
+        if entry[2] != 0
+            || !matches!(le16(entry, 4)?, 0 | 1)
+            || (at < group_at.checked_add(group_size)? && group_at < at.checked_add(size)?)
+            || !valid_dib_layout(&header, &dimensions, size)
+        {
+            return None;
+        }
+        Some((dimensions, Some(bytes_at(at, size as usize)?)))
     })
+}
+
+fn valid_dib_layout(header: &[u8], image: &ApplicationIcon, size: u32) -> bool {
+    // Accept only uncompressed 24/32-bit BITMAPINFOHEADER images with no
+    // palette. All pixel and mask values are legal; exact stride/length is
+    // enough to validate their complete storage without re-encoding.
+    if size > MAX_DIB_BYTES
+        || le32(header, 0) != Some(40)
+        || !matches!(image.bit_depth, 24 | 32)
+        || le32(header, 32) != Some(0)
+        || le32(header, 36) != Some(0)
+    {
+        return false;
+    }
+    let width = u32::from(image.width);
+    let height = u32::from(image.height);
+    let xor_bytes = (width * u32::from(image.bit_depth)).div_ceil(32) * 4 * height;
+    let mask_bytes = width.div_ceil(32) * 4 * height;
+    size == 40 + xor_bytes + mask_bytes
+        && le32(header, 20).is_some_and(|declared| declared == 0 || declared == xor_bytes)
 }
 
 fn unique_value(entries: &[(u32, u32)], id: u32, directory: bool) -> Option<u32> {
@@ -531,7 +606,7 @@ pub(super) fn fixture(machine: u16, version: bool) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::Cursor;
 
@@ -555,7 +630,7 @@ mod tests {
         }
     }
 
-    fn icon_fixture() -> Vec<u8> {
+    pub(crate) fn icon_fixture() -> Vec<u8> {
         let mut b = fixture(0x8664, false);
         fn put16(b: &mut [u8], at: usize, n: u16) {
             b[at..at + 2].copy_from_slice(&n.to_le_bytes());
@@ -636,6 +711,36 @@ mod tests {
         }
         let (_, fields) = inspect(Cursor::new(&icon_fixture()[..512 + 247])).unwrap();
         assert_eq!(fields.application_icon, None);
+    }
+
+    #[test]
+    fn full_extraction_refuses_truncated_oversized_and_ambiguous_icon_data() {
+        let file = icon_fixture();
+        assert!(extract_icon(Cursor::new(&file[..759])).is_none());
+        let variants = [
+            (512 + 14, 3),       // Duplicate type ID added below.
+            (512 + 144 + 6, 2),  // Inconsistent dimensions.
+            (512 + 200 + 20, 3), // Incorrect declared image byte count.
+            (512 + 200 + 32, 1), // Unsupported palette.
+        ];
+        for (at, value) in variants {
+            let mut file = file.clone();
+            file[at] = value;
+            if at == 512 + 14 {
+                // A duplicate type entry is refused instead of silently picking.
+                file[512 + 32..512 + 40].copy_from_slice(&[3, 0, 0, 0, 96, 0, 0, 128]);
+            }
+            assert!(extract_icon(Cursor::new(file)).is_none(), "{at}");
+        }
+        let mut oversized = file;
+        let excessive = MAX_DIB_BYTES + 1;
+        let raw_size = excessive + 512;
+        oversized.resize(raw_size as usize + 512, 0);
+        oversized[0x58 + 132..0x58 + 136].copy_from_slice(&raw_size.to_le_bytes());
+        oversized[0x58 + 240 + 16..0x58 + 240 + 20].copy_from_slice(&raw_size.to_le_bytes());
+        oversized[512 + 158..512 + 162].copy_from_slice(&excessive.to_le_bytes());
+        oversized[512 + 188..512 + 192].copy_from_slice(&excessive.to_le_bytes());
+        assert!(extract_icon(Cursor::new(oversized)).is_none());
     }
 
     #[test]
