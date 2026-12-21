@@ -32,8 +32,9 @@ try {
       globalThis.calls = [];
       globalThis.paths = ['C:/Fixtures/ToCancel','C:\\Fixtures\\Application','C:\\Output'];
       globalThis.__TAURI__ = {
-        window:{getCurrentWindow:()=>({onDragDropEvent:async cb => {globalThis.dropFixture=cb; return ()=>{};}})},
-        event:{listen:async(name,handler)=>{
+        window:{getCurrentWindow:()=>({label:'main',onDragDropEvent:async cb => {globalThis.dropFixture=cb; return ()=>{};}})},
+        event:{listen:async(name,handler,options)=>{
+          if (name === 'build://cancel-ready' && options?.target !== 'main') throw new Error('Native readiness requires the owner window target.');
           globalThis.buildListeners ??= new Map();
           buildListeners.set(name,handler);
           return ()=>buildListeners.delete(name);

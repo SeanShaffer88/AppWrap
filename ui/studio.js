@@ -709,7 +709,8 @@
     const button = $('unified-cancel-build');
     const listen = globalThis.__TAURI__?.event?.listen;
     const buildId = globalThis.crypto?.randomUUID?.();
-    if (!button || !listen || !buildId) return invoke(command, { request });
+    const owner = globalThis.__TAURI__?.window?.getCurrentWindow?.()?.label;
+    if (!button || !listen || !buildId || !owner) return invoke(command, { request });
     let unlisten, active = true;
     const clear = () => {
       button.hidden = true;
@@ -740,7 +741,7 @@
               }
             }
           };
-        });
+        }, { target: owner });
       } catch {
         // The only compile invocation is here if listening failed.
         return await invoke(command, { request });
