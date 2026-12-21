@@ -727,12 +727,7 @@ impl ArchiveWriter {
 
     pub fn add_file(&mut self, source: impl AsRef<Path>, archive_path: &str) -> Result<()> {
         let source = source.as_ref();
-        validate_archive_path(archive_path)?;
-        if self.entries.iter().any(|entry| entry.path == archive_path) {
-            return Err(Error::Validation(format!(
-                "duplicate archive path '{archive_path}'"
-            )));
-        }
+        self.validate_new_file(archive_path)?;
         let metadata = std::fs::metadata(source).context(source)?;
         if !metadata.is_file() {
             return Err(Error::Validation(format!(
@@ -740,8 +735,34 @@ impl ArchiveWriter {
                 source.display()
             )));
         }
-        let mut input = File::open(source).context(source)?;
-        let full_size = metadata.len();
+        let input = File::open(source).context(source)?;
+        self.add_reader(input, metadata.len(), archive_path, source.display())
+    }
+
+    /// Adds one caller-owned memory buffer without staging a source file.
+    /// Uses the same chunking, encoding and integrity path as files.
+    pub fn add_bytes(&mut self, bytes: &[u8], archive_path: &str) -> Result<()> {
+        self.validate_new_file(archive_path)?;
+        self.add_reader(bytes, bytes.len() as u64, archive_path, archive_path)
+    }
+
+    fn validate_new_file(&self, archive_path: &str) -> Result<()> {
+        validate_archive_path(archive_path)?;
+        if self.entries.iter().any(|entry| entry.path == archive_path) {
+            return Err(Error::Validation(format!(
+                "duplicate archive path '{archive_path}'"
+            )));
+        }
+        Ok(())
+    }
+
+    fn add_reader(
+        &mut self,
+        mut input: impl Read,
+        full_size: u64,
+        archive_path: &str,
+        source_label: impl std::fmt::Display,
+    ) -> Result<()> {
         if self.chunk_size == 0 || self.chunk_size > 64 * 1024 * 1024 {
             return Err(Error::Validation(
                 "chunk size must be between 1 and 64 MiB".into(),
@@ -756,8 +777,7 @@ impl ArchiveWriter {
             let read = read_up_to(&mut input, &mut plain)?;
             if read != plain_len {
                 return Err(Error::Integrity(format!(
-                    "archive source changed while reading '{}'",
-                    source.display()
+                    "archive source changed while reading '{source_label}'"
                 )));
             }
             file_hasher.update(&plain);

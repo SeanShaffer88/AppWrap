@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use appwrap_core::archive::{
-    append_overlay, asset_archive_path, payload_archive_path, read_overlay, ArchiveCipher,
-    ArchiveReader, ArchiveWriter,
+    append_overlay, asset_archive_path, payload_archive_path, read_overlay, validate_archive_path,
+    ArchiveCipher, ArchiveReader, ArchiveWriter,
 };
 use appwrap_core::crypto::{hardware_key, parse_signing_key};
 use appwrap_core::error::IoContext;
@@ -127,6 +127,46 @@ pub fn compile_text_controlled(
     prepare_setup(options, manifest_text, format, control, progress, true)
 }
 
+/// Maximum size of a caller-validated fallback ICO for the generated Setup wizard.
+pub const MAX_SETUP_WIZARD_ICON_BYTES: usize = 1024 * 1024;
+const GENERATED_SETUP_WIZARD_ICON: &str = "__appwrap_generated__/setup-wizard.ico";
+
+/// Build-only results from the same validated executable resource inspection.
+/// The compiler verifies the observed source identity against captured payload
+/// bytes; it does not write this metadata into the saved project.
+#[derive(Debug, Clone, Copy)]
+pub struct GeneratedWizardIcon<'a> {
+    pub ico_bytes: &'a [u8],
+    pub source_relative: &'a Path,
+    pub source_bytes: u64,
+    pub source_sha256: &'a str,
+}
+
+/// Compile Setup with optional, caller-validated ICO bytes as wizard branding.
+/// An explicit manifest `branding.icon` takes precedence. Pass `None` to use
+/// ordinary default branding. The compiler bounds the buffer and checks the
+/// ICO directory header; the caller validates the actual icon image payloads.
+/// The icon is embedded in the output archive only: the manifest text and
+/// input directories are not changed, and the runtime PE icon is not patched.
+pub fn compile_text_controlled_with_wizard_icon(
+    options: CompileOptions,
+    manifest_text: &str,
+    format: ManifestFormat,
+    control: &BuildControl,
+    progress: impl Fn(&'static str),
+    generated_icon: Option<GeneratedWizardIcon<'_>>,
+) -> Result<CompileResult> {
+    prepare_setup_with_wizard_icon(
+        options,
+        manifest_text,
+        format,
+        control,
+        progress,
+        true,
+        generated_icon,
+    )
+}
+
 fn prepare_setup(
     options: CompileOptions,
     manifest_text: &str,
@@ -135,6 +175,26 @@ fn prepare_setup(
     progress: impl Fn(&'static str),
     final_output: bool,
 ) -> Result<CompileResult> {
+    prepare_setup_with_wizard_icon(
+        options,
+        manifest_text,
+        format,
+        control,
+        progress,
+        final_output,
+        None,
+    )
+}
+
+fn prepare_setup_with_wizard_icon(
+    options: CompileOptions,
+    manifest_text: &str,
+    format: ManifestFormat,
+    control: &BuildControl,
+    progress: impl Fn(&'static str),
+    final_output: bool,
+    generated_icon: Option<GeneratedWizardIcon<'_>>,
+) -> Result<CompileResult> {
     let started = std::time::Instant::now();
     control.checkpoint()?;
     progress("validating");
@@ -142,6 +202,10 @@ fn prepare_setup(
         return Err(Error::Validation("package manifest exceeds 4 MiB".into()));
     }
     let mut manifest = PackageManifest::parse(manifest_text, format)?;
+    let mut wizard_icon = generated_icon
+        .filter(|_| manifest.branding.icon.is_none())
+        .map(|candidate| prepare_wizard_icon(&manifest, candidate))
+        .transpose()?;
     let source_root = canonical_directory(&options.source_root)?;
     validate_options(&options, &manifest, &source_root)?;
     let runtime_template = canonical_file(&options.runtime_template)?;
@@ -237,13 +301,25 @@ fn prepare_setup(
             }
         }
         writer.add_file(&source, &archive_path)?;
-        let file_hash = writer
+        let entry = writer
             .entries()
             .iter()
             .rev()
             .find(|entry| entry.path == archive_path)
-            .map(|entry| entry.file_hash)
             .ok_or_else(|| Error::message("compiler did not record the payload file"))?;
+        let file_hash = entry.file_hash;
+        if let Some(icon) = wizard_icon.as_mut() {
+            let source_path = file.source.to_string_lossy().replace('\\', "/");
+            if source_path.eq_ignore_ascii_case(&icon.source_relative) {
+                if entry.full_size != icon.source_bytes || file_hash != icon.source_sha256 {
+                    return Err(Error::Integrity(
+                        "The executable changed after icon inspection. Inspect it again before building."
+                            .into(),
+                    ));
+                }
+                icon.source_captured = true;
+            }
+        }
         file.size = Some(metadata.len());
         file.sha256 = Some(hex::encode(file_hash));
         input_records.push(BuildInputRecord {
@@ -267,6 +343,20 @@ fn prepare_setup(
     }
 
     control.checkpoint()?;
+    if let Some(icon) = wizard_icon {
+        if !icon.source_captured {
+            return Err(Error::Validation(
+                "The detected icon does not belong to an executable in the Setup payload.".into(),
+            ));
+        }
+        if !used_paths.insert(icon.archive_path.clone()) {
+            return Err(Error::Validation(
+                "Reserved Setup wizard icon path is already in use.".into(),
+            ));
+        }
+        writer.add_bytes(icon.bytes, &icon.archive_path)?;
+        manifest.branding.icon = Some(icon.relative_path);
+    }
     let built = writer.finish(&manifest, &archive_path)?;
     control.checkpoint()?;
     progress("signing");
@@ -367,6 +457,87 @@ pub fn keygen(output: impl AsRef<Path>, overwrite: bool) -> Result<String> {
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&key);
     appwrap_core::crypto::save_signing_key(output, &signing_key)?;
     Ok(hex::encode(signing_key.verifying_key().to_bytes()))
+}
+
+struct WizardIcon<'a> {
+    bytes: &'a [u8],
+    relative_path: PathBuf,
+    archive_path: String,
+    source_relative: String,
+    source_bytes: u64,
+    source_sha256: [u8; 32],
+    source_captured: bool,
+}
+
+fn prepare_wizard_icon<'a>(
+    manifest: &PackageManifest,
+    candidate: GeneratedWizardIcon<'a>,
+) -> Result<WizardIcon<'a>> {
+    let bytes = candidate.ico_bytes;
+    let source_relative = candidate
+        .source_relative
+        .to_str()
+        .ok_or_else(|| {
+            Error::Validation("The detected icon source path is not valid Unicode.".into())
+        })?
+        .replace('\\', "/");
+    validate_archive_path(&source_relative)?;
+    if !candidate
+        .source_relative
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        || candidate.source_bytes == 0
+    {
+        return Err(Error::Validation(
+            "The detected icon needs an executable source.".into(),
+        ));
+    }
+    if candidate.source_sha256.len() != 64 {
+        return Err(Error::Validation(
+            "The detected icon source hash is invalid.".into(),
+        ));
+    }
+    let source_sha256: [u8; 32] = hex::decode(candidate.source_sha256)
+        .ok()
+        .and_then(|hash| hash.try_into().ok())
+        .ok_or_else(|| Error::Validation("The detected icon source hash is invalid.".into()))?;
+    if !(6..=MAX_SETUP_WIZARD_ICON_BYTES).contains(&bytes.len()) || bytes[..4] != [0, 0, 1, 0] {
+        return Err(Error::Validation(
+            "Setup wizard icon must be an ICO up to 1 MiB.".into(),
+        ));
+    }
+    let image_count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+    if image_count == 0 || 6 + image_count * 16 >= bytes.len() {
+        return Err(Error::Validation(
+            "Setup wizard icon needs a complete ICO directory.".into(),
+        ));
+    }
+    let relative_path = PathBuf::from(GENERATED_SETUP_WIZARD_ICON);
+    let archive_path = asset_archive_path(&relative_path)?;
+    let normalized = archive_path.to_ascii_lowercase();
+    let segment_prefix = |base: &str, candidate: &str| {
+        candidate
+            .strip_prefix(base)
+            .is_some_and(|tail| tail.starts_with('/'))
+    };
+    for asset in manifest.all_relative_assets() {
+        let asset = asset_archive_path(&asset)?.to_ascii_lowercase();
+        if asset == normalized
+            || segment_prefix(&asset, &normalized)
+            || segment_prefix(&normalized, &asset)
+        {
+            return Err(Error::Validation("Reserved Setup wizard icon path is already in use. Use explicit branding or choose a different asset path.".into()));
+        }
+    }
+    Ok(WizardIcon {
+        bytes,
+        relative_path,
+        archive_path,
+        source_relative,
+        source_bytes: candidate.source_bytes,
+        source_sha256,
+        source_captured: false,
+    })
 }
 
 fn validate_options(
@@ -797,6 +968,203 @@ mod tests {
             reader.read_file("payload/app/App.exe", None).unwrap(),
             b"demo payload"
         );
+    }
+
+    fn synthetic_setup_wizard_icon(red: u8) -> Vec<u8> {
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0];
+        ico.extend_from_slice(&48u32.to_le_bytes()); // BITMAPINFOHEADER + XOR/AND rows
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        let mut dib = [0u8; 40];
+        for (offset, bytes) in [
+            (0, 40u32.to_le_bytes()),
+            (4, 1u32.to_le_bytes()),
+            (8, 2u32.to_le_bytes()), // icon DIB height includes the mask
+            (20, 4u32.to_le_bytes()),
+        ] {
+            dib[offset..offset + 4].copy_from_slice(&bytes);
+        }
+        dib[12] = 1;
+        dib[14] = 32;
+        ico.extend_from_slice(&dib);
+        ico.extend_from_slice(&[0, 0, red, 255, 0, 0, 0, 0]);
+        ico
+    }
+
+    fn build_setup_icon_probe(
+        options: CompileOptions,
+        toml: &str,
+        fallback: Option<&[u8]>,
+    ) -> Result<CompileResult> {
+        let source = options.source_root.join("App.exe");
+        let source_bytes = fs::metadata(&source).unwrap().len();
+        let source_sha256 = hex::encode(sha256_file(&source).unwrap());
+        compile_text_controlled_with_wizard_icon(
+            options,
+            toml,
+            ManifestFormat::Toml,
+            &BuildControl::default(),
+            |_| {},
+            fallback.map(|ico_bytes| GeneratedWizardIcon {
+                ico_bytes,
+                source_relative: Path::new("App.exe"),
+                source_bytes,
+                source_sha256: &source_sha256,
+            }),
+        )
+    }
+
+    #[test]
+    fn setup_wizard_icon_memory_is_in_the_verified_overlay_and_not_written_to_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let original_manifest = fs::read_to_string(&options.manifest_path).unwrap();
+        let runtime = fs::read(&options.runtime_template).unwrap();
+        let public = parse_signing_key(&options.signing_key)
+            .unwrap()
+            .verifying_key();
+        let icon = synthetic_setup_wizard_icon(185);
+        let result =
+            build_setup_icon_probe(options.clone(), &original_manifest, Some(&icon)).unwrap();
+        let overlay = read_overlay(&result.output).unwrap();
+        assert!(overlay.verify_signature(&[*public.as_bytes()]).unwrap());
+        assert_eq!(
+            fs::read(&result.output).unwrap()[..overlay.archive_offset as usize],
+            runtime
+        );
+        let mut archive = ArchiveReader::open_overlay(&result.output, &overlay).unwrap();
+        let expected_icon_path = Path::new(GENERATED_SETUP_WIZARD_ICON);
+        assert_eq!(
+            archive.manifest().branding.icon.as_deref(),
+            Some(expected_icon_path)
+        );
+        let asset = asset_archive_path(expected_icon_path).unwrap();
+        assert_eq!(
+            archive
+                .read_file_with_limit(&asset, None, MAX_SETUP_WIZARD_ICON_BYTES as u64)
+                .unwrap(),
+            icon,
+        );
+        assert_eq!(
+            archive.read_file("payload/app/App.exe", None).unwrap(),
+            b"demo payload"
+        );
+        assert_eq!(
+            fs::read_to_string(options.manifest_path).unwrap(),
+            original_manifest
+        );
+        assert_eq!(
+            fs::read(options.source_root.join("App.exe")).unwrap(),
+            b"demo payload"
+        );
+        assert_eq!(
+            fs::read(options.source_root.join("extras.txt")).unwrap(),
+            b"extras dem"
+        );
+        assert_eq!(fs::read_dir(&options.source_root).unwrap().count(), 2);
+        assert!(!options.source_root.join(expected_icon_path).exists());
+    }
+
+    #[test]
+    fn setup_wizard_icon_manual_wins_and_none_keeps_default_branding() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let original = fs::read_to_string(&options.manifest_path).unwrap();
+        let default = build_setup_icon_probe(options.clone(), &original, None).unwrap();
+        let overlay = read_overlay(&default.output).unwrap();
+        let mut archive = ArchiveReader::open_overlay(&default.output, &overlay).unwrap();
+        assert!(archive.manifest().branding.icon.is_none());
+        let generated_path = asset_archive_path(Path::new(GENERATED_SETUP_WIZARD_ICON)).unwrap();
+        assert!(archive.read_file(&generated_path, None).is_err());
+        drop(archive);
+        let manual = synthetic_setup_wizard_icon(44);
+        fs::write(options.source_root.join("manual.ico"), &manual).unwrap();
+        let with_manual = format!("{original}\n[branding]\nicon = 'manual.ico'\n");
+        // A fallback that would fail validation is not read when manual art is set.
+        let result =
+            build_setup_icon_probe(options.clone(), &with_manual, Some(b"invalid")).unwrap();
+        let overlay = read_overlay(&result.output).unwrap();
+        let mut archive = ArchiveReader::open_overlay(&result.output, &overlay).unwrap();
+        assert_eq!(
+            archive.manifest().branding.icon.as_deref(),
+            Some(Path::new("manual.ico"))
+        );
+        assert_eq!(
+            archive
+                .read_file(&asset_archive_path(Path::new("manual.ico")).unwrap(), None)
+                .unwrap(),
+            manual
+        );
+        assert!(archive.read_file(&generated_path, None).is_err());
+        assert_eq!(
+            fs::read(options.source_root.join("manual.ico")).unwrap(),
+            manual
+        );
+    }
+
+    #[test]
+    fn setup_wizard_icon_collision_or_out_of_bounds_does_not_create_outputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let original = fs::read_to_string(&options.manifest_path).unwrap();
+        let occupied_relative = GENERATED_SETUP_WIZARD_ICON.to_ascii_uppercase();
+        let occupied = options.source_root.join(&occupied_relative);
+        fs::create_dir_all(occupied.parent().unwrap()).unwrap();
+        let authored = synthetic_setup_wizard_icon(44);
+        fs::write(&occupied, &authored).unwrap();
+        let with_collision = format!("{original}\n[branding]\nlogo = '{occupied_relative}'\n");
+        let automatic = synthetic_setup_wizard_icon(185);
+        let collision =
+            build_setup_icon_probe(options.clone(), &with_collision, Some(&automatic)).unwrap_err();
+        assert!(collision
+            .to_string()
+            .contains("Reserved Setup wizard icon path"));
+        let oversized = vec![0; MAX_SETUP_WIZARD_ICON_BYTES + 1];
+        assert!(build_setup_icon_probe(options.clone(), &original, Some(&oversized)).is_err());
+        assert!(!options.output.parent().unwrap().exists());
+        assert_eq!(fs::read(&occupied).unwrap(), authored);
+    }
+
+    #[test]
+    fn setup_wizard_icon_requires_exact_archived_executable_and_preserves_previous_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let original = fs::read_to_string(&options.manifest_path).unwrap();
+        let previous = build_setup_icon_probe(options.clone(), &original, None).unwrap();
+        let previous_bytes = fs::read(&previous.output).unwrap();
+        let previous_record = fs::read(&previous.build_record).unwrap();
+        let executable = options.source_root.join("App.exe");
+        let original_hash = hex::encode(sha256_file(&executable).unwrap());
+        let old_size = fs::metadata(&executable).unwrap().len();
+        // Simulate a benign app replacement of the same length after detection.
+        fs::write(&executable, b"next payload").unwrap();
+        assert_eq!(fs::metadata(&executable).unwrap().len(), old_size);
+        let icon = synthetic_setup_wizard_icon(185);
+        let attempt = |source_relative: &Path| {
+            compile_text_controlled_with_wizard_icon(
+                options.clone(),
+                &original,
+                ManifestFormat::Toml,
+                &BuildControl::default(),
+                |_| {},
+                Some(GeneratedWizardIcon {
+                    ico_bytes: &icon,
+                    source_relative,
+                    source_bytes: old_size,
+                    source_sha256: &original_hash,
+                }),
+            )
+        };
+        assert!(matches!(
+            attempt(Path::new("App.exe")),
+            Err(Error::Integrity(_))
+        ));
+        assert!(matches!(
+            attempt(Path::new("NotInPayload.exe")),
+            Err(Error::Validation(_))
+        ));
+        assert_eq!(fs::read(&previous.output).unwrap(), previous_bytes);
+        assert_eq!(fs::read(&previous.build_record).unwrap(), previous_record);
+        assert_eq!(fs::read(&executable).unwrap(), b"next payload");
     }
 
     fn fixture(temp: &Path) -> CompileOptions {
