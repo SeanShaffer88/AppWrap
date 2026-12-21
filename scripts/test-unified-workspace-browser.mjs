@@ -65,6 +65,29 @@ try {
     assert.equal(await page.locator('.ide-view').isVisible(),false);
     assert.equal(await page.locator('#modal-root [role="dialog"]').count(),0);
     assert.equal(await page.locator('#unified-advanced').getAttribute('open'),null);
+    const theme = await page.evaluate(() => {
+      const body = getComputedStyle(document.body);
+      const button = getComputedStyle(document.querySelector('#output-build-button'));
+      const selected = getComputedStyle(document.querySelector('#output-mode-setup'));
+      const status = getComputedStyle(document.querySelector('#unified-source-status'));
+      const drop = getComputedStyle(document.querySelector('#unified-drop-zone'));
+      const contrast = (a,b) => {
+        const lum = (v) => v.match(/\d+/g).slice(0,3).map(Number).map(i=>{
+          const c=i/255; return c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4;
+        }).reduce((l,c,i)=>l+c*[0.2126,0.7152,0.0722][i],0);
+        const x=lum(a), y=lum(b);
+        return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);
+      };
+      return { backdrop:body.getPropertyValue('--bg').trim(), drop:drop.backgroundColor,
+        selected:selected.backgroundColor, button:button.backgroundColor,
+        buttonContrast:contrast(button.color,button.backgroundColor),
+        hintContrast:contrast(status.color,drop.backgroundColor) };
+    });
+    assert.equal(theme.backdrop,'#0b0b0d');
+    assert.equal(theme.drop,'rgb(24, 24, 27)');
+    assert.equal(theme.selected,'rgb(82, 82, 91)');
+    assert.equal(theme.button,'rgb(82, 82, 91)');
+    assert.ok(theme.buttonContrast >= 4.5 && theme.hintContrast >= 4.5);
     await page.waitForFunction(() => typeof dropFixture === 'function');
     await page.evaluate(() => dropFixture({ payload:{ type:'drop', paths:['C:/Outside'], position:{ x:0, y:0 } } }));
     assert.equal(await page.evaluate(() => calls.some(([command]) => command === 'discover_source_metadata')),false);
