@@ -48,6 +48,15 @@ pub struct ExecutableCandidate {
     pub version: Option<String>,
     pub publisher: Option<String>,
     pub description: Option<String>,
+    pub application_icon: Option<ApplicationIcon>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationIcon {
+    pub width: u16,
+    pub height: u16,
+    pub bit_depth: u16,
 }
 
 pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
@@ -232,6 +241,7 @@ impl Scan {
                         version: fields.version,
                         publisher: fields.publisher,
                         description: fields.description,
+                        application_icon: fields.application_icon,
                     });
                 } else {
                     self.skipped += 1;

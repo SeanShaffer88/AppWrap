@@ -1,5 +1,7 @@
 //! Read small ranges from an inert PE file. No Windows image/resource loader.
 
+use super::ApplicationIcon;
+
 use std::io::{Read, Seek, SeekFrom};
 
 const MAX_READ: usize = 96 * 1024;
@@ -15,6 +17,7 @@ pub(super) struct Fields {
     pub version: Option<String>,
     pub publisher: Option<String>,
     pub description: Option<String>,
+    pub application_icon: Option<ApplicationIcon>,
 }
 
 struct Bounded<R> {
@@ -91,16 +94,17 @@ pub(super) fn inspect<R: Read + Seek>(mut reader: R) -> Option<(&'static str, Fi
         _ => return None,
     };
     let sections = read.read(optional_offset + optional_size as u64, section_count * 40)?;
-    let fields = read_version(&mut read, &optional, number_of_dirs, &sections).unwrap_or_default();
+    let mut fields =
+        read_version(&mut read, &optional, number_of_dirs, &sections).unwrap_or_default();
+    fields.application_icon = read_icon(&mut read, &optional, number_of_dirs, &sections);
     Some((architecture, fields))
 }
 
-fn read_version<R: Read + Seek>(
-    read: &mut Bounded<R>,
+fn resource_table(
     optional: &[u8],
     number_of_dirs: usize,
     sections: &[u8],
-) -> Option<Fields> {
+) -> Option<(u32, u32, u64)> {
     if le32(optional, number_of_dirs)? <= 2 {
         return None;
     }
@@ -111,6 +115,16 @@ fn read_version<R: Read + Seek>(
         return None;
     }
     let root = map_rva(sections, resource_rva, extent)?;
+    Some((resource_rva, extent, root))
+}
+
+fn read_version<R: Read + Seek>(
+    read: &mut Bounded<R>,
+    optional: &[u8],
+    number_of_dirs: usize,
+    sections: &[u8],
+) -> Option<Fields> {
+    let (resource_rva, extent, root) = resource_table(optional, number_of_dirs, sections)?;
     let mut bytes_at = |at: u32, len: usize| -> Option<Vec<u8>> {
         if u64::from(at).checked_add(len as u64)? > u64::from(extent) {
             return None;
@@ -142,6 +156,135 @@ fn read_version<R: Read + Seek>(
     }
     let offset = map_rva(sections, rva, size)?;
     parse_version(&read.read(offset, size as usize)?)
+}
+
+// Only report a dimension when a numeric group references an ordinary image
+// resource in the same language (or neutral) with a matching bounded header.
+// This deliberately does not decode pixels or infer the Windows shell's choice.
+fn read_icon<R: Read + Seek>(
+    read: &mut Bounded<R>,
+    optional: &[u8],
+    number_of_dirs: usize,
+    sections: &[u8],
+) -> Option<ApplicationIcon> {
+    let (resource_rva, extent, root) = resource_table(optional, number_of_dirs, sections)?;
+    let read_len = read.len;
+    let mut bytes_at = |at: u32, len: usize| -> Option<Vec<u8>> {
+        if u64::from(at).checked_add(len as u64)? > u64::from(extent) {
+            return None;
+        }
+        read.read(root.checked_add(u64::from(at))?, len)
+    };
+    let types = resource_entries(&mut bytes_at, 0)?;
+    let groups = resource_entries(&mut bytes_at, numeric_dir(&types, 14)?)?;
+    let images = resource_entries(&mut bytes_at, numeric_dir(&types, 3)?)?;
+    let (group_id, _) = groups
+        .iter()
+        .filter(|(id, dir)| *id <= u32::from(u16::MAX) && directory_bit(*dir))
+        .min_by_key(|(id, _)| *id)?;
+    let group_langs = resource_entries(&mut bytes_at, numeric_dir(&groups, *group_id)?)?;
+    let (language, _) = group_langs
+        .iter()
+        .filter(|(id, entry)| *id <= u32::from(u16::MAX) && !directory_bit(*entry))
+        .min_by_key(|(id, _)| (*id != 0x0409, *id))?;
+    let range = |data: &[u8]| {
+        let rva = le32(data, 0)?;
+        let size = le32(data, 4)?;
+        let relative = rva.checked_sub(resource_rva)?;
+        (relative.checked_add(size)? <= extent).then_some((relative, size))
+    };
+    let (group_at, group_size) = range(&bytes_at(
+        unique_value(&group_langs, *language, false)?,
+        16,
+    )?)?;
+    if !(20..=230).contains(&group_size) {
+        return None;
+    }
+    let group = bytes_at(group_at, group_size as usize)?;
+    let count = usize::from(le16(&group, 4)?);
+    if le16(&group, 0)? != 0
+        || le16(&group, 2)? != 1
+        || !(1..=16).contains(&count)
+        || group.len() != 6 + count * 14
+    {
+        return None;
+    }
+    group[6..].as_chunks::<14>().0.iter().find_map(|entry| {
+        let id = u32::from(le16(entry, 12)?);
+        let languages = resource_entries(&mut bytes_at, numeric_dir(&images, id)?)?;
+        let (selected, _) = languages
+            .iter()
+            .filter(|(id, entry)| (*id == *language || *id == 0) && !directory_bit(*entry))
+            .min_by_key(|(id, _)| *id != *language)?;
+        let leaf = unique_value(&languages, *selected, false)?;
+        let (at, size) = range(&bytes_at(leaf, 16)?)?;
+        if !(40..=1024 * 1024).contains(&size)
+            || size != le32(entry, 8)?
+            || root
+                .checked_add(u64::from(at))?
+                .checked_add(u64::from(size))?
+                > read_len
+        {
+            return None;
+        }
+        let header = bytes_at(at, 40)?;
+        let dimensions = icon_header(&header)?;
+        let dim = |value: u8| if value == 0 { 256 } else { u16::from(value) };
+        let group_depth = le16(entry, 6)?;
+        (entry[3] == 0
+            && dimensions.width == dim(entry[0])
+            && dimensions.height == dim(entry[1])
+            && (group_depth == 0 || group_depth == dimensions.bit_depth))
+            .then_some(dimensions)
+    })
+}
+
+fn unique_value(entries: &[(u32, u32)], id: u32, directory: bool) -> Option<u32> {
+    let mut matches = entries.iter().filter(|(key, _)| *key == id);
+    let (_, value) = matches.next()?;
+    (directory_bit(*value) == directory && matches.next().is_none()).then_some(*value & 0x7fff_ffff)
+}
+
+fn numeric_dir(entries: &[(u32, u32)], id: u32) -> Option<u32> {
+    unique_value(entries, id, true)
+}
+
+fn icon_header(header: &[u8]) -> Option<ApplicationIcon> {
+    let (width, height, bit_depth) = if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if header.get(8..16)? != b"\0\0\0\x0dIHDR" || header[26..28] != [0, 0] || header[28] > 1 {
+            return None;
+        }
+        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+        let depth = u16::from(header[24]);
+        let channels = match (header[25], depth) {
+            (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) => 1,
+            (2, 8 | 16) => 3,
+            (4, 8 | 16) => 2,
+            (6, 8 | 16) => 4,
+            _ => return None,
+        };
+        (width, height, depth * channels)
+    } else {
+        // Standard uncompressed BITMAPINFOHEADER only. Its height includes
+        // the XOR image and AND mask.
+        let double_height = le32(header, 8)?;
+        let depth = le16(header, 14)?;
+        if le32(header, 0)? != 40
+            || double_height % 2 != 0
+            || le16(header, 12)? != 1
+            || !matches!(depth, 1 | 4 | 8 | 16 | 24 | 32)
+            || le32(header, 16)? != 0
+        {
+            return None;
+        }
+        (le32(header, 4)?, double_height / 2, depth)
+    };
+    ((1..=256).contains(&width) && (1..=256).contains(&height)).then_some(ApplicationIcon {
+        width: width as u16,
+        height: height as u16,
+        bit_depth,
+    })
 }
 
 fn directory_bit(n: u32) -> bool {
@@ -410,6 +553,108 @@ mod tests {
                     && fields.description.is_none()
             );
         }
+    }
+
+    fn icon_fixture() -> Vec<u8> {
+        let mut b = fixture(0x8664, false);
+        fn put16(b: &mut [u8], at: usize, n: u16) {
+            b[at..at + 2].copy_from_slice(&n.to_le_bytes());
+        }
+        fn put32(b: &mut [u8], at: usize, n: u32) {
+            b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        put32(&mut b, 0x58 + 128, 0x1000);
+        put32(&mut b, 0x58 + 132, 1024);
+        let root = 512;
+        put16(&mut b, root + 14, 2);
+        put32(&mut b, root + 16, 3);
+        put32(&mut b, root + 20, 0x8000_0060);
+        put32(&mut b, root + 24, 14);
+        put32(&mut b, root + 28, 0x8000_0020);
+        for (offset, id, target) in [
+            (32, 1, 0x8000_0040),
+            (64, 0x409, 128),
+            (96, 7, 0x8000_00a0),
+            (160, 0x409, 184),
+        ] {
+            put16(&mut b, root + offset + 14, 1);
+            put32(&mut b, root + offset + 16, id);
+            put32(&mut b, root + offset + 20, target);
+        }
+        put32(&mut b, root + 128, 0x1000 + 144);
+        put32(&mut b, root + 132, 20);
+        let group = root + 144;
+        put16(&mut b, group + 2, 1);
+        put16(&mut b, group + 4, 1);
+        b[group + 6..group + 8].copy_from_slice(&[1, 1]);
+        put16(&mut b, group + 10, 1);
+        put16(&mut b, group + 12, 32);
+        put32(&mut b, group + 14, 48);
+        put16(&mut b, group + 18, 7);
+        put32(&mut b, root + 184, 0x1000 + 200);
+        put32(&mut b, root + 188, 48);
+        let image = root + 200;
+        put32(&mut b, image, 40);
+        put32(&mut b, image + 4, 1);
+        put32(&mut b, image + 8, 2);
+        put16(&mut b, image + 12, 1);
+        put16(&mut b, image + 14, 32);
+        b
+    }
+
+    #[test]
+    fn icon_description_confirms_group_image_pair() {
+        let (_, fields) = inspect(Cursor::new(icon_fixture())).unwrap();
+        assert_eq!(
+            fields.application_icon,
+            Some(ApplicationIcon {
+                width: 1,
+                height: 1,
+                bit_depth: 32,
+            })
+        );
+        let (_, fields) = inspect(Cursor::new(fixture(0x8664, true))).unwrap();
+        assert_eq!(fields.application_icon, None);
+        assert_eq!(fields.name.as_deref(), Some("Example Tool"));
+    }
+
+    #[test]
+    fn icon_description_refuses_inconsistent_or_unmapped_resources() {
+        for (offset, byte) in [
+            (144 + 6, 2),    // group dimension
+            (144 + 18, 8),   // missing resource ID
+            (144 + 4, 17),   // group count limit
+            (188, 47),       // image-size disagreement
+            (200 + 8, 3),    // invalid DIB height
+            (184 + 1, 0x17), // image RVA outside resource range
+            (176, 0x11),     // different image language, not neutral
+        ] {
+            let mut file = icon_fixture();
+            file[512 + offset] = byte;
+            let (_, fields) = inspect(Cursor::new(file)).unwrap();
+            assert_eq!(fields.application_icon, None, "offset {offset}");
+        }
+        let (_, fields) = inspect(Cursor::new(&icon_fixture()[..512 + 247])).unwrap();
+        assert_eq!(fields.application_icon, None);
+    }
+
+    #[test]
+    fn png_header_requires_dimensions_and_supported_pixel_format() {
+        let mut header = [0; 40];
+        header[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
+        header[16..20].copy_from_slice(&256u32.to_be_bytes());
+        header[20..24].copy_from_slice(&64u32.to_be_bytes());
+        header[24..26].copy_from_slice(&[8, 6]);
+        assert_eq!(
+            icon_header(&header),
+            Some(ApplicationIcon {
+                width: 256,
+                height: 64,
+                bit_depth: 32,
+            })
+        );
+        header[24] = 4;
+        assert_eq!(icon_header(&header), None);
     }
 
     #[test]
