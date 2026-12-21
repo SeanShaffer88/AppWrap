@@ -49,21 +49,115 @@ pub struct BuildResult {
     pub verification_level: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Publication {
     destination: PathBuf,
     prepared: PathBuf,
     backup: PathBuf,
+    #[serde(deserialize_with = "deserialize_previous")]
     previous: Option<OutputIdentity>,
     candidate: OutputIdentity,
     state: String,
 }
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryMap {
     schema_version: u32,
     phase: String,
     members: Vec<Publication>,
+}
+
+fn deserialize_previous<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<OutputIdentity>, D::Error> {
+    Option::deserialize(deserializer)
+}
+
+/// Maximum input size for the read-only journal summary.
+pub const MAX_PUBLICATION_JOURNAL_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicationJournalSummary {
+    pub schema_version: u32,
+    pub recorded_phase: &'static str,
+    pub member_count: usize,
+    pub previous_identity_count: usize,
+    pub recorded_prepared_count: usize,
+    pub recorded_backed_up_count: usize,
+    pub recorded_published_count: usize,
+    pub limitation: &'static str,
+}
+
+/// Summarize only what a retained PAF or Both journal recorded. The input
+/// may be stale, incomplete or untrusted. No recorded path is inspected or
+/// returned; this does not identify which files are currently safe to use.
+pub fn summarize_publication_journal(bytes: &[u8]) -> Result<PublicationJournalSummary> {
+    if bytes.len() > MAX_PUBLICATION_JOURNAL_BYTES {
+        return Err(invalid("Publication journal exceeds 1 MiB."));
+    }
+    let map: RecoveryMap = serde_json::from_slice(bytes)
+        .map_err(|_| invalid("Publication journal is not valid schema JSON."))?;
+    if map.schema_version != 1 || !matches!(map.members.len(), 2 | 4) {
+        return Err(invalid(
+            "Unknown publication journal version or member count.",
+        ));
+    }
+    let recorded_phase = match map.phase.as_str() {
+        "prepared" => "prepared",
+        "complete" => "complete",
+        "rolledBack" => "rolledBack",
+        "recoveryRequired" => "recoveryRequired",
+        _ => return Err(invalid("Unknown recorded publication phase.")),
+    };
+    let mut summary = PublicationJournalSummary {
+        schema_version: map.schema_version,
+        recorded_phase,
+        member_count: map.members.len(),
+        previous_identity_count: 0,
+        recorded_prepared_count: 0,
+        recorded_backed_up_count: 0,
+        recorded_published_count: 0,
+        limitation: "Recorded evidence only; current files and locks were not verified.",
+    };
+    let mut destinations = BTreeSet::new();
+    let valid_identity = |identity: &OutputIdentity| {
+        !identity.path.as_os_str().is_empty()
+            && identity.sha256.len() == 64
+            && identity.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    for member in &map.members {
+        if member.destination.as_os_str().is_empty()
+            || member.prepared.as_os_str().is_empty()
+            || member.backup.as_os_str().is_empty()
+            || !destinations.insert(&member.destination)
+            || !valid_identity(&member.candidate)
+        {
+            return Err(invalid("Invalid recorded publication member."));
+        }
+        if let Some(previous) = &member.previous {
+            if previous.path != member.destination || !valid_identity(previous) {
+                return Err(invalid("Invalid recorded previous identity."));
+            }
+            summary.previous_identity_count += 1;
+        }
+        match member.state.as_str() {
+            "prepared" => summary.recorded_prepared_count += 1,
+            "backedUp" if member.previous.is_some() => summary.recorded_backed_up_count += 1,
+            "published" => summary.recorded_published_count += 1,
+            _ => {
+                return Err(invalid(
+                    "Unknown or invalid recorded publication member state.",
+                ))
+            }
+        }
+    }
+    if recorded_phase == "complete" && summary.recorded_published_count != summary.member_count {
+        return Err(invalid(
+            "Completed journal does not record every member as published.",
+        ));
+    }
+    Ok(summary)
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -1257,6 +1351,74 @@ mod tests {
         let map: RecoveryMap = serde_json::from_slice(&fs::read(journal).unwrap()).unwrap();
         assert_eq!(map.phase, "complete");
         assert!(map.members.iter().all(|member| member.state == "published"));
+        let summary = summarize_publication_journal(&serde_json::to_vec(&map).unwrap()).unwrap();
+        assert_eq!(summary.recorded_phase, "complete");
+        assert_eq!(summary.member_count, 2);
+        assert_eq!(summary.recorded_published_count, 2);
+        assert_eq!(summary.previous_identity_count, 0);
+    }
+
+    #[test]
+    fn journal_summary_is_bounded_strict_and_never_exposes_path_strings() {
+        let member = serde_json::json!({
+            "destination": "not-read/install.exe",
+            "prepared": "not-read/prepared.exe",
+            "backup": "not-read/backup.exe",
+            "candidate": {"path": "not-read/candidate.exe", "bytes": 9, "sha256": "a".repeat(64)},
+            "previous": null,
+            "state": "published"
+        });
+        let mut receipt = member.clone();
+        receipt["destination"] = "not-read/receipt.json".into();
+        let map = serde_json::json!({
+            "schemaVersion": 1,
+            "phase": "recoveryRequired",
+            "members": [member, receipt]
+        });
+        let summarize = |map: &serde_json::Value| {
+            summarize_publication_journal(&serde_json::to_vec(map).unwrap())
+        };
+        let summary = summarize(&map).unwrap();
+        assert_eq!(summary.recorded_phase, "recoveryRequired");
+        assert!(summary.limitation.contains("not verified"));
+        assert!(!serde_json::to_string(&summary)
+            .unwrap()
+            .contains("not-read"));
+        for (key, replacement) in [
+            ("phase", "unknown".into()),
+            ("schemaVersion", 2.into()),
+            ("members", serde_json::json!([])),
+            ("unknown", "not-read/unknown".into()),
+        ] {
+            let mut bad = map.clone();
+            bad[key] = replacement;
+            assert!(!summarize(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("not-read"));
+        }
+        let mut missing_previous = map.clone();
+        missing_previous["members"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("previous");
+        assert!(summarize(&missing_previous).is_err());
+        let mut bad_digest = map.clone();
+        bad_digest["members"][0]["candidate"]["sha256"] = "invalid".into();
+        assert!(summarize(&bad_digest).is_err());
+        let mut incomplete = map.clone();
+        incomplete["phase"] = "complete".into();
+        incomplete["members"][0]["state"] = "prepared".into();
+        assert!(summarize(&incomplete).is_err());
+        assert!(
+            summarize_publication_journal(br#"{"phase":"complete","phase":"prepared"}"#).is_err()
+        );
+        assert!(
+            summarize_publication_journal(&vec![b' '; MAX_PUBLICATION_JOURNAL_BYTES + 1])
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds 1 MiB")
+        );
     }
 
     #[test]
@@ -1378,6 +1540,10 @@ mod tests {
             .to_string();
             assert!(error.contains("Injected completion journal write failure"));
             let map: RecoveryMap = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+            let summary = summarize_publication_journal(&fs::read(&journal).unwrap()).unwrap();
+            assert_eq!(summary.recorded_phase, map.phase);
+            assert_eq!(summary.member_count, 4);
+            assert_eq!(summary.previous_identity_count, 3);
             assert!(!pairs[3].1.exists());
             for (index, expected) in previous.iter().enumerate() {
                 if change_output && index == 2 {
