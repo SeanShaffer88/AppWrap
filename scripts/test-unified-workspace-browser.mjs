@@ -41,6 +41,11 @@ try {
             case 'inspect_studio_source': {
               const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400}],totalBytes:4400},
                 metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0',publisher:'Fixture Publisher',description:'Test fixture'}],truncated:false}};
+              if (args.sourceRoot.endsWith('PortableFixtureReady')) answer.metadata.portableApps = {
+                appId:'ExamplePortable', name:'Package name must not replace manual input',
+                displayVersion:'3.0.0', publisher:'Detected publisher', appOnlySelection:false,
+                iconPath:'App/AppInfo/appicon.ico'
+              };
               if (args.sourceRoot.endsWith('ToCancel')) return new Promise(resolve => {globalThis.releaseCanceledInspection=()=>resolve(answer);});
               return answer;
             }
@@ -150,13 +155,19 @@ try {
     await page.locator('#paf-folder').fill('C:/PortableFixture');
     assert.equal(await page.locator('#unified-source-path').textContent(),'C:/PortableFixture');
     await page.locator('#unified-advanced > summary').click();
+    await page.evaluate(()=>paths.unshift('C:/PortableFixtureReady'));
+    await page.locator('#unified-choose-source').click();
+    await page.waitForFunction(()=>document.querySelector('#unified-source-status').textContent.includes('Windows source folder was not changed'));
+    assert.equal(await page.locator('#unified-source-path').textContent(),'C:/PortableFixtureReady');
+    assert.equal(await page.locator('#package-publisher').inputValue(),'Fixture Publisher');
+    assert.match(await page.locator('#source-root').inputValue(),/Fixtures.Application$/);
     await page.locator('#output-mode-both').click();
     assert.equal(await page.locator('#disclosure-options').getAttribute('hidden'),null);
     await page.locator('#unified-choose-output').click();
     assert.match(await page.locator('#paf-output').inputValue(),/Fixture-Tool-2\.0\.0\.paf\.exe$/);
     assert.match(await page.locator('#output-path').inputValue(),/Fixture-Tool-2\.0\.0-Setup\.exe$/);
     await page.locator('#output-mode-setup').click();
-    assert.equal(await page.locator('#paf-folder').inputValue(),'C:/PortableFixture');
+    assert.equal(await page.locator('#paf-folder').inputValue(),'C:/PortableFixtureReady');
     assert.match(await page.locator('#unified-source-path').textContent(),/Fixtures.Application$/);
     await page.locator('#output-build-button').click();
     await page.waitForFunction(()=>document.activeElement?.id==='signing-key');

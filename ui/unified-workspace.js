@@ -222,6 +222,14 @@
       const details = inspected.metadata;
       const scan = inspected.inventory;
       if (!Array.isArray(scan.files) || !scan.files.length) throw new Error('The folder contains no package files.');
+      if (state.busy || ops.outputMode() !== operation.mode || $('modal-root').firstElementChild ||
+          window.AppWrapProject?.state.revision !== revision) {
+        throw new Error('The project changed during inspection. Choose the folder again.');
+      }
+      if (!capabilities(operation.mode).setup) {
+        applyPortableFolder(scan.root, details?.portableApps);
+        return;
+      }
       const pathKey = (value) => value.replace(/\\/g, '/').toLowerCase();
       const byPath = new Map((details?.candidates || []).map((c) => [pathKey(c.relativePath), c]));
       const exes = scan.files.filter((file) => /\.exe$/i.test(file.source));
@@ -229,10 +237,6 @@
         ...(byPath.get(pathKey(source)) || { architecture: 'unknown' }), relativePath: source,
       }));
       const candidate = exes.length === 1 && !details?.truncated && byPath.has(pathKey(candidates[0].relativePath)) && !isHelper(candidates[0].relativePath) ? candidates[0] : null;
-      if (state.busy || ops.outputMode() !== operation.mode || $('modal-root').firstElementChild ||
-          window.AppWrapProject?.state.revision !== revision) {
-        throw new Error('The project changed during inspection. Choose the folder again.');
-      }
       const inferred = candidate ? filename(candidate.relativePath).replace(/\.exe$/i, '') : filename(scan.root);
       const portable = details?.portableApps;
       const fromPaf = portable ? {
@@ -287,6 +291,44 @@
     } catch (error) {
       if (scanning === operation) status.textContent = errorMessage(error) + ' The project was not replaced.';
     } finally { finishInspection(operation); }
+  }
+
+  function applyPortableFolder(root, portable) {
+    if (!portable?.appId || portable.appOnlySelection) {
+      throw new Error('Choose the PortableApps package root that contains App/AppInfo/appinfo.ini.');
+    }
+    const folder = $('paf-folder');
+    folder.value = ops.displayPath(root);
+    folder.dispatchEvent(new Event('input', {bubbles:true}));
+    if (!$('paf-icon').value.trim() && typeof portable.iconPath === 'string' &&
+        /^App[/]AppInfo[/]appicon[.]ico$/i.test(portable.iconPath)) {
+      const sep = String.fromCharCode(92);
+      const icon = $('paf-icon');
+      icon.value = folder.value + sep + portable.iconPath.split('/').join(sep);
+      icon.dispatchEvent(new Event('input', {bubbles:true}));
+    }
+    if ($('manifest-format').value === 'json' && !($('visual-panel').hidden)) {
+      try {
+        const manifest = JSON.parse($('manifest-editor').value);
+        const detected = {name:portable.name, version:portable.displayVersion,
+          publisher:portable.publisher, description:portable.description};
+        const values = metadata(detected, '');
+        let changed = false;
+        for (const key of Object.keys(fields)) {
+          if (!manualFields.has(key) && !manifest.package[key] && values[key]) {
+            manifest.package[key] = values[key];
+            metadataOrigins[key] = 'detected';
+            changed = true;
+          }
+        }
+        if (changed) ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
+        showOrigins();
+      } catch {
+        // Choosing the portable root must not rewrite invalid or authored code.
+      }
+    }
+    sync(ops.outputMode());
+    $('unified-source-status').textContent = 'PortableApps metadata found. The Windows source folder was not changed.';
   }
 
   function detectedTargets(candidate) {
@@ -401,7 +443,10 @@
 
   function sync(mode) {
     if (!mounted) return;
+    if (scanning && scanning.mode !== mode) cancelInspection();
     const {setup,paf} = capabilities(mode);
+    document.querySelector('#unified-drop-zone h2').textContent =
+      setup ? 'Drop your application folder here' : 'Drop your PortableApps folder here';
     for (const group of $('unified-advanced-contents').querySelectorAll('[data-output-kind]')) {
       group.hidden = group.dataset.outputKind === 'setup' ? !setup : group.dataset.outputKind === 'paf' ? !paf : false;
     }
