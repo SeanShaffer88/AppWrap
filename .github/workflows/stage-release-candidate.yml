@@ -132,6 +132,7 @@ jobs:
           $env:APPWRAP_CHROMIUM = $paths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
           if (!$env:APPWRAP_CHROMIUM) { throw 'A Chromium browser is required to qualify Setup layout.' }
           node scripts/test-installer-layout-browser.mjs
+          node scripts/test-unified-workspace-browser.mjs
 
       - name: Verify packaging inputs and build tools
         shell: pwsh

@@ -65,6 +65,9 @@ try {
     assert.equal(await page.locator('.ide-view').isVisible(),false);
     assert.equal(await page.locator('#modal-root [role="dialog"]').count(),0);
     assert.equal(await page.locator('#unified-advanced').getAttribute('open'),null);
+    await page.waitForFunction(() => typeof dropFixture === 'function');
+    await page.evaluate(() => dropFixture({ payload:{ type:'drop', paths:['C:/Outside'], position:{ x:0, y:0 } } }));
+    assert.equal(await page.evaluate(() => calls.some(([command]) => command === 'discover_source_metadata')),false);
     await page.locator('#unified-choose-source').focus();
     await page.keyboard.press('Enter');
     await page.locator('#unified-executable').waitFor();

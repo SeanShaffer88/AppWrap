@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use appwrap_core::{Error, Result};
 
-mod source_scan;
 pub mod source_metadata;
+mod source_scan;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

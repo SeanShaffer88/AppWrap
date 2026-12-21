@@ -81,6 +81,7 @@ jobs:
           export APPWRAP_PLAYWRIGHT="$RUNNER_TEMP/appwrap-layout/node_modules/playwright-core"
           export APPWRAP_CHROMIUM="$browser"
           node scripts/test-installer-layout-browser.mjs
+          node scripts/test-unified-workspace-browser.mjs
 
   windows-workspace:
     runs-on: windows-latest
