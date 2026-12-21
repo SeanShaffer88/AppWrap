@@ -4,7 +4,9 @@
 //! hashes every input, writes an atomic AWRAP archive, and appends that archive
 //! to a reviewed runtime template.
 
+mod build_control;
 pub mod portable;
+pub use build_control::{BuildControl, CancelBuild};
 mod signing;
 
 use std::collections::BTreeSet;
@@ -105,7 +107,36 @@ pub fn compile_text_with_progress(
     format: ManifestFormat,
     progress: impl Fn(&'static str),
 ) -> Result<CompileResult> {
+    compile_text_controlled(
+        options,
+        manifest_text,
+        format,
+        &BuildControl::default(),
+        progress,
+    )
+}
+
+/// Compile with cooperative cancellation until verified output publication begins.
+pub fn compile_text_controlled(
+    options: CompileOptions,
+    manifest_text: &str,
+    format: ManifestFormat,
+    control: &BuildControl,
+    progress: impl Fn(&'static str),
+) -> Result<CompileResult> {
+    prepare_setup(options, manifest_text, format, control, progress, true)
+}
+
+fn prepare_setup(
+    options: CompileOptions,
+    manifest_text: &str,
+    format: ManifestFormat,
+    control: &BuildControl,
+    progress: impl Fn(&'static str),
+    final_output: bool,
+) -> Result<CompileResult> {
     let started = std::time::Instant::now();
+    control.checkpoint()?;
     progress("validating");
     if manifest_text.len() > 4 * 1024 * 1024 {
         return Err(Error::Validation("package manifest exceeds 4 MiB".into()));
@@ -176,6 +207,7 @@ pub fn compile_text_with_progress(
     let mut input_records = Vec::with_capacity(manifest.files.len());
     progress("reading-inputs");
     for (index, file) in manifest.files.iter_mut().enumerate() {
+        control.checkpoint()?;
         let source = safe_source(&source_root, &file.source)?;
         let archive_path = payload_archive_path(&file.destination)?;
         if !used_paths.insert(archive_path.clone()) {
@@ -225,6 +257,7 @@ pub fn compile_text_with_progress(
 
     progress("compressing-archive");
     for asset in manifest.all_relative_assets() {
+        control.checkpoint()?;
         let source = safe_source(&source_root, &asset)?;
         let archive_path = asset_archive_path(&asset)?;
         if !used_paths.insert(archive_path.clone()) {
@@ -233,7 +266,9 @@ pub fn compile_text_with_progress(
         writer.add_file(&source, &archive_path)?;
     }
 
+    control.checkpoint()?;
     let built = writer.finish(&manifest, &archive_path)?;
+    control.checkpoint()?;
     progress("signing");
     let (overlay, _) = append_overlay(
         &runtime_template,
@@ -242,6 +277,7 @@ pub fn compile_text_with_progress(
         &signing_key,
         &options.key_id,
     )?;
+    control.checkpoint()?;
     progress("verifying-output");
     // Prove the finished installer is sound before it can replace a previous
     // one: the signature verifies under the key used here, the embedded
@@ -289,6 +325,13 @@ pub fn compile_text_with_progress(
         file.sync_all().context(&temporary_record)?;
     }
     progress("writing-receipt");
+    if final_output {
+        control.enter_publication()?;
+    } else {
+        // Both writes this result only inside its private stage, not to a
+        // destination chosen by the user. The outer pair owns the cutoff.
+        control.checkpoint()?;
+    }
     publish_verified_pair(
         &temporary_output,
         &options.output,
@@ -814,6 +857,37 @@ mod tests {
         assert_eq!(record["output_sha256"], result.sha256);
         assert_eq!(hex::encode(sha256_file(&output).unwrap()), result.sha256);
         assert!(work_files(output.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn cancellation_before_final_publication_preserves_installer_receipt_and_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let options = fixture(temp.path());
+        let prior = compile(options.clone()).unwrap();
+        let install = fs::read(&prior.output).unwrap();
+        let record = fs::read(&prior.build_record).unwrap();
+        let manifest = fs::read_to_string(&options.manifest_path).unwrap();
+        let payload = options.source_root.join("App.exe");
+        fs::write(&payload, b"new payload!").unwrap();
+        for stop in ["reading-inputs", "writing-receipt"] {
+            let control = BuildControl::default();
+            let result = compile_text_controlled(
+                options.clone(),
+                &manifest,
+                ManifestFormat::Toml,
+                &control,
+                |phase| {
+                    if phase == stop {
+                        assert_eq!(control.request_cancel(), CancelBuild::Requested);
+                    }
+                },
+            );
+            assert!(matches!(result, Err(Error::Cancelled)));
+            assert_eq!(fs::read(&prior.output).unwrap(), install);
+            assert_eq!(fs::read(&prior.build_record).unwrap(), record);
+            assert_eq!(fs::read(&payload).unwrap(), b"new payload!");
+            assert!(work_files(prior.output.parent().unwrap()).is_empty());
+        }
     }
 
     #[test]

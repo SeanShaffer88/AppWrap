@@ -703,6 +703,58 @@
       node.textContent = `${result.readiness.status}: ${result.diagnostics.map((item) => item.message).join(' ')} No package was built. A folder hint is not authenticated closure evidence; the supplied exact pins are used for readiness only.`;
     } catch (error) { node.textContent = `Unavailable: ${errorMessage(error)}. Configuration retained; no package was built.`; }
   }
+  const buildWasCanceled = error => error?.schemaVersion === 1 && error?.code === 'cancelled';
+
+  async function runStudioCompiler(command, request) {
+    const button = $('unified-cancel-build');
+    const listen = globalThis.__TAURI__?.event?.listen;
+    const buildId = globalThis.crypto?.randomUUID?.();
+    if (!button || !listen || !buildId) return invoke(command, { request });
+    let unlisten, active = true;
+    const clear = () => {
+      button.hidden = true;
+      button.disabled = false;
+      button.onclick = null;
+    };
+    clear();
+    try {
+      try {
+        unlisten = await listen('build://cancel-ready', event => {
+          if (!active || event.payload !== buildId) return;
+          button.hidden = false;
+          button.onclick = async () => {
+            button.disabled = true;
+            try {
+              const status = await invoke('cancel_studio_build', { buildId });
+              if (!active) return;
+              button.hidden = true;
+              const message = status === 'requested' ?
+                'Cancel requested. Waiting for the current compiler step to stop safely.' :
+                status === 'tooLate' ? 'The build is finishing. AppWrap cannot cancel publication.' :
+                'The compiler is no longer accepting cancellation. Checking its result.';
+              globalThis.AppWrapUnified?.showOutcome('building', message);
+            } catch {
+              if (active) {
+                button.disabled = false;
+                toast('Could not request cancellation. The build is still running.', true);
+              }
+            }
+          };
+        });
+      } catch {
+        // The only compile invocation is here if listening failed.
+        return await invoke(command, { request });
+      }
+      return await invoke(command, { request, buildId });
+    } finally {
+      active = false;
+      clear();
+      if (unlisten) {
+        try { await unlisten(); } catch { /* The compile result still takes precedence. */ }
+      }
+    }
+  }
+
   async function buildPortable() {
     if (state.busy) return;
     const mode = studio.portableMode;
@@ -748,11 +800,11 @@
       if (!unchanged()) throw new Error('Project settings changed after confirmation. Review again.');
       node.textContent = 'Building in a private workspace. No host installer is run.';
       studio.workspace?.stage('compile', 'Building in a private workspace');
-      const result = await invoke('build_portable', { request: {
+      const result = await runStudioCompiler('build_portable', {
         portable: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null },
         setup: mode === 'both' ? { manifestText: setupDraft.manifestText, format: setupDraft.format, output: setupDraft.output, runtimeTemplate: setupDraft.runtimeTemplate, signingKey: setupDraft.signingKey, keyId: setupDraft.keyId, hardwareId: setupDraft.hardwareId } : null,
         expectedOutputs, timeoutSeconds: 900
-      } });
+      });
       studio.workspace?.stage('results', 'Checking returned outputs');
       if (!result || !Array.isArray(result.outputs) || result.outputs.length !== paths.length || result.outputs.some((item) => !item || typeof item.path !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/i.test(item.sha256 || '') || !paths.some((path) => pathKey(path) === pathKey(item.path))) || new Set(result.outputs.map((item) => pathKey(item.path))).size !== paths.length) throw new Error('Build returned an invalid result. Inspect output paths and recovery evidence before retrying.');
       studio.workspace?.stage(null, mode === 'both' ? 'Setup + PAF built' : 'PAF built');
@@ -761,6 +813,12 @@
       const packages = result.outputs.filter((item) => !item.path.endsWith('.build.json'));
       globalThis.AppWrapUnified?.showOutcome('success', `Built and verified: ${packages.map((item) => `${item.path.split(/[\\/]/).at(-1)} (${bytes(item.bytes)})`).join(' · ')}. Install testing is separate.`, packages[0]?.path);
     } catch (error) {
+      if (buildWasCanceled(error)) {
+        studio.workspace?.stage(null, 'Build cancelled');
+        node.textContent = 'Build cancelled before publication. Existing outputs were kept.';
+        globalThis.AppWrapUnified?.showOutcome('idle', node.textContent);
+        return;
+      }
       studio.workspace?.stage(null, 'Build failed');
       node.textContent = 'Build failed: ' + conciseBuildError(error);
       globalThis.AppWrapUnified?.showOutcome('failed', node.textContent);
@@ -1414,7 +1472,7 @@
       ideSetStage('Starting the Rust compiler…');
       const listen = globalThis.__TAURI__?.event?.listen;
       if (listen) studio.unlistenBuild = await listen('build://progress', (event) => buildPhase(event.payload));
-      const result = await invoke('compile_package', { request });
+      const result = await runStudioCompiler('compile_package', request);
       if (!studio.log.some((line) => line.includes('Build complete'))) buildPhase('complete');
       const receipt = await makeReceipt(result);
       studio.currentReceipt = receipt;
@@ -1432,6 +1490,17 @@
       globalThis.AppWrapUnified?.showOutcome('success', `Built and verified: ${result.output.split(/[\\/]/).at(-1)} (${bytes(Number(result.bytes))}). Install testing is separate.`, result.output);
       toast('Signed installer built successfully.');
     } catch (error) {
+      if (buildWasCanceled(error)) {
+        const message = 'Build cancelled before publication. Existing outputs were kept.';
+        appendLog(message);
+        studio.workspace?.stage(null, 'Build cancelled');
+        $('build-state').textContent = 'Cancelled';
+        $('build-state').className = 'status-pill';
+        $('build-stage').textContent = message;
+        $('build-result').textContent = message;
+        globalThis.AppWrapUnified?.showOutcome('idle', message);
+        return;
+      }
       appendLog(`BUILD FAILED: ${errorMessage(error)}`);
       studio.workspace?.stage(null, 'Build stopped · see output');
       const items = diagnostics(error);

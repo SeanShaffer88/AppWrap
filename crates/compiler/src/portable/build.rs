@@ -1,7 +1,7 @@
 //! Frozen offline PAL/PAF compilation and identity-bound multi-output publication.
 //! No installer or application payload is executed by this adapter.
 use super::*;
-use crate::{compile_text, CompileOptions, PublicationLocks};
+use crate::{CompileOptions, PublicationLocks};
 use appwrap_core::journal::atomic_write_bytes;
 use appwrap_core::{Error, PackageManifest, Result};
 use std::time::{Duration, Instant};
@@ -468,6 +468,16 @@ fn check_key_location(source: &Path, key: &Path) -> Result<()> {
 
 /// Compile to private files first. Existing outputs are never treated as authority.
 pub fn compile(request: BuildRequest) -> Result<BuildResult> {
+    compile_controlled(request, &crate::BuildControl::default())
+}
+
+/// Cooperatively stop between staged operations; an official tool already
+/// running may continue until it exits or its existing timeout expires.
+pub fn compile_controlled(
+    request: BuildRequest,
+    control: &crate::BuildControl,
+) -> Result<BuildResult> {
+    control.checkpoint()?;
     if let Some(setup) = &request.setup {
         check_key_location(&request.portable.source_root, &setup.signing_key)?;
     }
@@ -556,12 +566,14 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
         &stage.join("REQUEST.json"),
         &serde_json::to_vec_pretty(&request)?,
     )?;
+    control.checkpoint()?;
     let snapshot = stage.join("captured-source");
     let captured = copy_tree(&request.portable.source_root, &snapshot)?;
     write(
         &stage.join("source-inventory.json"),
         &serde_json::to_vec_pretty(&captured)?,
     )?;
+    control.checkpoint()?;
     let package = stage.join("package");
     copy_tree(&snapshot, &package)?;
     let metadata_path = package.join("App/AppInfo/appinfo.ini");
@@ -624,6 +636,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
         .installer_toolchain
         .as_ref()
         .ok_or_else(|| invalid("Installer closure missing"))?;
+    control.checkpoint()?;
     let installer_root = stage.join("installer-tool");
     copy_tree(&installer.root, &installer_root)?;
     let mut frozen_installer = installer.clone();
@@ -665,6 +678,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
                 .to_string_lossy()
                 .into_owned(),
         );
+        control.checkpoint()?;
         run_tool(
             &root.join("App/NSIS/makensis.exe"),
             &args,
@@ -744,6 +758,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
             &serde_json::json!({"schemaVersion":1,"originalSha256":sha(&source),"patchedSha256":sha(&patched),"change":"four numeric boolean comparisons replaced by string comparisons; all other source bytes preserved"}),
         )?,
     )?;
+    control.checkpoint()?;
     run_tool(
         &installer_root.join("App/nsis/makensis.exe"),
         &[
@@ -761,6 +776,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
     )?;
     // The official command-line wizard creates its own config/source resources.
     // All reads occur from captured, literal-only INI inputs in this private stage.
+    control.checkpoint()?;
     run_tool(
         &installer_root.join("PortableApps.comInstaller.exe"),
         &[package.to_string_lossy().into_owned()],
@@ -768,6 +784,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
         &stage.join("paf-compile.log"),
         request.timeout_seconds,
     )?;
+    control.checkpoint()?;
     let compiler_log = installer_root.join("Data/PortableApps.comInstallerLog.txt");
     if compiler_log.exists() {
         let mut bytes = Vec::new();
@@ -827,7 +844,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
         } else {
             appwrap_core::manifest::ManifestFormat::Toml
         };
-        let result = compile_text(
+        let result = crate::prepare_setup(
             CompileOptions {
                 manifest_path: stage.join("setup.manifest"),
                 source_root: snapshot,
@@ -841,6 +858,9 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
             },
             &setup.manifest_text,
             format,
+            control,
+            |_| {},
+            false,
         )?;
         let mut record: serde_json::Value = serde_json::from_slice(
             &fs::read(&result.build_record).map_err(|error| io(&result.build_record, error))?,
@@ -852,6 +872,7 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
             (result.build_record, receipt_path(&setup.output)),
         ]);
     }
+    control.enter_publication()?;
     publish(&pairs, &request.expected_outputs, &journal)?;
     Ok(BuildResult {
         outputs: names
@@ -1204,6 +1225,44 @@ fn run_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancelled_portable_or_both_build_keeps_inputs_and_outputs_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let sample = source.join("sample.txt");
+        fs::write(&sample, b"input").unwrap();
+        let paf = root.path().join("Fixture.paf.exe");
+        let setup = root.path().join("Fixture-Setup.exe");
+        fs::write(&paf, b"prior PAF").unwrap();
+        fs::write(&setup, b"prior Setup").unwrap();
+        for both in [false, true] {
+            let request: BuildRequest = serde_json::from_value(serde_json::json!({
+                "portable": {
+                    "appId": "FixturePortable", "version": "1.0.0",
+                    "sourceRoot": source, "output": paf
+                },
+                "setup": both.then(|| serde_json::json!({
+                    "manifestText": "not read", "format": "toml", "output": setup,
+                    "runtimeTemplate": "not opened", "signingKey": "not opened",
+                    "keyId": "fixture"
+                })),
+                "timeoutSeconds": 1
+            }))
+            .unwrap();
+            let gate = crate::BuildControl::default();
+            assert_eq!(gate.request_cancel(), crate::CancelBuild::Requested);
+            assert!(matches!(
+                compile_controlled(request, &gate),
+                Err(Error::Cancelled)
+            ));
+            assert_eq!(fs::read(&paf).unwrap(), b"prior PAF");
+            assert_eq!(fs::read(&setup).unwrap(), b"prior Setup");
+            assert_eq!(fs::read(&sample).unwrap(), b"input");
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+        }
+    }
+
     #[test]
     fn ini_read_checks_the_byte_limit_before_decoding() {
         let root = tempfile::tempdir().unwrap();

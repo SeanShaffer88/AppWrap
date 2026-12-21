@@ -40,3 +40,15 @@ to the relevant checkout's full UI folder:
 
 The script serves only those fixture files from an intercepted origin and
 does not invoke a real build or modify project files.
+
+## Build cancellation boundary
+
+Studio sends cancellation only to the build registered to that window. The
+compiler accepts it during preparation, then stops at a checkpoint. A large
+file operation or an official PortableApps tool that has already started may
+take until completion or the existing timeout to reach that checkpoint. A
+cancellation accepted before final publication prevents destination replacement.
+Once publication begins, Studio reports that it is too late and waits for the
+real result. A cancelled PortableApps build may retain private staging evidence;
+it neither promises deletion nor replays anything. This does not replace the
+required restart, low-space, and installed-package qualification.

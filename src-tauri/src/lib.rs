@@ -26,6 +26,7 @@ use base64::Engine;
 mod interactive_uninstall;
 mod studio;
 mod studio_build_diagnostic;
+mod studio_builds;
 mod studio_source_scans;
 
 #[derive(Default)]
@@ -290,11 +291,19 @@ fn validate_manifest(
 #[tauri::command(rename_all = "camelCase")]
 async fn compile_package(
     app: AppHandle,
+    window: tauri::WebviewWindow,
+    builds: State<'_, studio_builds::StudioBuilds>,
     request: CompileRequest,
+    build_id: Option<String>,
 ) -> std::result::Result<appwrap_compiler::CompileResult, studio_build_diagnostic::BuildDiagnostic>
 {
     use studio_build_diagnostic::{BuildComponent, BuildDiagnostic, BuildSetting};
     let component = BuildComponent::WindowsInstaller;
+    let lease = builds
+        .begin_for_window(&window, build_id.as_deref())
+        .map_err(|error| {
+            BuildDiagnostic::from_error(component, appwrap_core::Error::message(error))
+        })?;
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = if let Some(path) = request.runtime_override() {
             PathBuf::from(path)
@@ -333,7 +342,7 @@ async fn compile_package(
             .begin_build(Path::new(&request.output))
             .map_err(recovery_error)?;
         let journal = std::sync::Mutex::new(Some(attempt));
-        let result = appwrap_compiler::compile_text_with_progress(
+        let result = appwrap_compiler::compile_text_controlled(
             appwrap_compiler::CompileOptions {
                 manifest_path,
                 source_root: request.source_root.into(),
@@ -347,6 +356,7 @@ async fn compile_package(
             },
             &request.manifest_text,
             format,
+            &lease.control,
             |stage| {
                 if let Ok(mut guard) = journal.lock() {
                     if let Some(attempt) = guard.as_mut() {
@@ -359,6 +369,7 @@ async fn compile_package(
         if let Ok(Some(attempt)) = journal.into_inner() {
             let _ = store.end_build(attempt);
         }
+        drop(lease);
         result.map_err(|error| BuildDiagnostic::from_error(component, error))
     })
     .await
@@ -798,6 +809,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(UiState::default())
         .manage(studio_source_scans::StudioSourceScans::default())
+        .manage(studio_builds::StudioBuilds::default())
         .invoke_handler(tauri::generate_handler![
             app_mode,
             system_appearance,
@@ -806,6 +818,7 @@ pub fn run() {
             studio::discover_source_metadata,
             studio::inspect_studio_source,
             studio::cancel_studio_source,
+            studio::cancel_studio_build,
             studio::studio_environment,
             studio::sandboxie_capability,
             studio::sandboxie_capture,

@@ -33,7 +33,11 @@ try {
       globalThis.paths = ['C:/Fixtures/ToCancel','C:\\Fixtures\\Application','C:\\Output'];
       globalThis.__TAURI__ = {
         window:{getCurrentWindow:()=>({onDragDropEvent:async cb => {globalThis.dropFixture=cb; return ()=>{};}})},
-        event:{listen:async()=>()=>{}},core:{invoke:async(command,args)=>{
+        event:{listen:async(name,handler)=>{
+          globalThis.buildListeners ??= new Map();
+          buildListeners.set(name,handler);
+          return ()=>buildListeners.delete(name);
+        }},core:{invoke:async(command,args)=>{
           calls.push([command,args]);
           switch(command) {
             case 'app_mode': return 'compiler';
@@ -63,7 +67,17 @@ try {
             case 'recommendations':return [];
             case 'create_signing_key':return {path:'C:\\Key\\appwrap.key',created:true};
             case 'analyze_package': return { issues:[], errorCount:0 };
+            case 'cancel_studio_build':
+              if (args.buildId !== globalThis.mockActiveBuild) return 'notActive';
+              return 'requested';
             case 'compile_package':
+              if (globalThis.mockWaitForCancel) {
+                globalThis.mockActiveBuild = args.buildId;
+                buildListeners.get('build://cancel-ready')?.({payload:args.buildId});
+                return new Promise((resolve,reject)=>{
+                  globalThis.finishMockCancellation = () => reject({schemaVersion:1,code:'cancelled'});
+                });
+              }
               if (globalThis.failBuild) throw {schemaVersion:1,severity:'error',code:'io',component:'windows_installer',
                 setting:'output',message:'Fixture output is locked.',suggestion:'Close the program using the output and retry.',
                 details:'Detailed local log entry, not a workspace banner.'};
@@ -223,6 +237,19 @@ try {
     assert.equal(await page.locator('#unified-retry').isVisible(),true);
     assert.equal(await page.locator('#unified-build-message').textContent(),'Fixture output is locked. Close the program using the output and retry.');
     assert.equal(await page.locator('#unified-build-message').textContent().then(s=>s.includes('Detailed local log entry')),false);
+    await page.evaluate(()=>{globalThis.failBuild=false;globalThis.mockWaitForCancel=true;});
+    assert.equal(await page.locator('#unified-cancel-build').isVisible(),false);
+    await button.click();
+    await page.locator('#unified-cancel-build').waitFor();
+    await page.locator('#unified-cancel-build').click();
+    await page.waitForFunction(()=>document.querySelector('#unified-build-message').textContent.startsWith('Cancel requested.'));
+    const cancelMatch = await page.evaluate(()=>calls.findLast(([name])=>name==='cancel_studio_build')[1].buildId === globalThis.mockActiveBuild);
+    assert.equal(cancelMatch,true);
+    assert.equal(await page.locator('#unified-build-outcome').getAttribute('data-status'),'building');
+    await page.evaluate(()=>finishMockCancellation());
+    await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='idle');
+    assert.match(await page.locator('#unified-build-message').textContent(),/Existing outputs were kept/);
+    assert.equal(await page.locator('#unified-cancel-build').isVisible(),false);
     assert.deepEqual(errors,[]);
     console.log(`PASS unified workspace ${width}×${height} @ ${scale}x`);
     await ctx.close();

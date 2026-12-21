@@ -9,23 +9,26 @@ use crate::studio_build_diagnostic::{BuildComponent, BuildDiagnostic};
 
 fn compile_portable_request(
     mut request: appwrap_compiler::portable::build::BuildRequest,
+    control: &appwrap_compiler::BuildControl,
 ) -> appwrap_core::Result<appwrap_compiler::portable::build::BuildResult> {
     if let Some(setup) = request.setup.as_mut() {
         if setup.runtime_template.as_os_str().is_empty() {
             setup.runtime_template = std::env::current_exe()?;
         }
     }
-    appwrap_compiler::portable::build::compile(request)
+    appwrap_compiler::portable::build::compile_controlled(request, control)
 }
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn compile_portable(
     request: appwrap_compiler::portable::build::BuildRequest,
 ) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
-    tauri::async_runtime::spawn_blocking(move || compile_portable_request(request))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        compile_portable_request(request, &appwrap_compiler::BuildControl::default())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -95,16 +98,34 @@ pub async fn portable_readiness(
 /// Builds a validated PAF or Setup+PAF pair from one immutable request.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn build_portable(
+    window: tauri::WebviewWindow,
+    builds: tauri::State<'_, crate::studio_builds::StudioBuilds>,
     request: appwrap_compiler::portable::build::BuildRequest,
+    build_id: Option<String>,
 ) -> Result<appwrap_compiler::portable::build::BuildResult, BuildDiagnostic> {
     let component = BuildComponent::portable(request.setup.is_some());
+    let lease = builds
+        .begin_for_window(&window, build_id.as_deref())
+        .map_err(|error| {
+            BuildDiagnostic::from_error(component, appwrap_core::Error::message(error))
+        })?;
     tauri::async_runtime::spawn_blocking(move || {
-        compile_portable_request(request)
-            .map_err(|error| BuildDiagnostic::from_error(component, error))
+        let result = compile_portable_request(request, &lease.control);
+        drop(lease);
+        result.map_err(|error| BuildDiagnostic::from_error(component, error))
     })
     .await
     .unwrap_or_else(|_| Err(BuildDiagnostic::worker_failed(component)))
     .map_err(BuildDiagnostic::record)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_studio_build(
+    window: tauri::WebviewWindow,
+    builds: tauri::State<'_, crate::studio_builds::StudioBuilds>,
+    build_id: String,
+) -> crate::studio_builds::Cancellation {
+    builds.cancel(window.label(), &build_id)
 }
 
 #[tauri::command(rename_all = "camelCase")]

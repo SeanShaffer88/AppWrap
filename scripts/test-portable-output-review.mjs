@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../ui/studio.js', import.meta.url), 'utf8');
-const start = source.indexOf('  async function buildPortable() {');
+const start = source.indexOf('  const buildWasCanceled =');
 const end = source.indexOf('  function confirmPortableReplacement(', start);
 assert.ok(start >= 0 && end > start, 'canonical portable build function must exist');
 const buildSource = source.slice(start, end);
@@ -46,6 +46,7 @@ async function scenario(options = {}) {
       assert.equal(command, 'build_portable');
       assert.equal(JSON.stringify(request.request.expectedOutputs), JSON.stringify(identities));
       assert.equal(request.request.setup.manifestText, 'definition');
+      if (options.cancelledInCompiler) throw {schemaVersion:1,code:'cancelled'};
       if (options.buildFailure) throw new Error('recoveryRequired: retained backup');
       if (options.typedFailure) throw {schemaVersion:1,severity:'error',code:'io',component:'combined',
         setting:'output',message:'Portable output is locked.',suggestion:'Close the program and retry.',
@@ -81,4 +82,7 @@ for (const options of [{ noPins: true }, { needsLauncher: true }]) {
 const typed = await scenario({typedFailure:true});
 assert.match(typed.text, /Portable output is locked[.] Close the program and retry[.]/);
 assert.ok(!typed.text.includes('Private vendor log detail'));
-console.log('Portable output review: 10 scenarios passed (no native execution).');
+const cancelledInCompiler = await scenario({cancelledInCompiler:true});
+assert.match(cancelledInCompiler.text, /Build cancelled before publication[.] Existing outputs were kept[.]/);
+assert.ok(!cancelledInCompiler.notices.some((text) => text.includes('failed')));
+console.log('Portable output review: 11 scenarios passed (no native execution).');
