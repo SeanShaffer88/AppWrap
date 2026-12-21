@@ -1,6 +1,9 @@
 //! Bounded, read-only Windows executable metadata for the selected source folder.
 
 mod pe;
+mod portable;
+
+pub use portable::PortableAppsMetadata;
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -28,6 +31,7 @@ const DRIVE_FIXED: u32 = 3;
 #[serde(rename_all = "camelCase")]
 pub struct SourceMetadataReport {
     pub candidates: Vec<ExecutableCandidate>,
+    pub portable_apps: Option<PortableAppsMetadata>,
     pub truncated: bool,
     pub warnings: Vec<String>,
 }
@@ -80,8 +84,10 @@ pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
     }) {
         warnings.push("Some executable metadata was missing or could not be read.".into());
     }
+    let portable_apps = portable::discover(root, &mut warnings);
     Ok(SourceMetadataReport {
         candidates: scan.candidates,
+        portable_apps,
         truncated: scan.truncated,
         warnings,
     })
