@@ -197,6 +197,8 @@ jobs:
             }
             exit $buildExit
           }
+      - name: Studio compile IPC request contract
+        run: cargo test --locked -p appwrap --lib studio_compile_request_tests
       - name: Read-only install status CLI
         run: cargo test --locked -p appwrap-cli --test installed_status
       - name: CLI and MCP stdio smoke test

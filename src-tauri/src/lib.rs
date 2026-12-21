@@ -36,16 +36,76 @@ struct UiState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompileRequest {
+    #[serde(alias = "manifest_text")]
     pub manifest_text: String,
     pub format: String,
+    #[serde(alias = "source_root")]
     pub source_root: String,
     pub output: String,
+    #[serde(alias = "runtime_template")]
     pub runtime_template: Option<String>,
+    #[serde(alias = "signing_key")]
     pub signing_key: String,
+    #[serde(alias = "key_id")]
     pub key_id: String,
+    #[serde(alias = "hardware_id")]
     pub hardware_id: Option<String>,
     pub overwrite: bool,
+}
+
+#[cfg(test)]
+mod studio_compile_request_tests {
+    use super::CompileRequest;
+
+    #[test]
+    fn studio_preflight_and_compile_accept_the_same_ipc_request() {
+        let canonical = serde_json::json!({
+            "manifestText": "fixture manifest",
+            "format": "json",
+            "sourceRoot": "C:/Fixture",
+            "output": "C:/Outputs/Fixture-Setup.exe",
+            "runtimeTemplate": "",
+            "signingKey": "C:/Keys/fixture.key",
+            "keyId": "fixture",
+            "hardwareId": null,
+            "overwrite": false
+        });
+        let review: appwrap_service::StudioAnalysisRequest =
+            serde_json::from_value(canonical.clone()).unwrap();
+        let compile: CompileRequest = serde_json::from_value(canonical).unwrap();
+        assert_eq!(compile.manifest_text, review.manifest_text);
+        assert_eq!(compile.source_root, review.source_root);
+        assert_eq!(compile.output, review.output);
+        assert_eq!(
+            compile.runtime_template.as_deref(),
+            Some(review.runtime_template.as_str())
+        );
+        assert_eq!(compile.signing_key, review.signing_key);
+        assert_eq!(compile.hardware_id, review.hardware_id);
+        assert_eq!(compile.overwrite, review.overwrite);
+        assert_eq!(compile.key_id, "fixture");
+    }
+
+    #[test]
+    fn studio_compile_still_accepts_legacy_snake_case_requests() {
+        let compile: CompileRequest = serde_json::from_value(serde_json::json!({
+            "manifest_text": "fixture manifest",
+            "format": "json",
+            "source_root": "C:/Fixture",
+            "output": "C:/Outputs/Fixture-Setup.exe",
+            "runtime_template": null,
+            "signing_key": "C:/Keys/fixture.key",
+            "key_id": "fixture",
+            "hardware_id": "sample-id",
+            "overwrite": false
+        }))
+        .unwrap();
+        assert!(compile.runtime_template.is_none());
+        assert_eq!(compile.hardware_id.as_deref(), Some("sample-id"));
+        assert!(!compile.overwrite);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
