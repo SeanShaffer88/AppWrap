@@ -135,7 +135,12 @@
     new MutationObserver(() => {
       const error = checks.classList.contains('error') && Boolean($('source-root').value.trim());
       inline.hidden = !error;
-      inline.textContent = error ? checks.textContent : '';
+      const message = checks.textContent;
+      const version = $('package-version').value.trim();
+      const needsVersion = !version && /version must be non-empty ASCII/i.test(message);
+      inline.textContent = error
+        ? (needsVersion ? 'Enter the app version, for example 1.0.0.' : message)
+        : '';
     }).observe(checks, { attributes:true, attributeFilter:['class'], childList:true, subtree:true });
     host.hidden = false;
     const LogicalSize = globalThis.__TAURI__?.dpi?.LogicalSize;

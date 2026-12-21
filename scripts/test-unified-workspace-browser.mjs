@@ -50,7 +50,12 @@ try {
               return answer;
             }
             case 'cancel_studio_source': return {status:'requested'};
-            case 'validate_manifest':return args.format === 'json' ? {...app,...JSON.parse(args.manifestText)} : app;
+            case 'validate_manifest': {
+              if (args.format !== 'json') return app;
+              const inspected = JSON.parse(args.manifestText);
+              if (inspected.package?.version === '') throw 'JSON error: version must be non-empty ASCII at line 6 column 17';
+              return {...app,...inspected};
+            }
             case 'system_appearance':return {};
             case 'studio_environment':return {defaultSigningKey:'C:\\Key\\appwrap.key'};
             case 'studio_recovery_status':return {drafts:[],unreadableDrafts:[],interruptedBuilds:[]};
@@ -120,6 +125,8 @@ try {
     await page.keyboard.press('Enter');
     await page.locator('#unified-executable').waitFor();
     assert.equal(await page.locator('#unified-executable').inputValue(),'');
+    await page.waitForFunction(() => document.querySelector('#unified-inline').textContent === 'Enter the app version, for example 1.0.0.');
+    assert.equal(await page.locator('#package-version').inputValue(),'');
     const hints = await page.locator('#unified-source-status').textContent();
     for (const hint of ['.NET metadata','WebView2 loader','Visual C++ runtime files','not verified prerequisites']) assert.ok(hints.includes(hint));
     await page.locator('#unified-executable').selectOption('Fixture.exe');
