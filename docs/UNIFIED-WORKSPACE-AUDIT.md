@@ -7,6 +7,7 @@ Source baseline: 28ee60b. The generated installer already has its separate fixed
 - One workspace and one manifest. Keep the original validation, save/draft schema and compiler calls. Move controls into optional in-place groups; retain manifest and per-file edits, signing, PAF readiness, installer previews, dry-run rehearsal, safety checks, Sandboxie and receipts.
 - Keep the native Setup compiler. It already snapshots input, signs and verifies the output before replacement, and has release and lifecycle tests. The [NSIS compiler](https://nsis.sourceforge.io/Docs/Chapter3.html) does not establish a reliability or maintenance gain for replacing this runtime. Existing NSIS import stays review-only. Keep the separate official toolchain for genuine PortableApps packages.
 - Use ordinary local source folders and bounded static metadata reads. PE VERSIONINFO is not publisher authentication. Do not launch a file for discovery, guess missing publisher/version, grant elevation, or enable launch-after-install. Require explicit local signing/tool authorization.
+- The executable chooser replaces only an inferred architecture. If the user sets a target, preserve it. Data-only and unknown executable choices clear a previous automatic restriction.
 - Setup uses the same frozen request for preflight and compile. Both uses the existing shared-source build and exact output identity review. It does not claim power-loss atomicity. Prior outputs stay untouched on review refusal.
 
 ## Verification boundaries

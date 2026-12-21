@@ -21,6 +21,7 @@
   let discovered = [];
   let selectedPath = '';
   let suggestions = {};
+  let suggestedTargets = null;
 
   function mount(actions) {
     ops = actions;
@@ -58,6 +59,7 @@
     $('browse-output').hidden = true; // single shared Choose location action
     $('start-from-folder').hidden = true; // single shared source action
     $('unified-choose-source').addEventListener('click', choose);
+    $('target-architecture').addEventListener('change', () => { suggestedTargets = null; });
     $('unified-choose-output').addEventListener('click', chooseOutput);
     $('unified-executable').addEventListener('change', (event) => selectCandidate(event.currentTarget.value));
     $('unified-preferences').addEventListener('click', () => $('menu-preferences').click());
@@ -163,7 +165,8 @@
       const merged = Object.fromEntries(Object.keys(labels).map((key) => [key, candidate?.[key] || fromPaf?.[key]]));
       const found = metadata(merged, inferred);
       const install = { default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', launch_after_install: false };
-      if (['x86','x64','arm64'].includes(candidate?.architecture)) install.architectures = [candidate.architecture];
+      const automaticTargets = detectedTargets(candidate);
+      if (automaticTargets.length) install.architectures = automaticTargets;
       const manifest = {
         schema_version: 1,
         package: { id: cleanToken(found.name.toLowerCase()) || 'application', ...found, ...(candidate ? { main_executable: candidate.relativePath } : {}) },
@@ -176,6 +179,7 @@
       if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { status.textContent = previous; return; }
       if (state.busy) throw new Error('Wait for the active operation; the project was not replaced.');
       ops.applySource(scan, json);
+      suggestedTargets = automaticTargets;
       if (portable?.appId && !portable.appOnlySelection) {
         $('paf-folder').value = ops.displayPath(scan.root);
         const relativeIcon = portable.iconPath;
@@ -199,6 +203,10 @@
     finally { scanning = false; }
   }
 
+  function detectedTargets(candidate) {
+    return ['x86', 'x64', 'arm64'].includes(candidate?.architecture) ? [candidate.architecture] : [];
+  }
+
   function selectCandidate(path) {
     let manifest;
     try { manifest = JSON.parse($('manifest-editor').value); }
@@ -209,10 +217,16 @@
     for (const key of Object.keys(labels)) {
       if (!manifest.package[key] || manifest.package[key] === suggestions[key]) manifest.package[key] = found[key];
     }
-    if (candidate) {
-      manifest.package.main_executable = path;
-      if (['x86','x64','arm64'].includes(candidate.architecture)) manifest.install.architectures = [candidate.architecture];
-    } else delete manifest.package.main_executable;
+    if (candidate) manifest.package.main_executable = path;
+    else delete manifest.package.main_executable;
+    const targets = manifest.install.architectures ?? [];
+    // Replace only the last inferred value. An explicit visual or manifest
+    // override belongs to the project, not to the executable chooser.
+    if (suggestedTargets && Array.isArray(targets) && targets.length === suggestedTargets.length &&
+        targets.every((value, i) => value === suggestedTargets[i])) {
+      suggestedTargets = detectedTargets(candidate);
+      manifest.install.architectures = suggestedTargets;
+    } else suggestedTargets = null;
     selectedPath = path;
     suggestions = found;
     ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
@@ -262,6 +276,7 @@
     discovered = [];
     selectedPath = '';
     suggestions = {};
+    suggestedTargets = null;
     showCandidates([], null, 'AppWrap reads metadata locally without running the app.');
     $('unified-build-outcome').hidden = true;
     $('unified-last-success').hidden = true;

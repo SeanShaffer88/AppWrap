@@ -103,6 +103,19 @@ try {
     assert.equal(manifest.package.main_executable,'Fixture.exe');
     assert.equal(manifest.install.launch_after_install,false);
     assert.equal(manifest.install.default_scope,'per_user');
+    assert.deepEqual(manifest.install.architectures,['x64']);
+    await page.locator('#unified-executable').selectOption('__none__');
+    const dataOnly = JSON.parse(await page.locator('#manifest-editor').inputValue());
+    assert.equal(dataOnly.package.main_executable,undefined);
+    assert.deepEqual(dataOnly.install.architectures,[]);
+    await page.locator('#unified-executable').selectOption('Fixture.exe');
+    await page.locator('#unified-advanced > summary').click();
+    await page.locator('#disclosure-options > summary').click();
+    await page.locator('#target-architecture').selectOption('arm64');
+    await page.locator('#unified-advanced > summary').click();
+    await page.locator('#unified-executable').selectOption('Helper.exe');
+    await page.locator('#unified-executable').selectOption('Fixture.exe');
+    assert.deepEqual(JSON.parse(await page.locator('#manifest-editor').inputValue()).install.architectures,['arm64']);
     await page.locator('#output-mode-paf').click();
     assert.equal(await page.locator('#disclosure-options').getAttribute('hidden'),'');
     assert.equal(await page.locator('#signing-details').getAttribute('hidden'),'');
@@ -125,6 +138,7 @@ try {
     await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='success');
     const captured = await page.evaluate(()=>calls.filter(([command])=>command==='analyze_package'||command==='compile_package').slice(-2));
     assert.deepEqual(captured[0][1].request,captured[1][1].request);
+    assert.deepEqual(JSON.parse(captured[1][1].request.manifestText).install.architectures,['arm64']);
     await page.evaluate(()=>{globalThis.failBuild=true;});
     await button.click();
     await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='failed');
