@@ -137,8 +137,12 @@ jobs:
         env:
           CARGO_TERM_COLOR: never
         run: |
-          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-service -p appwrap-importer -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
+          cmd /d /c "cargo test --locked -p appwrap-core -p appwrap-compiler -p appwrap-plugin-api -p appwrap-portable-launcher -p appwrap-runtime -p appwrap-importer -p appwrap-cli -- --test-threads=4 > windows-test-output.txt 2>&1"
           $testExit = $LASTEXITCODE
+          # Service tests exercise restrictive sharing against a common temporary
+          # directory. Run them serially so unrelated fixtures cannot lock it.
+          cmd /d /c "cargo test --locked -p appwrap-service -- --test-threads=1 >> windows-test-output.txt 2>&1"
+          if ($LASTEXITCODE -ne 0) { $testExit = $LASTEXITCODE }
           Get-Content windows-test-output.txt | Write-Host
           if ($testExit -ne 0) {
             # Emit one ::error:: per whole rustc diagnostic block so the
@@ -176,6 +180,7 @@ jobs:
             exit $clippyExit
           }
       - name: Build
+        id: build_release
         shell: pwsh
         run: |
           cmd /d /c "cargo build --locked --release -p appwrap -p appwrap-portable-launcher > windows-build-output.txt 2>&1"
@@ -256,7 +261,7 @@ jobs:
             exit $lifecycleExit
           }
       - name: Released 1.12.0 upgrade, rollback and uninstall qualification
-        if: always()
+        if: always() && steps.build_release.outcome == 'success'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
