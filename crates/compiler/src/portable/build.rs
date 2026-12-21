@@ -1,7 +1,7 @@
 //! Frozen offline PAL/PAF compilation and identity-bound multi-output publication.
 //! No installer or application payload is executed by this adapter.
 use super::*;
-use crate::{compile_text, CompileOptions};
+use crate::{compile_text, CompileOptions, PublicationLocks};
 use appwrap_core::journal::atomic_write_bytes;
 use appwrap_core::{Error, PackageManifest, Result};
 use std::time::{Duration, Instant};
@@ -864,6 +864,8 @@ fn publish_with_journal(
     journal: &Path,
     persist: impl Fn(&Path, &RecoveryMap) -> Result<()>,
 ) -> Result<()> {
+    let mut locks =
+        PublicationLocks::acquire(pairs.iter().map(|(_, destination)| destination.as_path()))?;
     let mut map = RecoveryMap {
         schema_version: 1,
         phase: "prepared".into(),
@@ -940,6 +942,9 @@ fn publish_with_journal(
     })();
     if let Err(error) = result {
         let unresolved = restore_publication(&map.members);
+        if !unresolved.is_empty() {
+            locks.retain();
+        }
         map.phase = if unresolved.is_empty() {
             "rolledBack"
         } else {
@@ -1255,6 +1260,82 @@ mod tests {
     }
 
     #[test]
+    fn standard_and_both_share_installer_and_receipt_reservations() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let setup = dir.join("Demo.exe");
+        let setup_receipt = dir.join("Demo.build.json");
+        let paf = dir.join("Demo.paf.exe");
+        let paf_receipt = receipt_path(&paf);
+        let staged = dir.join("staged");
+        let staged_receipt = dir.join("staged-receipt");
+        fs::write(&staged, b"installer").unwrap();
+        fs::write(&staged_receipt, b"receipt").unwrap();
+        let pairs = [
+            (staged.clone(), paf.clone()),
+            (staged_receipt.clone(), paf_receipt),
+            (staged.clone(), setup.clone()),
+            (staged_receipt.clone(), setup_receipt.clone()),
+        ];
+        let journal = dir.join("publication.json");
+        // Both refuses another writer's receipt reservation even though its
+        // installer locks are unrelated and no destination yet exists.
+        let held = PublicationLocks::acquire([setup_receipt.as_path()]).unwrap();
+        let error = publish(&pairs, &[], &journal).unwrap_err();
+        assert!(error.to_string().contains("another or unfinished build"));
+        assert!(!journal.exists());
+        assert!(!setup.exists());
+        assert!(!paf.exists());
+        assert!(!setup.with_extension("appwrap-publish.lock").exists());
+        assert!(setup_receipt
+            .with_extension("appwrap-publish.lock")
+            .exists());
+        drop(held);
+        // While Both owns all four destinations, Standard cannot publish
+        // the same installer or an independently isolated receipt overlap.
+        publish_with_journal(&pairs, &[], &journal, |path, map| {
+            if map.phase == "prepared" && map.members.iter().all(|m| m.state == "prepared") {
+                for (installer, record) in [
+                    (setup.clone(), dir.join("disjoint.json")),
+                    (dir.join("Other.exe"), setup_receipt.clone()),
+                ] {
+                    let error = crate::publish_verified_pair(
+                        &staged,
+                        &installer,
+                        &staged_receipt,
+                        &record,
+                        false,
+                        "overlap",
+                    )
+                    .unwrap_err();
+                    assert!(error.to_string().contains("another or unfinished build"));
+                    assert!(!installer.exists());
+                    assert!(!record.exists());
+                }
+                let independent = dir.join("independent");
+                fs::create_dir(&independent).unwrap();
+                fs::copy(&staged, independent.join("staged")).unwrap();
+                fs::copy(&staged_receipt, independent.join("staged-receipt")).unwrap();
+                crate::publish_verified_pair(
+                    &independent.join("staged"),
+                    &independent.join("Demo.exe"),
+                    &independent.join("staged-receipt"),
+                    &independent.join("Demo.build.json"),
+                    false,
+                    "independent",
+                )
+                .unwrap();
+            }
+            write(path, &serde_json::to_vec_pretty(map)?)
+        })
+        .unwrap();
+        for (_, destination) in pairs {
+            assert!(destination.is_file());
+            assert!(!destination.with_extension("appwrap-publish.lock").exists());
+        }
+    }
+
+    #[test]
     fn final_journal_failure_restores_both_outputs_and_receipts() {
         for (change_output, fail_recovery_write) in [(false, false), (true, false), (false, true)] {
             let root = tempfile::tempdir().unwrap();
@@ -1304,6 +1385,10 @@ mod tests {
                     assert!(matches_content(&map.members[index].backup, expected));
                     assert_eq!(map.phase, "recoveryRequired");
                     assert!(error.contains("recovery phase recoveryRequired"));
+                    assert!(expected
+                        .path
+                        .with_extension("appwrap-publish.lock")
+                        .exists());
                 } else {
                     assert_eq!(&output_identity(&expected.path).unwrap(), expected);
                 }

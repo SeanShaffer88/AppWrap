@@ -485,10 +485,69 @@ struct PublicationLock {
     keep: bool,
 }
 
+impl PublicationLock {
+    fn acquire(path: PathBuf) -> Result<Self> {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(handle) => drop(handle),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::Validation(format!(
+                    "this output has another or unfinished build; choose a new output or review '{}'",
+                    path.display()
+                )));
+            }
+            Err(error) => return Err(error).context(&path),
+        }
+        Ok(Self { path, keep: false })
+    }
+}
+
 impl Drop for PublicationLock {
     fn drop(&mut self) {
         if !self.keep {
             let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct PublicationLocks(Vec<PublicationLock>);
+
+impl PublicationLocks {
+    fn acquire<'a>(destinations: impl IntoIterator<Item = &'a Path>) -> Result<Self> {
+        let mut paths = BTreeSet::new();
+        for destination in destinations {
+            let name = destination
+                .file_name()
+                .ok_or_else(|| Error::Validation("output filename missing".into()))?;
+            let visible = name.to_string_lossy();
+            if visible.ends_with(['.', ' '])
+                || visible.contains(':')
+                || visible
+                    .to_ascii_lowercase()
+                    .ends_with(".appwrap-publish.lock")
+            {
+                return Err(Error::Validation(
+                    "invalid publication destination filename".into(),
+                ));
+            }
+            let parent = destination
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            // Retain the legacy lock name so an earlier interrupted Setup
+            // publication still blocks the installer in either build lane.
+            let directory = fs::canonicalize(parent).context(parent)?;
+            paths.insert(directory.join(name).with_extension("appwrap-publish.lock"));
+        }
+        let mut locks = Self(Vec::with_capacity(paths.len()));
+        for path in paths {
+            locks.0.push(PublicationLock::acquire(path)?);
+        }
+        Ok(locks)
+    }
+
+    fn retain(&mut self) {
+        for lock in &mut self.0 {
+            lock.keep = true;
         }
     }
 }
@@ -527,25 +586,7 @@ fn publish_verified_pair(
     overwrite: bool,
     work_id: &str,
 ) -> Result<()> {
-    let lock_path = installer.with_extension("appwrap-publish.lock");
-    let lock_handle = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock_path);
-    match lock_handle {
-        Ok(handle) => drop(handle),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(Error::Validation(format!(
-                "this output has another or unfinished build; choose a new output or review '{}'",
-                lock_path.display()
-            )));
-        }
-        Err(error) => return Err(error).context(&lock_path),
-    }
-    let mut lock = PublicationLock {
-        path: lock_path,
-        keep: false,
-    };
+    let mut locks = PublicationLocks::acquire([installer, record])?;
     let has_installer = regular_destination(installer)?;
     let has_record = regular_destination(record)?;
     if !overwrite && (has_installer || has_record) {
@@ -596,7 +637,7 @@ fn publish_verified_pair(
                 fs::remove_file(record).is_ok()
             };
         if !restored {
-            lock.keep = true;
+            locks.retain();
             let prior = if has_record {
                 format!(" Earlier build record retained at '{}'.", backup.display())
             } else {
@@ -604,7 +645,7 @@ fn publish_verified_pair(
             };
             return Err(Error::message(format!(
                 "Installer could not be published ({error}). The build record could not be restored.{prior} Review '{}' before retrying.",
-                lock.path.display()
+                installer.with_extension("appwrap-publish.lock").display()
             )));
         }
         return Err(error).context(installer);
