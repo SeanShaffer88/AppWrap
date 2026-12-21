@@ -8,6 +8,10 @@ const start = source.indexOf('  async function buildPortable() {');
 const end = source.indexOf('  function confirmPortableReplacement(', start);
 assert.ok(start >= 0 && end > start, 'canonical portable build function must exist');
 const buildSource = source.slice(start, end);
+const diagnosticStart = source.indexOf('  function typedBuildDiagnostic(');
+const diagnosticEnd = source.indexOf('  function diagnostics(', diagnosticStart);
+assert.ok(diagnosticStart >= 0 && diagnosticEnd > diagnosticStart);
+const diagnosticSource = source.slice(diagnosticStart, diagnosticEnd);
 const hash = 'a'.repeat(64);
 async function scenario(options = {}) {
   const config = {
@@ -43,10 +47,13 @@ async function scenario(options = {}) {
       assert.equal(JSON.stringify(request.request.expectedOutputs), JSON.stringify(identities));
       assert.equal(request.request.setup.manifestText, 'definition');
       if (options.buildFailure) throw new Error('recoveryRequired: retained backup');
+      if (options.typedFailure) throw {schemaVersion:1,severity:'error',code:'io',component:'combined',
+        setting:'output',message:'Portable output is locked.',suggestion:'Close the program and retry.',
+        details:'Private vendor log detail'};
       return { outputs: options.invalidResult ? [identities[0], identities[0], identities[0], identities[0]] : identities };
     },
   };
-  const build = vm.runInNewContext(`(() => { ${buildSource}; return buildPortable; })()`, context);
+  const build = vm.runInNewContext(`(() => { ${diagnosticSource}; ${buildSource}; return buildPortable; })()`, context);
   await build();
   assert.equal(state.busy, false, 'busy must always release');
   return { calls, text: node.textContent, notices };
@@ -71,4 +78,7 @@ for (const options of [{ noPins: true }, { needsLauncher: true }]) {
   assert.equal(result.calls.length, 0);
   assert.match(result.text, /trusted local Installer pins/);
 }
-console.log('Portable output review: 9 scenarios passed (no native execution).');
+const typed = await scenario({typedFailure:true});
+assert.match(typed.text, /Portable output is locked[.] Close the program and retry[.]/);
+assert.ok(!typed.text.includes('Private vendor log detail'));
+console.log('Portable output review: 10 scenarios passed (no native execution).');

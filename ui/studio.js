@@ -762,7 +762,7 @@
       globalThis.AppWrapUnified?.showOutcome('success', `Built and verified: ${packages.map((item) => `${item.path.split(/[\\/]/).at(-1)} (${bytes(item.bytes)})`).join(' · ')}. Install testing is separate.`, packages[0]?.path);
     } catch (error) {
       studio.workspace?.stage(null, 'Build failed');
-      node.textContent = `Build failed: ${errorMessage(error)}. Existing outputs and recovery evidence were preserved where possible.`;
+      node.textContent = 'Build failed: ' + conciseBuildError(error);
       globalThis.AppWrapUnified?.showOutcome('failed', node.textContent);
       if (!config.toolPins.trim()) globalThis.AppWrapUnified?.reveal('portableapps', 'paf-tool-pins', { scroll: false });
       toast('Build failed.', true);
@@ -1308,7 +1308,23 @@
     ideSetStage($('build-stage').textContent);
     appendLog(phaseLabels[stage] || stage);
   }
+  function typedBuildDiagnostic(error) {
+    if (!error || error.schemaVersion !== 1 || typeof error.message !== 'string' ||
+        typeof error.suggestion !== 'string' || typeof error.code !== 'string' ||
+        !/^[a-z][a-z0-9_]{0,63}$/.test(error.code)) return null;
+    const fields = { format:'package.manifest', runtimeTemplate:'configure.runtimeTemplate',
+      output:error.component === 'windows_installer' ? 'configure.output' : 'paf-output' };
+    return { severity:'error', code:error.code, message:error.message.slice(0,512),
+      setting:fields[error.setting] || 'package.manifest', fix:error.suggestion.slice(0,512) };
+  }
+  function conciseBuildError(error) {
+    const item = typedBuildDiagnostic(error);
+    return item ? [item.message,item.fix].filter(Boolean).join(' ') :
+      (errorMessage(error) || 'Review the build log.');
+  }
   function diagnostics(error) {
+    const typed = typedBuildDiagnostic(error);
+    if (typed) return [typed];
     const message = String(error?.message || error);
     const lower = message.toLowerCase();
     let group = { title: 'Compiler', setting: 'package.manifest', fix: 'Review the detailed log and the package definition.' };
@@ -1429,7 +1445,7 @@
         if (document.body.dataset.modeLevel === 'expert') { ideShowConsoleView('output'); $('ide-log')?.focus(); return; }
         document.querySelector('.log-details').open = true; $('build-log').focus();
       });
-      globalThis.AppWrapUnified?.showOutcome('failed', errorMessage(error) || 'Build failed. Review the build log.');
+      globalThis.AppWrapUnified?.showOutcome('failed', conciseBuildError(error));
       toast(errorMessage(error) || 'Build failed. Review the diagnostic and log.', true);
     } finally {
       if (studio.unlistenBuild) { await studio.unlistenBuild(); studio.unlistenBuild = null; }

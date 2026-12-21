@@ -58,7 +58,10 @@ try {
             case 'recommendations':return [];
             case 'create_signing_key':return {path:'C:\\Key\\appwrap.key',created:true};
             case 'analyze_package': return { issues:[], errorCount:0 };
-            case 'compile_package': if (globalThis.failBuild) throw new Error('Fixture build failure');
+            case 'compile_package':
+              if (globalThis.failBuild) throw {schemaVersion:1,severity:'error',code:'io',component:'windows_installer',
+                setting:'output',message:'Fixture output is locked.',suggestion:'Close the program using the output and retry.',
+                details:'Detailed local log entry, not a workspace banner.'};
               return {output:args.request.output,bytes:12345,sha256:'a'.repeat(64),archive_sha256:'b'.repeat(64),elapsed_ms:30};
             case 'save_build_receipt':return args.output+'.receipt.json';
             case 'open_output_folder':return null;
@@ -187,6 +190,8 @@ try {
     await button.click();
     await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='failed');
     assert.equal(await page.locator('#unified-retry').isVisible(),true);
+    assert.equal(await page.locator('#unified-build-message').textContent(),'Fixture output is locked. Close the program using the output and retry.');
+    assert.equal(await page.locator('#unified-build-message').textContent().then(s=>s.includes('Detailed local log entry')),false);
     assert.deepEqual(errors,[]);
     console.log(`PASS unified workspace ${width}×${height} @ ${scale}x`);
     await ctx.close();
