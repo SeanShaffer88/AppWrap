@@ -12,6 +12,9 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::Serialize;
+
+use crate::source_inspection::{ScanCancelReason, ScanControl, ScanError};
+pub use crate::source_scan::ScanReport;
 use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetFileInformationByHandle, QueryDosDeviceW, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
@@ -52,8 +55,60 @@ pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
     // Hold each directory open without write or delete sharing. Subsequent
     // traversal never reopens an unchecked directory or follows a link.
     let _root_and_ancestors = retain_root(root, source_dir)?;
+    discover_guarded(root, None).map_err(|error| match error {
+        ScanError::Failed(message) => message,
+        ScanError::Canceled(_) => "Source inspection was canceled.".into(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StudioSourceInspection {
+    Complete {
+        metadata: Box<SourceMetadataReport>,
+        inventory: Box<ScanReport>,
+    },
+    Canceled {
+        reason: ScanCancelReason,
+    },
+}
+
+pub fn inspect_studio_source(
+    source_dir: &str,
+    control: &ScanControl,
+) -> Result<StudioSourceInspection, String> {
+    let result = (|| -> Result<_, ScanError> {
+        control.check()?;
+        let root = Path::new(source_dir);
+        let _retained = retain_root(root, source_dir)?;
+        let metadata = discover_guarded(root, Some(control))?;
+        let inventory = crate::source_scan::scan_guarded(root, control)?;
+        Ok((metadata, inventory))
+    })();
+    if let Some(reason) = control.reason() {
+        return Ok(StudioSourceInspection::Canceled { reason });
+    }
+    match result {
+        Ok((metadata, inventory)) => Ok(StudioSourceInspection::Complete {
+            metadata: Box::new(metadata),
+            inventory: Box::new(inventory),
+        }),
+        Err(ScanError::Canceled(reason)) => Ok(StudioSourceInspection::Canceled { reason }),
+        Err(ScanError::Failed(message)) => Err(message),
+    }
+}
+
+fn check(control: Option<&ScanControl>) -> Result<(), ScanError> {
+    control.map_or(Ok(()), ScanControl::check)
+}
+
+fn discover_guarded(
+    root: &Path,
+    control: Option<&ScanControl>,
+) -> Result<SourceMetadataReport, ScanError> {
+    check(control)?;
     let mut scan = Scan::default();
-    scan.visit(root, root, 0)?;
+    scan.visit(root, root, 0, control)?;
     scan.candidates.sort_by(|a, b| {
         a.relative_path
             .matches('/')
@@ -84,7 +139,9 @@ pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
     }) {
         warnings.push("Some executable metadata was missing or could not be read.".into());
     }
+    check(control)?;
     let portable_apps = portable::discover(root, &mut warnings);
+    check(control)?;
     Ok(SourceMetadataReport {
         candidates: scan.candidates,
         portable_apps,
@@ -103,16 +160,28 @@ struct Scan {
 }
 
 impl Scan {
-    fn visit(&mut self, root: &Path, folder: &Path, depth: usize) -> Result<(), String> {
+    fn visit(
+        &mut self,
+        root: &Path,
+        folder: &Path,
+        depth: usize,
+        control: Option<&ScanControl>,
+    ) -> Result<(), ScanError> {
+        check(control)?;
         let entries = match fs::read_dir(folder) {
             Ok(entries) => entries,
             Err(_) if depth > 0 => {
                 self.skipped += 1;
                 return Ok(());
             }
-            Err(_) => return Err("AppWrap could not list the selected source folder.".into()),
+            Err(_) => {
+                return Err(
+                    String::from("AppWrap could not list the selected source folder.").into(),
+                )
+            }
         };
         for entry in entries {
+            check(control)?;
             if self.visited >= MAX_ENTRIES
                 || self.probes >= MAX_EXE_PROBES
                 || self.candidates.len() >= MAX_CANDIDATES
@@ -137,7 +206,7 @@ impl Scan {
                 if depth == MAX_DEPTH {
                     self.truncated = true;
                 } else if let Ok(_held) = open_ordinary(&path, true) {
-                    self.visit(root, &path, depth + 1)?;
+                    self.visit(root, &path, depth + 1, control)?;
                 } else {
                     self.skipped += 1;
                 }
@@ -173,7 +242,7 @@ impl Scan {
     }
 }
 
-fn ordinary_name(name: &OsStr) -> bool {
+pub(crate) fn ordinary_name(name: &OsStr) -> bool {
     let Some(text) = name.to_str() else {
         return false;
     };
@@ -282,7 +351,7 @@ fn retain_root(root: &Path, text: &str) -> Result<Vec<File>, String> {
     Ok(held)
 }
 
-fn open_ordinary(path: &Path, directory: bool) -> std::io::Result<File> {
+pub(crate) fn open_ordinary(path: &Path, directory: bool) -> std::io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -326,6 +395,49 @@ fn open_ordinary(path: &Path, directory: bool) -> std::io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_request_has_typed_cancel_and_complete_responses() {
+        use std::time::Duration;
+
+        let stopped = ScanControl::new(Duration::from_secs(30));
+        stopped.cancel();
+        let result = inspect_studio_source("invalid", &stopped).unwrap();
+        assert!(matches!(
+            result,
+            StudioSourceInspection::Canceled {
+                reason: ScanCancelReason::Requested
+            }
+        ));
+        let json = serde_json::to_value(result).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"status":"canceled", "reason":"requested"})
+        );
+        let expired = ScanControl::new(Duration::ZERO);
+        assert_eq!(
+            serde_json::to_value(inspect_studio_source("invalid", &expired).unwrap()).unwrap(),
+            serde_json::json!({"status":"canceled", "reason":"deadline"})
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let executable = pe::fixture(0x8664, true);
+        fs::write(root.path().join("App.exe"), &executable).unwrap();
+        fs::create_dir(root.path().join("assets")).unwrap();
+        fs::write(root.path().join("assets/config.txt"), b"fixture").unwrap();
+        let report = inspect_studio_source(
+            root.path().to_str().unwrap(),
+            &ScanControl::new(Duration::from_secs(30)),
+        )
+        .unwrap();
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["status"], "complete");
+        assert_eq!(json["inventory"]["files"].as_array().unwrap().len(), 2);
+        assert_eq!(json["inventory"]["suggestedMainExecutable"], "App.exe");
+        assert_eq!(json["metadata"]["candidates"][0]["relativePath"], "App.exe");
+        assert_eq!(json["metadata"]["candidates"][0]["name"], "Example Tool");
+        assert_eq!(fs::read(root.path().join("App.exe")).unwrap(), executable);
+    }
 
     #[test]
     fn selected_tree_only_and_read_only() {

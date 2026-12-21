@@ -25,6 +25,7 @@ use base64::Engine;
 
 mod interactive_uninstall;
 mod studio;
+mod studio_source_scans;
 
 #[derive(Default)]
 struct UiState {
@@ -773,12 +774,15 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(UiState::default())
+        .manage(studio_source_scans::StudioSourceScans::default())
         .invoke_handler(tauri::generate_handler![
             app_mode,
             system_appearance,
             studio::analyze_package,
             studio::scan_source_folder,
             studio::discover_source_metadata,
+            studio::inspect_studio_source,
+            studio::cancel_studio_source,
             studio::studio_environment,
             studio::sandboxie_capability,
             studio::sandboxie_capture,

@@ -129,6 +129,34 @@ pub async fn discover_source_metadata(
     .map_err(|error| error.to_string())?
 }
 
+/// Inspect one selected local source with a single owner-scoped lifetime.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn inspect_studio_source(
+    window: tauri::WebviewWindow,
+    scans: tauri::State<'_, crate::studio_source_scans::StudioSourceScans>,
+    source_root: String,
+    scan_id: String,
+) -> Result<appwrap_service::source_metadata::StudioSourceInspection, String> {
+    let lease = scans.begin(window.label(), &scan_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let result =
+            appwrap_service::source_metadata::inspect_studio_source(&source_root, &lease.control);
+        drop(lease);
+        result
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_studio_source(
+    window: tauri::WebviewWindow,
+    scans: tauri::State<'_, crate::studio_source_scans::StudioSourceScans>,
+    scan_id: String,
+) -> Result<crate::studio_source_scans::CancelReply, String> {
+    scans.cancel(window.label(), &scan_id)
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn studio_environment() -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(appwrap_service::studio_environment)

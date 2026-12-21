@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use appwrap_core::{Error, Result};
 
+pub mod source_inspection;
 pub mod source_metadata;
 mod source_scan;
 

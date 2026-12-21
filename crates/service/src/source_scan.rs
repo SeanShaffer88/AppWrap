@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::io;
+use crate::source_inspection::{ScanControl, ScanError};
+use crate::source_metadata::{open_ordinary, ordinary_name};
 use appwrap_core::{Error, Result};
 
 const MAX_FILES: usize = 10_000;
@@ -14,9 +16,9 @@ const MAX_ENTRIES: usize = 30_000;
 const MAX_DEPTH: usize = 48;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ScanReport {
+pub struct ScanReport {
     root: String,
     files: Vec<SourceFile>,
     total_bytes: u64,
@@ -25,7 +27,7 @@ pub(crate) struct ScanReport {
     suggested_main_executable: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct SourceFile {
     source: String,
     size: u64,
@@ -62,34 +64,97 @@ pub(crate) fn scan(path: &Path) -> Result<ScanReport> {
 }
 
 fn scan_with_limits(root: &Path, limits: Limits) -> Result<ScanReport> {
-    let mut scan = Scan {
-        root,
-        limits,
-        visited: 0,
-        files: Vec::new(),
-        total_bytes: 0,
-        skipped_links: 0,
-        launch_candidates: Vec::new(),
-    };
+    let mut scan = Scan::new(root, limits);
     scan.visit(root, 0)?;
-    scan.files
-        .sort_by(|left, right| left.source.cmp(&right.source));
-    scan.launch_candidates.sort();
-    let suggested_main_executable = match scan.launch_candidates.as_slice() {
-        [only] if !looks_like_maintenance_tool(only) => Some(only.clone()),
-        _ => None,
-    };
-    Ok(ScanReport {
-        root: root.to_string_lossy().into_owned(),
-        files: scan.files,
-        total_bytes: scan.total_bytes,
-        skipped_links: scan.skipped_links,
-        launch_candidates: scan.launch_candidates,
-        suggested_main_executable,
-    })
+    Ok(scan.finish())
 }
 
-impl Scan<'_> {
+/// New Studio-only inventory. The caller holds the ordinary local root and all
+/// its ancestors open. Legacy CLI/MCP keep their existing source scan behavior.
+pub(crate) fn scan_guarded(
+    root: &Path,
+    control: &ScanControl,
+) -> std::result::Result<ScanReport, ScanError> {
+    let mut scan = Scan::new(root, DEFAULT_LIMITS);
+    scan.visit_guarded(root, 0, &|| control.check())?;
+    control.check()?;
+    Ok(scan.finish())
+}
+
+impl<'a> Scan<'a> {
+    fn new(root: &'a Path, limits: Limits) -> Self {
+        Self {
+            root,
+            limits,
+            visited: 0,
+            files: Vec::new(),
+            total_bytes: 0,
+            skipped_links: 0,
+            launch_candidates: Vec::new(),
+        }
+    }
+
+    fn finish(mut self) -> ScanReport {
+        self.files
+            .sort_by(|left, right| left.source.cmp(&right.source));
+        self.launch_candidates.sort();
+        let suggested_main_executable = match self.launch_candidates.as_slice() {
+            [only] if !looks_like_maintenance_tool(only) => Some(only.clone()),
+            _ => None,
+        };
+        ScanReport {
+            root: self.root.to_string_lossy().into_owned(),
+            files: self.files,
+            total_bytes: self.total_bytes,
+            skipped_links: self.skipped_links,
+            launch_candidates: self.launch_candidates,
+            suggested_main_executable,
+        }
+    }
+
+    fn visit_guarded(
+        &mut self,
+        current: &Path,
+        depth: usize,
+        checkpoint: &dyn Fn() -> std::result::Result<(), ScanError>,
+    ) -> std::result::Result<(), ScanError> {
+        checkpoint()?;
+        if depth > self.limits.depth {
+            return Err(limit_error("folder depth", self.limits.depth).into());
+        }
+        let mut entries = fs::read_dir(current).map_err(|source| io(current, source))?;
+        loop {
+            checkpoint()?;
+            let Some(entry) = entries.next() else { break };
+            let entry = entry.map_err(|source| io(current, source))?;
+            if self.visited >= self.limits.entries {
+                return Err(limit_error("entries", self.limits.entries).into());
+            }
+            self.visited += 1;
+            let path = entry.path();
+            let name = entry.file_name();
+            if !ordinary_name(&name) {
+                return Err(String::from(
+                    "A file or folder name is unsupported. Rename it, then scan again.",
+                )
+                .into());
+            }
+            let metadata = fs::symlink_metadata(&path).map_err(|source| io(&path, source))?;
+            if metadata.file_type().is_symlink()
+                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                self.skipped_links += 1;
+            } else if metadata.is_dir() {
+                let _held = open_ordinary(&path, true).map_err(|source| io(&path, source))?;
+                self.visit_guarded(&path, depth + 1, checkpoint)?;
+            } else if metadata.is_file() {
+                // File names and sizes only. Do not open, read, or hydrate the payload.
+                self.record(path, metadata.len(), depth == 0)?;
+            }
+        }
+        Ok(())
+    }
+
     fn visit(&mut self, current: &Path, depth: usize) -> Result<()> {
         if depth > self.limits.depth {
             return Err(limit_error("folder depth", self.limits.depth));
@@ -180,6 +245,33 @@ fn limit_error(kind: &str, limit: usize) -> Error {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn guarded_inventory_stops_at_an_injected_mid_scan_checkpoint() {
+        use crate::source_inspection::ScanCancelReason;
+        use std::cell::Cell;
+
+        let root = tempfile::tempdir().unwrap();
+        for filename in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.path().join(filename), b"fixture").unwrap();
+        }
+        let checkpoints = Cell::new(0);
+        let mut scan = Scan::new(root.path(), DEFAULT_LIMITS);
+        let result = scan.visit_guarded(root.path(), 0, &|| {
+            checkpoints.set(checkpoints.get() + 1);
+            if checkpoints.get() == 3 {
+                Err(ScanError::Canceled(ScanCancelReason::Requested))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(
+            result,
+            Err(ScanError::Canceled(ScanCancelReason::Requested))
+        ));
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(checkpoints.get(), 3);
+    }
 
     struct Fixture {
         root: PathBuf,
