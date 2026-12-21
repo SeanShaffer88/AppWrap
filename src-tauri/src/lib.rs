@@ -36,6 +36,7 @@ struct UiState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompileRequest {
     pub manifest_text: String,
     pub format: String,
@@ -222,12 +223,15 @@ async fn compile_package(
     request: CompileRequest,
 ) -> std::result::Result<appwrap_compiler::CompileResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let runtime = request.runtime_template.unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+        let runtime = request
+            .runtime_template
+            .filter(|path| !path.trim().is_empty())
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
         let format = parse_format(&request.format)?;
         let manifest_path =
             PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
@@ -663,6 +667,75 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+fn fit_studio_window(window: &tauri::WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else { return };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let (width, height) = studio_window_size(area.size.width, area.size.height, scale);
+    let _ = window.set_min_size(Some(tauri::PhysicalSize::new(
+        width.min((760.0 * scale) as u32),
+        height.min((560.0 * scale) as u32),
+    )));
+    if window
+        .set_size(tauri::PhysicalSize::new(width, height))
+        .is_ok()
+    {
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            area.position
+                .x
+                .saturating_add((area.size.width.saturating_sub(width) / 2) as i32),
+            area.position
+                .y
+                .saturating_add((area.size.height.saturating_sub(height) / 2) as i32),
+        ));
+    }
+}
+
+fn studio_window_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    let margin = (24.0 * scale) as u32;
+    let fit = |available: u32, preferred: f64| {
+        available
+            .saturating_sub(margin)
+            .max(1)
+            .min((preferred * scale) as u32)
+    };
+    (fit(width, 1360.0), fit(height, 900.0))
+}
+
+#[cfg(test)]
+mod studio_desktop_contract_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_the_exact_studio_compile_request_shape() {
+        let input = serde_json::json!({
+            "manifestText": "{}","format": "json", "sourceRoot": "C:/input",
+            "output": "C:/test/Setup.exe", "runtimeTemplate": "", "signingKey": "C:/test/local.key",
+            "keyId": "test", "hardwareId": null, "overwrite": false
+        });
+        let request: CompileRequest = serde_json::from_value(input.clone()).unwrap();
+        let analysis: appwrap_service::StudioAnalysisRequest =
+            serde_json::from_value(input).unwrap();
+        assert_eq!(analysis.manifest_text, request.manifest_text);
+        assert_eq!(request.manifest_text, "{}");
+        assert_eq!(request.source_root, "C:/input");
+        assert_eq!(request.runtime_template.as_deref(), Some(""));
+        assert!(!request.overwrite);
+    }
+
+    #[test]
+    fn studio_window_grows_without_covering_the_taskbar() {
+        assert_eq!(studio_window_size(1920, 1040, 1.0), (1360, 900));
+        assert_eq!(studio_window_size(1024, 720, 1.0), (1000, 696));
+        assert_eq!(studio_window_size(1920, 1040, 1.5), (1884, 1004));
+    }
+}
+
 pub fn run() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments.iter().any(|argument| argument == "--mcp") {
@@ -678,6 +751,7 @@ pub fn run() {
     let generated_installer = std::env::current_exe()
         .ok()
         .filter(|executable| has_overlay(executable).unwrap_or(false));
+    let is_studio = generated_installer.is_none();
     if let Some(executable) = generated_installer {
         if let Some(arguments) = silent_arguments(&arguments, &executable) {
             std::process::exit(appwrap_cli::run(&arguments));
@@ -704,6 +778,14 @@ pub fn run() {
         std::process::exit(1);
     }
     tauri::Builder::default()
+        .setup(move |app| {
+            if is_studio {
+                if let Some(window) = app.get_webview_window("main") {
+                    fit_studio_window(&window);
+                }
+            }
+            Ok(())
+        })
         .manage(UiState::default())
         .invoke_handler(tauri::generate_handler![
             app_mode,
@@ -713,6 +795,8 @@ pub fn run() {
             studio::studio_environment,
             studio::sandboxie_capability,
             studio::sandboxie_capture,
+            studio::portable_inspect,
+            studio::portable_format_validate,
             studio::portable_readiness,
             studio::build_portable,
             studio::compile_portable,
@@ -724,6 +808,7 @@ pub fn run() {
             studio::choose_file,
             studio::open_output_folder,
             studio::save_build_receipt,
+            studio::save_build_log,
             studio::verify_build_receipt,
             studio::studio_open_project,
             studio::studio_save_project,

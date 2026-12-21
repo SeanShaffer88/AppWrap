@@ -260,13 +260,30 @@ fn utf16(text: &str) -> Vec<u8> {
     }
     bytes
 }
-fn read_ini(path: &Path) -> Result<String> {
+pub(super) fn read_ini(path: &Path) -> Result<String> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| {
-            file.take(MAX_CONFIG_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
+    checked(path, false)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000).share_mode(1);
+    }
+    let file = options.open(path).map_err(|error| io(path, error))?;
+    let metadata = file.metadata().map_err(|error| io(path, error))?;
+    if !metadata.is_file() {
+        return Err(invalid("INI must be a regular local file."));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(invalid("INI cannot be a reparse point."));
+        }
+    }
+    file.take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| io(path, error))?;
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(invalid(format!(
@@ -297,7 +314,7 @@ fn decode_ini(bytes: &[u8]) -> Result<String> {
             .map_err(|_| invalid("INI must be UTF-8 or UTF-16LE"))
     }
 }
-fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
+pub(super) fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut current = "";
     for line in text.lines() {
         let line = line.trim();
@@ -313,7 +330,7 @@ fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
     }
     None
 }
-fn checked_literal_ini(text: &str) -> Result<()> {
+pub(super) fn checked_literal_ini(text: &str) -> Result<()> {
     config(text).map_err(invalid)?;
     // The stock wizard writes values into NSIS !define strings. Until the
     // official literal encoder is adapted, reject compiler-control characters.
@@ -471,25 +488,17 @@ pub fn compile(request: BuildRequest) -> Result<BuildResult> {
     let package = stage.join("package");
     copy_tree(&snapshot, &package)?;
     let metadata_path = package.join("App/AppInfo/appinfo.ini");
-    let metadata = read_ini(&metadata_path)?;
-    checked_literal_ini(&metadata)?;
-    if ini_value(&metadata, "Details", "AppID").as_deref() != Some(&request.portable.app_id)
-        || ini_value(&metadata, "Version", "DisplayVersion").as_deref()
-            != Some(&request.portable.version)
-    {
+    let metadata = metadata::effective_app_info(&package, &request.portable).map_err(invalid)?;
+    metadata::check_app_info(&package, &request.portable, &metadata).map_err(invalid)?;
+    if plan.app_info_ini.as_deref() != Some(&metadata) {
         return Err(invalid(
-            "Portable metadata identity/version does not match the build request.",
+            "Portable metadata changed during source capture; validate again.",
         ));
     }
-    for forbidden in [
-        "Other/Source/PortableApps.comInstallerCustom.nsh",
-        "Other/Source/PortableApps.comInstallerPluginCustom.nsh",
-        "Other/Source/PortableApps.comInstallerDriveFreeSpaceCustom.nsh",
-        "Other/Source/PortableApps.comLauncherCustom.nsh",
-        "Other/Source/PortableApps.comLauncherDebug.nsh",
-        "App/AppInfo/Launcher/Custom.nsh",
-        "App/AppInfo/Launcher/Debug.nsh",
-    ] {
+    if request.portable.metadata.is_some() {
+        write(&metadata_path, &utf16(&metadata))?;
+    }
+    for forbidden in metadata::FORBIDDEN {
         if package.join(forbidden).exists() {
             return Err(invalid(
                 "Auto-included custom compiler code is inert and cannot be built by this adapter.",

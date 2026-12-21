@@ -10,6 +10,15 @@ Launcher/Installer INI text. Assets are bounded, structurally inspected and hash
 Paths must be local and must not traverse symbolic links or reparse points.
 Mapped network drives are rejected before file probes on Windows.
 
+For prepared folders, Studio exposes read-only source metadata inspection and a
+**Validate PortableApps Format** check independent of tool discovery. These
+report the source or effective appinfo.ini and validate declared launcher
+paths and INI values. The effective metadata is applied only to the private
+captured source used by Build. Unknown INI keys are retained. A PAF-only build
+can use its own project identity; **Both** requires matching Setup/PAF AppID
+and version. The PortableApps installer controls the destination, and its
+standard Data folder is not a replacement for a Windows Start menu setting.
+
 Toolchain declarations contain an archive SHA-256, version and file/hash/length
 inventory. Missing or mismatched members are explicit diagnostics. A matching
 member inventory alone does not establish a complete compiler include/plugin/

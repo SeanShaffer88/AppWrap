@@ -1,6 +1,6 @@
 // WCAG 2.1 AA contrast gate for the studio UI.
 //
-// Classic Desktop is the single built-in theme; custom JSON/CSS themes restyle
+// Classic Desktop and AMOLED are built-in; custom JSON/CSS themes restyle
 // the workspace for individual users and are their responsibility. This gate
 // parses the light and dark tokens in ui/house-theme.css and asserts a minimum contrast
 // ratio of 4.5:1 (normal text) for the pairs the UI relies on:
@@ -31,7 +31,8 @@ function parseBlock(selector) {
 
 const light = parseBlock(':root');
 const darkOverrides = parseBlock(':root[data-color-mode="dark"]');
-const themes = { light, dark: light && darkOverrides ? { ...light, ...darkOverrides } : null };
+const amoled = parseBlock(':root[data-theme="amoled"]');
+const themes = { light, dark: light && darkOverrides ? { ...light, ...darkOverrides } : null, amoled };
 
 function luminance(hex) {
   const value = hex.replace('#', '');
@@ -82,6 +83,18 @@ for (const [name, tokens] of Object.entries(themes)) {
     console.error(`FAIL theme ${name}: token block missing`);
     failures += 1;
     continue;
+  }
+  if (name === 'amoled') {
+    for (const key of ['--text', '--text-muted', '--text-faint', '--amber-text', '--terminal-text',
+      '--selection-text', '--stage-active-text', '--stage-active-desc']) {
+      if (tokens[key] !== '#ffffff') { console.error(`FAIL ${key} is not pure white`); failures += 1; }
+    }
+    if (tokens['--bg'] !== '#000000') { console.error('FAIL AMOLED background is not pure black'); failures += 1; }
+    for (const background of ['--bg', '--panel', '--primary-top', '--row-selected']) {
+      if (ratio(tokens['--focus'], tokens[background]) < 3) {
+        console.error(`FAIL keyboard focus vs ${background} is below 3:1`); failures += 1;
+      }
+    }
   }
   for (const [foreground, background] of pairs) {
     const fg = tokens[foreground];

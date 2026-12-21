@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod build;
+pub mod metadata;
 
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
@@ -25,6 +26,9 @@ pub struct PortableRequest {
     pub version: String,
     pub source_root: PathBuf,
     pub output: PathBuf,
+    /// Optional reviewed field edits; applied only to the captured package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<metadata::PortableMetadata>,
     /// Explicitly selected package icon; used for package metadata and the
     /// final installer executable, never merely as a cosmetic preview.
     pub app_icon: Option<PathBuf>,
@@ -110,11 +114,34 @@ pub struct PortablePlan {
     pub launcher_ini_sha256: Option<String>,
     pub installer_ini_sha256: Option<String>,
     pub verification_level: String,
+    pub app_info_ini: Option<String>,
 }
 
 /// Validate explicit configuration and local tool readiness without creating
 /// files. Missing tools never trigger download, elevation or a shim fallback.
 pub fn plan_portable(request: &PortableRequest) -> PortablePlan {
+    plan(request, true)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableFormatReport {
+    pub valid: bool,
+    pub diagnostics: Vec<PortableDiagnostic>,
+    pub app_info_ini: Option<String>,
+}
+
+/// Validate local PortableApps format inputs without tool discovery or execution.
+pub fn validate_format(request: &PortableRequest) -> PortableFormatReport {
+    let plan = plan(request, false);
+    PortableFormatReport {
+        valid: plan.diagnostics.is_empty(),
+        diagnostics: plan.diagnostics,
+        app_info_ini: plan.app_info_ini,
+    }
+}
+
+fn plan(request: &PortableRequest, check_tools: bool) -> PortablePlan {
     let mut plan = PortablePlan {
         schema_version: 1,
         app_id: request.app_id.clone(),
@@ -132,6 +159,7 @@ pub fn plan_portable(request: &PortableRequest) -> PortablePlan {
         launcher_ini_sha256: None,
         installer_ini_sha256: None,
         verification_level: "NotBuilt".into(),
+        app_info_ini: None,
     };
     if request.app_id.is_empty()
         || request.app_id.len() > 128
@@ -172,54 +200,76 @@ pub fn plan_portable(request: &PortableRequest) -> PortablePlan {
         }
         // Stock PAL and Installer auto-include these files. Planning imported
         // configuration must never silently authorize compile-time code.
-        for relative in [
-            "App/AppInfo/Launcher/Custom.nsh",
-            "App/AppInfo/Launcher/Debug.nsh",
-            "App/AppInfo/Custom.nsh",
-        ] {
-            if fs::symlink_metadata(request.source_root.join(relative)).is_ok() {
+        for relative in metadata::FORBIDDEN {
+            let hook = request.source_root.join(relative);
+            if hook
+                .parent()
+                .is_some_and(|parent| plain_local(parent, true).is_ok())
+                && fs::symlink_metadata(hook).is_ok()
+            {
                 issue(&mut plan, "custom-code-inert", "sourceRoot", "Imported auto-included NSIS code is not authorized by portable configuration planning.");
             }
         }
     }
-    match request
-        .output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        Some(parent) => {
-            if let Err(reason) = plain_local(parent, true) {
-                issue(&mut plan, "output-parent-unavailable", "output", &reason);
+    match metadata::effective_app_info(&request.source_root, request) {
+        Ok(text) => {
+            if let Err(reason) = metadata::check_app_info(&request.source_root, request, &text) {
+                issue(&mut plan, "appinfo-invalid", "metadata", &reason);
             }
+            plan.app_info_ini = Some(text);
         }
-        None => issue(
-            &mut plan,
-            "output-required",
-            "output",
-            "Select an absolute local output path with an existing parent.",
-        ),
+        Err(reason) => issue(&mut plan, "appinfo-unavailable", "metadata", &reason),
     }
-    if !request
-        .output
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .ends_with(".paf.exe")
-    {
-        issue(
-            &mut plan,
-            "output-extension",
-            "output",
-            "Portable installer output must end in .paf.exe.",
-        );
+    if check_tools || !request.output.as_os_str().is_empty() {
+        match request
+            .output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            Some(parent) => {
+                if let Err(reason) = plain_local(parent, true) {
+                    issue(&mut plan, "output-parent-unavailable", "output", &reason);
+                }
+            }
+            None => issue(
+                &mut plan,
+                "output-required",
+                "output",
+                "Select an absolute local output path with an existing parent.",
+            ),
+        }
+        if !request
+            .output
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".paf.exe")
+        {
+            issue(
+                &mut plan,
+                "output-extension",
+                "output",
+                "Portable installer output must end in .paf.exe.",
+            );
+        }
     }
     if let Some(text) = &request.launcher_ini {
-        match config(text) {
+        match build::checked_literal_ini(text)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                if !text.is_ascii() {
+                    return Err("The current PAL adapter needs ASCII Launcher.ini.".into());
+                }
+                config(text)
+            }) {
             Ok(hash) => plan.launcher_ini_sha256 = Some(hash),
             Err(reason) => issue(&mut plan, "launcher-config-invalid", "launcherIni", &reason),
         }
     }
     if let Some(text) = &request.installer_ini {
-        match config(text) {
+        match build::checked_literal_ini(text)
+            .map_err(|e| e.to_string())
+            .and_then(|()| config(text))
+        {
             Ok(hash) => plan.installer_ini_sha256 = Some(hash),
             Err(reason) => issue(
                 &mut plan,
@@ -247,16 +297,18 @@ pub fn plan_portable(request: &PortableRequest) -> PortablePlan {
             AssetKind::Icon,
         );
     }
-    if let Some(root) = &request.toolchain_directory {
-        if let Err(reason) = plain_local(root, true) {
-            issue(
-                &mut plan,
-                "toolchain-location-unavailable",
-                "toolchainDirectory",
-                &reason,
-            );
-        } else if request.installer_toolchain.is_none() {
-            issue(&mut plan, "toolchain-pins-required", "toolchainDirectory", "A selected tool directory is not a verified compiler closure. Supply reviewed archive and file pins before execution.");
+    if check_tools {
+        if let Some(root) = &request.toolchain_directory {
+            if let Err(reason) = plain_local(root, true) {
+                issue(
+                    &mut plan,
+                    "toolchain-location-unavailable",
+                    "toolchainDirectory",
+                    &reason,
+                );
+            } else if request.installer_toolchain.is_none() {
+                issue(&mut plan, "toolchain-pins-required", "toolchainDirectory", "A selected tool directory is not a verified compiler closure. Supply reviewed archive and file pins before execution.");
+            }
         }
     }
     let mut sizes = BTreeSet::new();
@@ -286,6 +338,9 @@ pub fn plan_portable(request: &PortableRequest) -> PortablePlan {
             "Other/Source/PortableApps.comInstaller.bmp",
             AssetKind::LeftPane,
         );
+    }
+    if !check_tools {
+        return plan;
     }
     plan.readiness.installer_closure_verified =
         verify_toolchain(&mut plan, request.installer_toolchain.as_ref(), false);

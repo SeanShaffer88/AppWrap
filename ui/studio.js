@@ -14,15 +14,67 @@
     complete: 'Build complete',
   };
   const studio = {
-    step: 'package', mode: 'basic', analysis: null, environment: null,
+    step: 'package', mode: 'advanced', advancedStage: 'files', wizardStage: 'files', analysis: null, environment: null,
     sourceScan: null, currentReceipt: null, receiptPath: '', receipts: [],
     templates: [], log: [], unlistenBuild: null, quality: null, initialized: false,
   };
 
   const stepTitles = { package: 'Project', configure: 'Files', review: 'Build & Test', build: 'Build & Test' };
   const blockingSteps = ['package', 'configure', 'review'];
-  const wizardOrder = ['package', 'files', 'options', 'window', 'welcome', 'shortcuts', 'uninstaller', 'portableapps', 'build'];
-  const wizardTitles = { package: 'Project', files: 'Files', options: 'Installation Options', window: 'Appearance', welcome: 'Welcome & Text Pages', shortcuts: 'Shortcuts', uninstaller: 'Uninstaller', build: 'Build & Test', portableapps: 'PortableApps' };
+  const wizardOrder = ['package', 'files', 'shortcuts', 'registry', 'uninstaller', 'options', 'portableapps', 'build'];
+  const wizardTitles = { package: 'Project', files: 'Files', options: 'Installer Options', window: 'Appearance', welcome: 'Wizard Texts', shortcuts: 'Shortcuts', registry: 'Registry/Config', uninstaller: 'Uninstall', build: 'Build', portableapps: 'PortableApps' };
+
+  const advancedSections = {
+    files: { label: 'Files', pages: [['files', 'Files']] },
+    welcome: { label: 'Wizard Texts', pages: [['welcome', 'Wizard Texts']] },
+    window: { label: 'Window', pages: [['window', 'Window']] },
+    options: { label: 'Options', pages: [['options', 'Installation'], ['package', 'Project Definition'], ['shortcuts', 'Shortcuts'], ['registry', 'Registry/Config']] },
+    uninstaller: { label: 'Uninstaller', pages: [['uninstaller', 'Uninstaller']] },
+    portableapps: { label: 'PortableApps.com', pages: [['portableapps', 'PortableApps.com']] },
+    build: { label: 'Build', pages: [['build', 'Build & Test']] },
+  };
+  const wizardStartupKey = 'appwrap.skipSetupWizardOnLaunch';
+  const wizardNewKey = 'appwrap.openSetupWizardOnNew';
+
+  function advancedSectionFor(page) {
+    return Object.keys(advancedSections).find((id) => advancedSections[id].pages.some(([name]) => name === page));
+  }
+  function updateAdvancedSection(page) {
+    if (studio.mode !== 'advanced') return;
+    const section = advancedSectionFor(page);
+    if (!section) return;
+    studio.advancedStage = page;
+    document.body.dataset.studioSection = section;
+    const { label, pages } = advancedSections[section];
+    $('studio-section-title').textContent = label;
+    document.querySelectorAll('.studio-rail-button[data-studio-section]').forEach((button) => {
+      if (button.dataset.studioSection === section) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+    const group = $('studio-section-options');
+    // Keep the active control alive while moving between pages of one section.
+    if (group.dataset.section !== section) {
+      group.dataset.section = section;
+      group.replaceChildren();
+      if (pages.length > 1) {
+        for (const [name, title] of pages) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'button secondary small';
+          button.dataset.studioPage = name;
+          button.textContent = title;
+          button.setAttribute('aria-controls', name + '-step');
+          button.addEventListener('click', () => requestTab(name));
+          group.append(button);
+        }
+      }
+    }
+    group.querySelectorAll('[data-studio-page]').forEach((button) => {
+      if (button.dataset.studioPage === page) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    });
+  }
+
   const versionPattern = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
   const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
   // Rust dialogs return verbatim Windows paths (\\?\E:\… style prefixes).
@@ -142,15 +194,16 @@
     output: 'output-path', 'signing-key': 'signing-key',
   };
   const stageHelp = {
-    package: 'Next, choose your app files.',
-    files: 'Next, review the installation folder.',
+    package: 'Next, choose the files to include.',
+    files: 'Choose the folder that holds the files you want to package.',
     options: 'Optional. Keep the defaults for a current-user install.',
     window: 'Optional. Choose artwork or keep the default design.',
     welcome: 'Optional. Add welcome text or a license.',
     shortcuts: 'Optional. Review shortcut destinations.',
+    registry: 'Optional. Review configuration declarations, or continue without changes.',
     uninstaller: 'Review what uninstall removes and what it keeps.',
     portableapps: 'Optional for Setup. Select PAF or Both to include it.',
-    build: 'Run checks, then build when ready.',
+    build: 'Review is the default. AppWrap does not build automatically.',
   };
   function missingPortableField() {
     if (!studio.portableMode || studio.portableMode === 'setup') return null;
@@ -171,11 +224,248 @@
     field?.scrollIntoView({ block: 'nearest' });
     toast(`Finish ${stepTitles[step]} first — ${missing.label}.`, true);
   }
+  function stageQuickStarter(scan) {
+    const files = visibleSourceFiles();
+    const executables = files.map(file => file.source).filter(source => /\.exe$/i.test(source));
+    if (executables.length > 256) {
+      toast('This folder contains too many apps. Choose a smaller folder.', true);
+      return false;
+    }
+    const ordinary = executables.filter(source => !/^(?:unins\d*|uninstall(?:er)?|setup|installer|update(?:r)?|crashpad_handler|helper)\.exe$/i.test(source.split(/[\\/]/).pop()));
+    const launch = ordinary.length === 1 ? ordinary[0] : '';
+    const folder = displayPath(scan.root);
+    const identity = JSON.stringify([folder, files.map(file => file.source)]);
+    if (wizard.pending?.identity !== identity) {
+      const guessed = (launch ? launch.split(/[\\/]/).pop().replace(/\.exe$/i, '') : folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()) || '';
+      $('quick-name').value = guessed.includes(':') ? '' : guessed.slice(0, 120);
+      $('quick-publisher').value = ''; $('quick-description').value = ''; $('quick-version').value = '1.0.0';
+      const select = $('quick-launch');
+      select.replaceChildren();
+      if (executables.length > 1 && !launch) select.add(new Option('Choose which app to open…', ''));
+      for (const source of executables) select.add(new Option(source, source));
+      select.add(new Option('Do not launch an app', '__none__'));
+      select.value = launch || (executables.length > 1 ? '' : '__none__');
+      $('quick-desktop').checked = true; $('quick-menu').checked = true;
+    }
+    wizard.pending = {scan: {...scan, root: folder, files, totalBytes: files.reduce((sum, file) => sum + (Number(file.size) || 0), 0)}, originalScan: scan, identity, executables};
+    $('quick-details-error').hidden = true;
+    updateQuickLaunch();
+    return true;
+  }
+
+  function updateQuickLaunch() {
+    const chosen = $('quick-launch').value;
+    for (const id of ['quick-desktop', 'quick-menu']) {
+      const option = $(id);
+      option.disabled = !chosen || chosen === '__none__';
+      option.closest('label').hidden = option.disabled;
+    }
+  }
+
+  async function acceptQuickDetails() {
+    const pending = wizard.pending;
+    if (!pending || wizard.validating) return false;
+    const [name, publisher, description, value] = ['quick-name', 'quick-publisher', 'quick-description', 'quick-launch'].map(id => $(id).value.trim());
+    const version = $('quick-version').value.trim();
+    const field = !name ? ['quick-name', 'Enter the app name.'] : !publisher ? ['quick-publisher', 'Enter your name or organization.'] :
+      !versionPattern.test(version) ? ['quick-version', 'Enter a version like 1.0.0.'] :
+      !description ? ['quick-description', 'Describe your app in one short sentence.'] :
+      !value ? ['quick-launch', 'Choose which app to open, or choose not to launch one.'] : null;
+    const error = $('quick-details-error');
+    error.hidden = true;
+    if (field) { error.textContent = field[1]; error.hidden = false; $(field[0]).focus(); return false; }
+    const launch = value === '__none__' ? null : value;
+    if (launch && !pending.executables.includes(launch)) return false;
+    const id = name.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'application';
+    const manifest = {
+      schema_version: 1,
+      package: {id, name, publisher, description, version, ...(launch ? {main_executable: launch} : {})},
+      install: {default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', architectures: ['x64'], launch_after_install: Boolean(launch),
+        shortcuts: launch ? [['start_menu', $('quick-menu').checked], ['desktop', $('quick-desktop').checked]].filter(([, on]) => on).map(([location]) => ({name,target: '{app}\\' + launch,location})) : []},
+      components: [{id: 'core', name, required: true, default: true}],
+      files: pending.scan.files.map(file => ({source: file.source, destination: '{app}\\' + file.source, component: 'core'})),
+      update: {enabled: false, automatic_check: false},
+    };
+    const text = JSON.stringify(manifest, null, 2) + '\n';
+    if (new TextEncoder().encode(text).length > 4 * 1024 * 1024) {
+      error.textContent = 'This folder has too many files for one project. Choose a smaller folder.';
+      error.hidden = false; return false;
+    }
+    wizard.validating = true;
+    $('wizard-next').disabled = true;
+    try {
+      const validated = await invoke('validate_manifest', {manifestText: text, format: 'json'});
+      if (!quickActive() || wizard.pending !== pending || studio.currentStage !== 'package' || !hasUntouchedStarter()) return false;
+      applyFolderDraft(pending.scan, text, validated);
+      studio.sourceScan = pending.originalScan;
+      updateScanSelection();
+      wizard.pending = null;
+      return true;
+    } catch (e) {
+      if (quickActive() && wizard.pending === pending) {
+        error.textContent = 'Could not use these app details. ' + errorMessage(e);
+        error.hidden = false;
+      }
+      return false;
+    } finally { wizard.validating = false; $('wizard-next').disabled = false; }
+  }
+
+  async function refreshQuickReview() {
+    if (!quickActive() || studio.currentStage !== 'build') return;
+    const generation = ++wizard.reviewGeneration;
+    const form = compileRequest();
+    const signature = JSON.stringify(form);
+    const current = () => quickActive() && studio.currentStage === 'build' && generation === wizard.reviewGeneration && signature === JSON.stringify(compileRequest());
+    wizard.reviewSignature = '';
+    $('quick-review-name').textContent = $('package-name').value.trim() + ' ' + $('package-version').value.trim();
+    $('quick-review-files').textContent = plural(state.manifest?.files?.length || 0, 'file') + ' in this installer.';
+    const manifest = state.manifest;
+    const scope = scopeValue(manifest?.install?.default_scope);
+    const audience = scope === 'per_machine' ? 'All users (administrator access required)' : 'Current Windows user';
+    $('quick-review-destination').textContent = manifest?.package ?
+      audience + ' · Default folder: ' + defaultInstallDirectory(manifest, scope) : audience;
+    $('quick-review-output').textContent = form.output || 'No location selected.';
+    $('quick-review-key').textContent = form.signingKey ? 'A local key is selected.' : 'Create a key to check the installer’s contents. It stays on this computer.';
+    $('quick-review-state').textContent = 'Checking the installer settings…';
+    $('quick-review-issues').replaceChildren();
+    $('wizard-build').disabled = true;
+    try {
+      const analysis = await invoke('analyze_package', {request: {...form, overwrite: false}});
+      if (!current()) return;
+      const blocked = analysis.issues.filter(item => item.severity === 'error' || item.code === 'output-exists');
+      const local = new Set(['configure.output','configure.signingKey','configure.overwrite']);
+      for (const item of analysis.issues.filter(item => blocked.includes(item) || item.severity === 'warning')) {
+        const line = document.createElement('li');
+        line.textContent = item.message;
+        if (blocked.includes(item) && !local.has(item.setting)) {
+          const button = document.createElement('button');
+          button.type = 'button'; button.className = 'button ghost small'; button.textContent = 'Open this setting';
+          button.addEventListener('click', () => { closeSetupWizard(); if (!wizard.active) fixSetting(item.setting); });
+          line.append(' ', button);
+        } else if (item.code === 'output-exists') { line.append(' Choose a different filename to keep the existing installer.'); }
+        $('quick-review-issues').append(line);
+      }
+      if (blocked.some(item => item.setting === 'configure.signingKey')) $('quick-review-key').textContent = 'Create a local key or choose a valid existing one.';
+      const ready = Boolean(form.output && form.signingKey && !blocked.length);
+      $('quick-review-state').textContent = ready ? 'Ready to build.' : 'Fix the items above before building.';
+      $('wizard-build').disabled = !ready;
+      if (ready) wizard.reviewSignature = signature;
+    } catch (e) {
+      if (current()) $('quick-review-state').textContent = 'Cannot review the installer. ' + errorMessage(e);
+    }
+  }
+
+
+  function quickActive() { return wizard.guided && wizard.flow === 'quick'; }
+
+  async function renderRegistryConfig() {
+    const host = $('registry-config-summary');
+    const { text, format, result } = editorManifest();
+    const token = Symbol();
+    studio.registryReviewToken = token;
+    host.textContent = 'Checking project declarations…';
+    const current = () => studio.registryReviewToken === token && $('manifest-editor').value === text && $('manifest-format').value === format;
+    try {
+      const definition = await result;
+      if (!current()) return;
+      const groups = [
+        ['Registry values', definition.registry, row => [row.hive, row.path, row.name || '(default value)'].join(' / ')],
+        ['Environment variables', definition.environment, row => row.name],
+        ['File associations', definition.associations, row => row.extension],
+        ['Services', definition.services, row => row.name || row.id],
+        ['Firewall rules', definition.firewall, row => row.name || row.id],
+      ];
+      const list = document.createElement('dl');
+      list.className = 'info-rows';
+      for (const [label, rows, describe] of groups) {
+        const entries = Array.isArray(rows) ? rows : [];
+        const line = document.createElement('div');
+        const heading = document.createElement('dt');
+        heading.textContent = label;
+        const detail = document.createElement('dd');
+        const first = entries.slice(0, 5).map(describe).join('; ');
+        detail.textContent = !entries.length ? 'None declared' :
+          entries.length + ' declared: ' + first + (entries.length > 5 ? ' (more in package definition)' : '');
+        line.append(heading, detail);
+        list.append(line);
+      }
+      host.replaceChildren(list);
+    } catch (error) {
+      if (current()) host.textContent = 'Cannot review declarations until the definition is valid. ' + errorMessage(error);
+    }
+  }
+  function editRegistryConfig() {
+    if (state.busy || $('modal-root').firstElementChild) return;
+    const original = $('manifest-editor').value;
+    const format = $('manifest-format').value;
+    const close = openModal('Edit Package Configuration',
+      '<div class="panel"><p class="help">Edit the current ' + escapeHtml(format.toUpperCase()) +
+      ' definition. This validates and updates the project, not your PC’s registry. The installer still enforces its own trust and scope checks.</p>' +
+      '<label class="field-label" for="registry-config-source">Package definition<textarea id="registry-config-source" rows="14" spellcheck="false"></textarea></label>' +
+      '<p class="help" id="registry-config-error" role="alert"></p></div>' +
+      '<div class="modal-actions"><button id="registry-config-cancel" class="button secondary" type="button">Cancel</button>' +
+      '<button id="registry-config-apply" class="button primary" type="button">Validate and Apply</button></div>');
+    const source = $('registry-config-source');
+    const apply = $('registry-config-apply');
+    const error = $('registry-config-error');
+    source.value = original;
+    $('registry-config-cancel').addEventListener('click', close);
+    apply.addEventListener('click', async () => {
+      const text = source.value;
+      if (text === original) { close(); return; }
+      if (new TextEncoder().encode(text).length > 4 * 1024 * 1024) {
+        error.textContent = 'The definition exceeds the 4 MiB limit.'; return;
+      }
+      error.textContent = '';
+      apply.disabled = true;
+      source.readOnly = true;
+      try {
+        const manifest = await invoke('validate_manifest', { manifestText: text, format });
+        if (!source.isConnected) return;
+        if (state.busy || $('manifest-editor').value !== original || $('manifest-format').value !== format) {
+          error.textContent = 'The project changed while you were editing. Cancel and reopen this editor. Nothing was applied.';
+          return;
+        }
+        $('manifest-editor').value = text;
+        state.manifest = manifest;
+        state.fileBodies = {};
+        state.virtualPreview = buildVirtualPreview(manifest, text, format);
+        syncVisualFromEditor(); syncInstallFields(); renderPreview(); markUnsaved();
+        close();
+        void renderRegistryConfig();
+      } catch (failure) {
+        if (source.isConnected) error.textContent = errorMessage(failure);
+      } finally {
+        if (source.isConnected) { apply.disabled = false; source.readOnly = false; }
+      }
+    });
+    source.focus();
+  }
+  function wizardStages() { return quickActive() ? ['files', 'package', 'build'] : wizardOrder; }
+  function fullOptionalStage(name) {
+    return wizard.guided && !quickActive() && ['window', 'welcome'].includes(name);
+  }
+  function fullStarterSource() {
+    if (!wizard.guided || quickActive() || !wizard.fullStarter || window.AppWrapProject?.state?.path ||
+        $('manifest-format').value !== 'toml') return false;
+    const original = wizard.fullStarter;
+    const current = $('manifest-editor').value;
+    if (current === original) return true;
+    // A hand-edited file or directive must never be replaced as sample data.
+    const fields = ['id', 'name', 'version', 'description', 'publisher', 'copyright', 'homepage'];
+    const projectOnly = fields.reduce((text, key) => writePackageField(text, key, readPackageField(current, key)), original);
+    return current === projectOnly;
+  }
+  function wizardTitle(name) { return (quickActive() && {files: 'Choose Files', package: 'Name Your App', build: 'Review and Build'}[name]) || wizardTitles[name]; }
   function updateGuidance() {
     if (studio.mode !== 'basic') return;
     const name = studio.currentStage || 'package';
+    if (quickActive()) {
+      $('wizard-guidance').textContent = ({files: 'Start with the folder that contains your app.', package: 'These details appear in your installer.', build: 'Build only when you are ready.'})[name] || '';
+      return;
+    }
     const paf = studio.portableMode === 'paf';
-    const step = name === 'package' ? 'package' : name === 'files' && !paf ? 'configure' : null;
+    const step = name === 'package' ? 'package' : null;
     const missing = step && stepStatus(step).missing[0];
     let hint = stageHelp[name];
     if (missing?.id === 'valid') hint = 'Select Validate to check your app details.';
@@ -185,10 +475,6 @@
     else if (name === 'portableapps' && studio.portableMode && studio.portableMode !== 'setup') {
       const field = missingPortableField();
       hint = field ? `Required. Please ${field[1]}.` : 'Check offline readiness before building.';
-    } else if (name === 'build') {
-      if (paf) hint = 'Build the selected portable package.';
-      else if (reviewReady()) hint = 'Review passed. Build when ready.';
-      else if (studio.analysis) hint = 'Fix the blocking review items before building.';
     }
     if ($('wizard-guidance').textContent !== hint) $('wizard-guidance').textContent = hint;
   }
@@ -196,33 +482,57 @@
     return studio.portableMode === 'both' ? 'Build both' : studio.portableMode === 'paf' ? 'Build PAF' : 'Build installer';
   }
   function syncWizardFooter(name) {
-    const index = wizardOrder.indexOf(name);
-    if (index === -1) return;
+    const order = wizardStages();
     studio.currentStage = name;
+    const optional = fullOptionalStage(name);
+    const index = order.indexOf(optional ? 'options' : name);
+    if (index === -1) return;
+    const finishStage = name === 'build';
+    const quick = quickActive();
+    const starter = quick && name === 'package' && Boolean(wizard.pending);
+    $('setup-wizard-output').hidden = quick || !['portableapps', 'build'].includes(name);
+    $('setup-wizard-pages').hidden = finishStage || starter;
+    $('setup-wizard-finish').hidden = !finishStage || quick;
+    $('wizard-quick-details').hidden = !starter;
+    $('wizard-quick-review').hidden = !quick || !finishStage;
+    $('setup-wizard-preview').hidden = quick ? !finishStage : !['window', 'welcome', 'options', 'shortcuts'].includes(name);
+    if (quick && finishStage) void refreshQuickReview();
     const position = $('wizard-position');
-    if (position) position.textContent = `Stage ${index + 1} of ${wizardOrder.length} — ${wizardTitles[name]}`;
+    if (position) position.textContent = optional ? 'Optional: ' + wizardTitle(name) : `Stage ${index + 1} of ${order.length} — ${wizardTitle(name)}`;
     const back = $('wizard-back');
-    if (back) back.disabled = index === 0;
+    if (back) back.disabled = index === 0 && !wizard.active;
     const next = $('wizard-next');
     const buildButton = $('wizard-build');
     const isBuild = name === 'build';
-    if (next) { next.hidden = isBuild; next.disabled = index === wizardOrder.length - 1; }
-    if (buildButton) {
-      buildButton.hidden = !isBuild;
-      buildButton.textContent = outputAction();
-    }
+    if (next) { next.hidden = isBuild; next.disabled = index === order.length - 1; }
+    $('wizard-review-advanced').hidden = !isBuild;
+    if (buildButton) { buildButton.hidden = !isBuild; if (!quick) buildButton.disabled = false; }
     updateGuidance();
   }
   function activateTab(name, { focusTab = false } = {}) {
+    if (studio.mode === 'basic') studio.wizardStage = name;
+    updateAdvancedSection(name);
     for (const tab of document.querySelectorAll('.wizard-step[data-tab]')) {
       const selected = tab.dataset.tab === name;
       tab.classList.toggle('active', selected);
       tab.setAttribute('aria-selected', String(selected));
-      if (selected && focusTab) tab.focus();
+      if (selected && focusTab && studio.mode === 'basic') tab.focus();
     }
-    for (const page of document.querySelectorAll('.tab-page')) page.hidden = page.id !== `${name}-step`;
+    for (const page of document.querySelectorAll('.tab-page')) {
+      page.hidden = page.id !== `${name}-step`;
+      page.setAttribute('aria-labelledby', studio.mode === 'advanced' ? 'studio-section-title' : 'setup-wizard-stage-title');
+    }
+    if (studio.mode === 'basic' && wizard.guided) {
+      $('setup-wizard-stage-title').textContent = wizardTitle(name);
+      $('setup-wizard-pages').scrollTop = 0;
+      if (focusTab && name !== 'build') $('setup-wizard-stage-title').focus();
+    }
+    if (focusTab && studio.mode === 'advanced') $('studio-section-title').focus();
+    if (name === 'files') $('include-files').hidden = fullStarterSource();
     if (name === 'shortcuts') renderDeclaredShortcuts();
+    if (name === 'registry') void renderRegistryConfig();
     syncWizardFooter(name);
+    if (focusTab && name === 'build' && studio.mode === 'basic' && wizard.guided) $('wizard-review-advanced').focus();
   }
   function activateSubtab(name) {
     for (const tab of document.querySelectorAll('.subtab[data-subtab]')) {
@@ -235,7 +545,7 @@
   function tabLocked(name) {
     if (studio.mode !== 'basic') return null;
     const earliest = earliestIncompleteIndex();
-    if (earliest === 0 && (name === 'files' || name === 'build')) return 'package';
+    if (earliest === 0 && name === 'build') return 'package';
     if (earliest === 1 && name === 'build' && studio.portableMode !== 'paf') return 'configure';
     return null;
   }
@@ -250,6 +560,7 @@
       return;
     }
     activateTab(name, { focusTab });
+    if (name === 'files' && studio.mode === 'advanced') syncSourceTreeFromManifest();
     const step = name === 'package' ? 'package' : name === 'build' ? 'review' : 'configure';
     studio.step = state.studioStep = step;
     if (step === 'review' && studio.portableMode !== 'paf') refreshReview();
@@ -294,6 +605,7 @@
   function refreshGuide() {
     const basic = studio.mode === 'basic';
     updateGuidance();
+    if (studio.mode === 'advanced' && studio.currentStage === 'files') syncSourceTreeFromManifest();
     const earliest = earliestIncompleteIndex();
     document.querySelectorAll('.step-guide[data-guide-panel]').forEach((panel) => {
       const name = panel.dataset.guidePanel;
@@ -324,7 +636,7 @@
     }
     const lockedTabs = new Set();
     if (basic && earliest !== -1) {
-      if (earliest === 0) { lockedTabs.add('files'); lockedTabs.add('build'); }
+      if (earliest === 0) lockedTabs.add('build');
       else if (earliest === 1 && studio.portableMode !== 'paf') lockedTabs.add('build');
     }
     document.querySelectorAll('.wizard-step[data-tab]').forEach((node) => {
@@ -334,7 +646,7 @@
     });
   }
   function requestBuild() {
-    if (state.busy || $('modal-root')?.firstElementChild) return;
+    if (wizard.active || state.busy || $('modal-root')?.firstElementChild) return;
     const portable = studio.portableMode === 'paf' || studio.portableMode === 'both';
     if (studio.mode === 'basic') {
       const blocked = tabLocked('build');
@@ -351,57 +663,168 @@
     if (studio.mode === 'expert' || reviewReady()) { build(); return; }
     go('review');
   }
-  function setMode(mode, persist = true) {
-    studio.mode = mode === 'expert' ? 'expert' : 'basic';
+
+  function setMode(mode) {
+    const priorView = document.body.dataset.modeLevel;
+    if (priorView === 'advanced' && mode !== 'advanced') {
+      studio.advancedSigningOpen = $('signing-details').open;
+    }
+    studio.mode = ['basic', 'advanced', 'expert'].includes(mode) ? mode : 'advanced';
     const expert = studio.mode === 'expert';
+    const advanced = studio.mode === 'advanced';
     document.body.dataset.modeLevel = studio.mode;
     ideApplyMode(expert);
-    $('studio-mode-toggle').setAttribute('aria-checked', String(expert));
-    $('mode-toggle-basic').classList.toggle('active', !expert);
-    $('mode-toggle-expert').classList.toggle('active', expert);
-    $('mode-toggle-basic').setAttribute('aria-checked', String(!expert));
-    $('mode-toggle-expert').setAttribute('aria-checked', String(expert));
-    document.querySelectorAll('.expert-only').forEach((node) => { node.open = expert; });
+    $('studio-rail').hidden = expert;
+    $('studio-section-header').hidden = expert;
+    document.querySelector('.wizard-nav').hidden = true;
+    document.querySelector('.wizard-footer').hidden = studio.mode !== 'basic';
+    $('studio-view-label').textContent = expert ? 'Expert Pipeline' : 'Advanced';
+    $('toolbar-wizard').hidden = false;
+    for (const name of ['basic', 'advanced', 'expert']) {
+      const active = name === studio.mode;
+      $('mode-toggle-' + name).classList.toggle('active', active);
+      $('mode-toggle-' + name).setAttribute('aria-checked', String(active));
+    }
     if (expert && studio.step === 'package') setEditorMode('code');
-    if (!expert && persist) {
+    if (advanced) {
+      if (priorView !== 'advanced') $('signing-details').open = studio.advancedSigningOpen ?? false;
+      requestTab(studio.advancedStage || 'files');
+    } else if (!expert) {
+      $('signing-details').open = true;
       $('header-build-label').textContent = outputAction();
       setEditorMode('visual');
-      syncWizardFooter(studio.currentStage || 'package');
+      activateTab(studio.wizardStage || wizardOrder[0]);
     }
-    if (persist) storageSet('appwrap.studioMode', studio.mode);
     refreshGuide();
   }
-  function firstRun() {
-    if (storageGet('appwrap.studioMode')) return;
-    const root = $('modal-root');
-    root.innerHTML = `<div class="first-run-backdrop"><section class="first-run" role="dialog" aria-modal="true" aria-labelledby="first-run-title" aria-describedby="first-run-description">
-      <div class="first-run-header"><img src="icons/128x128.png" alt="" width="52" height="52" /><div><p class="eyebrow">Welcome to AppWrap</p><h2 id="first-run-title">How would you like to work?</h2></div></div>
-      <p id="first-run-description">Choose a starting point. You can switch anytime from View.</p>
-      <div class="mode-cards">
-        <label class="mode-card"><input type="radio" name="first-mode" value="basic" checked /><strong>Basic</strong><span>Follow one step at a time. AppWrap shows what to fill in next.</span><small>Recommended</small></label>
-        <label class="mode-card"><input type="radio" name="first-mode" value="expert" /><strong>Expert</strong><span>Edit the package code, preview the installer and track each build stage.</span><small>Full workspace</small></label>
-      </div>
-      <div class="callout"><strong>Your files stay on this computer.</strong><p>Windows Setup uses a local key you can create in AppWrap. No certificate needed.</p></div>
-      <div class="first-run-footer"><span class="help">No account or network connection required.</span><button id="finish-first-run" class="button primary" type="button">Open Installer Studio</button></div>
-    </section></div>`;
-    const selected = () => root.querySelector('input[name="first-mode"]:checked')?.value || 'basic';
-    $('finish-first-run').addEventListener('click', () => {
-      const mode = selected();
-      setMode(mode);
-      root.innerHTML = '';
-      if (mode === 'expert') document.querySelector('.ide-tab.active')?.focus();
-      else $('package-name').focus();
-      toast(mode === 'expert' ? 'Expert mode is ready.' : 'Basic mode is ready.');
-    });
-    root.querySelector('input[name="first-mode"]')?.focus();
-    root.onkeydown = (event) => {
-      if (event.key !== 'Tab') return;
-      const focusable = [...root.querySelectorAll('button, input, [tabindex="0"]')].filter((node) => !node.disabled);
-      const first = focusable[0], last = focusable.at(-1);
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    };
+
+  // Move the live controls, never duplicate the editable project state.
+  // The modal owns keyboard focus while Advanced remains visible behind it.
+  const wizard = { moves: [], active: false, guided: false, visit: 0, flow: 'quick', pending: null, reviewGeneration: 0, reviewSignature: '' };
+  function moveIntoWizard(el, destination) {
+    const anchor = document.createComment('Setup Wizard control');
+    el.before(anchor);
+    wizard.moves.push({ el, anchor });
+    destination.append(el);
   }
+  function enterWizardPages(full = false) {
+    attachWizardPages();
+    wizard.flow = full || (studio.portableMode || 'setup') !== 'setup' ? 'detailed' : 'quick';
+    studio.wizardStage = wizard.flow === 'quick' ? 'files' : 'package';
+    if (wizard.flow === 'detailed' && hasUntouchedStarter()) wizard.fullStarter = $('manifest-editor').value;
+    $('setup-wizard').dataset.flow = wizard.flow;
+    $('setup-wizard').toggleAttribute('data-new-folder', wizard.flow === 'quick' && hasUntouchedStarter());
+    wizard.pending = null;
+    wizard.guided = true;
+    wizard.visit++;
+    $('setup-wizard-intro').hidden = true;
+    $('setup-wizard-main').hidden = false;
+    setMode('basic');
+    $('setup-wizard-stage-title').focus();
+    if ($('source-root').value.trim() && !studio.sourceScan) void scanSource(true);
+  }
+  function showWizardIntro() {
+    wizard.guided = false;
+    restoreEditorPages();
+    setMode('advanced');
+    $('setup-wizard-main').hidden = true;
+    $('setup-wizard-intro').hidden = false;
+    $('welcome-start').focus();
+  }
+  function closeSetupWizard() {
+    if (!wizard.active) return;
+    if (state.busy || $('modal-root').firstElementChild) {
+      toast('Finish the current task or dialog before closing Setup Wizard.');
+      return;
+    }
+    const dialog = $('setup-wizard');
+    dialog.close();
+    restoreEditorPages();
+    wizard.active = false;
+    wizard.guided = false;
+    wizard.pending = null;
+    wizard.fullStarter = null;
+    wizard.reviewGeneration++;
+    setMode('advanced');
+    if (wizard.originalEditor) setEditorMode(wizard.originalEditor);
+    if (wizard.trigger?.isConnected && !wizard.trigger.closest('[hidden]')) wizard.trigger.focus();
+    else if (wizard.trigger?.closest('#menu-view')) $('menu-view-button').focus();
+    else $('studio-section-title').focus();
+  }
+  function restoreEditorPages() {
+    for (const { el, anchor } of wizard.moves.splice(0).reverse()) anchor.replaceWith(el);
+    $('studio-wizard-background')?.remove();
+    delete document.body.dataset.setupWizard;
+  }
+  function attachWizardPages() {
+    if (wizard.moves.length) return;
+    const body = document.querySelector('#compiler-view .wizard-body');
+    const pages = body.querySelector('.tab-pages');
+    // Advanced retains its real header and navigation. Its non-interactive
+    // background keeps the last section visible while the live form is in Setup.
+    const background = document.createElement('div');
+    background.id = 'studio-wizard-background';
+    background.className = 'tab-pages wizard-background';
+    background.inert = true;
+    background.setAttribute('aria-hidden', 'true');
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+    const title = document.createElement('h3');
+    title.textContent = $('package-name').value ? 'Project: ' + $('package-name').value : 'New project';
+    panel.append(title);
+    background.append(panel);
+    pages.before(background);
+    document.body.dataset.setupWizard = 'open';
+    moveIntoWizard(pages, $('setup-wizard-pages'));
+    moveIntoWizard(document.querySelector('.output-bar'), $('setup-wizard-output'));
+    moveIntoWizard(document.querySelector('.wizard-footer'), $('setup-wizard-main'));
+    moveIntoWizard($('modal-root'), $('setup-wizard'));
+    moveIntoWizard($('toast'), $('wizard-message-slot'));
+  }
+
+  function showSetupWizard(event) {
+    if (wizard.active || state.busy || $('modal-root').firstElementChild) return;
+    wizard.trigger = event?.currentTarget;
+    studio.wizardStage = wizardOrder[0];
+    wizard.originalEditor = $('toml-panel').hidden ? 'visual' : 'toml';
+    wizard.active = true;
+    $('wizard-skip-startup').checked = storageGet(wizardStartupKey, false) === true;
+    const dialog = $('setup-wizard');
+    showWizardIntro();
+    dialog.showModal();
+    $('welcome-start').focus();
+  }
+
+  function finishWizard(buildNow) {
+    if (!wizard.active || state.busy || $('modal-root').firstElementChild) return;
+    const quick = quickActive();
+    if (buildNow && quick && (wizard.reviewSignature !== JSON.stringify(compileRequest()) || $('wizard-build').disabled)) { void refreshQuickReview(); return; }
+    closeSetupWizard();
+    if (wizard.active) return;
+    if (buildNow && quick) { $('overwrite-output').checked = false; void build(); return; }
+    requestTab('build', { focusTab: true });
+    if (buildNow) requestBuild();
+  }
+
+  function previewForStage(trigger) {
+    const stage = studio.currentStage;
+    const selected = stage === 'welcome' ? $('wizard-pages').value :
+      stage === 'options' ? 'location' : stage === 'build' ? 'ready' : stage === 'shortcuts' ? 'finish' : 'welcome';
+    return setupPreview(selected === 'location' ? 'path' : selected, trigger);
+  }
+
+  async function rehearse() {
+    if (state.busy || $('modal-root').firstElementChild) return;
+    if (studio.mode === 'expert') {
+      ideActivateTab('rehearsal');
+    } else {
+      studio.step = state.studioStep = 'review';
+      activateTab('build');
+    }
+    await runSandbox();
+    $('sandbox-results').scrollIntoView({ block: 'nearest' });
+  }
+
   function tomlRange(text, section) {
     const lines = text.split(/\r?\n/);
     const start = lines.findIndex((line) => line.trim() === `[${section}]`);
@@ -526,10 +949,18 @@
       const document = JSON.parse(text || '{}');
       if (!document.components?.length) document.components = [{ id: component, name: 'Application', required: true, default: true }];
       const existing = new Map((document.files || []).map((file) => [file.source, file]));
-      document.files = withDest.map((file) => existing.get(file.source) || { source: file.source, destination: file.destination, component });
+      for (const file of withDest) {
+        if (!existing.has(file.source)) existing.set(file.source, { source: file.source, destination: file.destination, component });
+      }
+      document.files = [...existing.values()];
       $('manifest-editor').value = `${JSON.stringify(document, null, 2)}\n`;
     } else {
       const included = new Set((state.manifest?.files || []).map((file) => file.source));
+      // Avoid duplicate rows even when the latest validation is still pending.
+      for (const block of text.split(/^\s*\[\[files\]\]\s*$/m).slice(1)) {
+        const source = block.match(/^\s*source\s*=\s*("(?:[^"\\]|\\.)*")/m)?.[1];
+        if (source) { try { included.add(JSON.parse(source)); } catch { /* Rust validates TOML. */ } }
+      }
       const hasComponents = /^\s*\[\[components\]\]/m.test(text);
       if (!hasComponents) text += `\n\n[[components]]\nid = ${JSON.stringify(component)}\nname = "Application"\nrequired = true\ndefault = true\n`;
       for (const file of withDest) {
@@ -563,16 +994,66 @@
     }
     return root;
   }
+  function fileHasOverride(source, file) {
+    const normalize = (value) => String(value || '').replaceAll('/', '\\');
+    return Boolean(studio.fileEdits?.[source]) ||
+      Boolean(file?.destination && normalize(file.destination) !== normalize('{app}\\' + source));
+  }
+  function refreshFileMarkers() {
+    const files = new Map((state.manifest?.files || []).map((file) => [file.source, file]));
+    $('source-tree')?.querySelectorAll('.tree-file').forEach((row) => {
+      const source = row.dataset.source;
+      row.querySelector('.studio-file-custom').hidden = !fileHasOverride(source, files.get(source));
+      row.querySelector('.studio-file-unlisted').hidden = files.has(source);
+    });
+    const scan = studio.sourceScan;
+    const normalize = (path) => path.replaceAll('/', '\\').toLowerCase();
+    const present = new Set((scan?.files || []).map(({source}) => normalize(source)));
+    const missing = scan && !hasUntouchedStarter() && !fullStarterSource() ? [...files.keys()].filter(source => !present.has(normalize(source))) : [];
+    const note = $('source-missing-note');
+    note.hidden = !missing.length;
+    if (missing.length) {
+      const names = missing.slice(0, 3).join(', ') + (missing.length > 3 ? '…' : '');
+      note.textContent = 'Already included but not listed in this folder: ' + names +
+        '. Choose a folder that contains these files or update the file list in Options → Project Definition.';
+    }
+    const selected = studio.selectedFile;
+    $('file-custom-options').hidden = !selected || !fileHasOverride(selected, files.get(selected));
+  }
+  function syncSourceTreeFromManifest() {
+    if (studio.sourceScan || studio.manifestTreeFiles === state.manifest?.files) return;
+    renderSourceTree();
+  }
+  function visibleSourceFiles() {
+    const files = studio.sourceScan?.files || [];
+    return $('include-subfolders').checked ? files : files.filter((file) => pathParts(file).length === 1);
+  }
+  function updateScanSelection() {
+    const files = visibleSourceFiles();
+    $('include-files').disabled = !files.length;
+    $('include-files').hidden = fullStarterSource();
+    $('include-files').textContent = files.length ? 'Include Listed Files (' + files.length + ')' : 'Include Listed Files';
+    if (studio.sourceScan) {
+      const hidden = studio.sourceScan.files.length - files.length;
+      const count = plural(files.length, 'file');
+      $('source-summary').textContent = hidden ? count + ' listed; ' + plural(hidden, 'nested file') + ' hidden.' : files.length ? count + (quickActive() && hasUntouchedStarter() ? ' will be included.' : ' found locally.') : 'This folder contains no package files.';
+    }
+    renderSourceTree();
+  }
   function renderSourceTree() {
     const host = $('source-tree');
     if (!host) return;
-    const files = studio.sourceScan?.files || [];
+    const manifestFiles = studio.mode === 'advanced' && !studio.sourceScan && !hasUntouchedStarter() ? state.manifest?.files : undefined;
+    studio.manifestTreeFiles = manifestFiles;
+    const files = studio.sourceScan ? visibleSourceFiles() : manifestFiles || [];
     if (!files.length) {
-      host.innerHTML = '<p class="muted empty-note">Add a folder to see the app files here.</p>';
+      host.innerHTML = studio.sourceScan ? '<p class="muted empty-note">No files match the folder filter.</p>' : '<p class="muted empty-note">Add a folder to see the app files here.</p>';
       studio.selectedFile = null;
+      refreshFileMarkers();
       updateFileOptions();
       return;
     }
+    if (!files.some((file) => file.source === studio.selectedFile)) studio.selectedFile = null;
     const rows = [];
     const emit = (node, depth) => {
       const folders = [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0]));
@@ -585,12 +1066,13 @@
       }
       for (const file of fileNodes) {
         const selected = file.source === studio.selectedFile;
-        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span></button>`);
+        rows.push(`<button class="tree-row tree-file${selected ? ' selected' : ''}" type="button" role="treeitem" tabindex="-1" aria-selected="${selected}" data-depth="${depth}" data-source="${escapeHtml(file.source)}" style="--depth:${depth}"><svg class="tree-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="tb-page" d="M5 2h7l4 4v12H5z"/></svg><span class="tree-label">${escapeHtml(file.name)}</span><span class="studio-file-custom" hidden>Custom</span><span class="studio-file-unlisted" hidden>Not Included</span></button>`);
       }
     };
     emit(buildSourceTree(files), 0);
     host.innerHTML = rows.join('');
-    host.querySelector('.tree-row')?.setAttribute('tabindex', '0');
+    (host.querySelector('.tree-file.selected') || host.querySelector('.tree-row'))?.setAttribute('tabindex', '0');
+    updateFileOptions();
   }
   function selectTreeFile(source) {
     studio.selectedFile = source;
@@ -600,6 +1082,8 @@
       row.classList.toggle('selected', selected);
       row.setAttribute('aria-selected', String(selected));
     });
+    const current = [...host.querySelectorAll('.tree-file')].find(row => row.dataset.source === source);
+    if (current) host.querySelectorAll('.tree-row').forEach(row => { row.tabIndex = row === current ? 0 : -1; });
     updateFileOptions();
   }
   function rootLabel(root) {
@@ -608,12 +1092,21 @@
   }
   function updateFileOptions() {
     const source = studio.selectedFile;
-    const enable = Boolean(source);
-    for (const id of ['file-destination', 'file-name', 'file-role']) $(id).disabled = !enable;
-    $('file-options-empty').hidden = enable;
-    $('file-status').hidden = !enable;
-    if (!enable) { $('file-source-path').textContent = '—'; return; }
+    const selected = Boolean(source);
     const manifestFile = state.manifest?.files?.find((file) => file.source === source);
+    const fileSeen = studio.sourceScan?.files.some((file) => file.source === source);
+    $('file-options-empty').hidden = selected;
+    $('file-selection').hidden = !selected;
+    $('file-overrides').hidden = !manifestFile;
+    $('include-selected-file').hidden = !selected || Boolean(manifestFile) || !fileSeen;
+    $('file-status').hidden = !manifestFile;
+    for (const id of ['file-destination', 'file-name', 'file-role']) $(id).disabled = !manifestFile;
+    refreshFileMarkers();
+    if (!selected) { $('file-source-path').textContent = '-'; return; }
+    $('file-selected-name').textContent = source;
+    $('file-inclusion').textContent = manifestFile ? 'Included in this project.' : 'Not included. Add it before editing its install options.';
+    $('file-status').querySelector('span').textContent = fileSeen ? 'File found in the source scan.' : 'Declared in the package. Source not checked.';
+    if (!manifestFile) return;
     const base = source.split(/[\\/]/).pop();
     const destination = manifestFile?.destination || `{app}\\${source}`;
     const tokenMatch = destination.match(/^\{(app|localappdata|programdata|programfiles)\}/i);
@@ -630,15 +1123,15 @@
     const source = studio.selectedFile;
     if (!source) return;
     const edits = studio.fileEdits || (studio.fileEdits = {});
-    edits[source] = { ...(edits[source] || {}), destination: $('file-destination').value, name: $('file-name').value.trim() || source.split(/[\\/]/).pop(), role: $('file-role').value };
+    const fileEdit = { destination: $('file-destination').value, name: $('file-name').value.trim() || source.split(/[\\/]/).pop(), role: $('file-role').value };
     const included = state.manifest?.files?.find((file) => file.source === source);
     if (!included) { toast('Include this file before changing its installation options.', true); return; }
     const priorDestination = included.destination || `{app}\\${source}`;
-    const parent = priorDestination.replace(/[\\/][^\\/]*$/, '').replace(/^\{[^}]+\}/, edits[source].destination);
-    const destination = `${parent}\\${edits[source].name}`;
-    if (edits[source].role === 'main' && !/^\{app\}[\\/]/i.test(destination)) { toast('The main application must be installed inside the app folder.', true); return; }
+    const parent = priorDestination.replace(/[\\/][^\\/]*$/, '').replace(/^\{[^}]+\}/, fileEdit.destination);
+    const destination = `${parent}\\${fileEdit.name}`;
+    if (fileEdit.role === 'main' && !/^\{app\}[\\/]/i.test(destination)) { toast('The main application must be installed inside the app folder.', true); return; }
     const priorMain = priorDestination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\');
-    if (edits[source].role === 'support' && state.manifest?.package?.main_executable?.replaceAll('/', '\\') === priorMain) {
+    if (fileEdit.role === 'support' && state.manifest?.package?.main_executable?.replaceAll('/', '\\') === priorMain) {
       $('file-role').value = 'main'; toast('Choose another main application before changing this file to a support file.', true); return;
     }
     let manifestText = $('manifest-editor').value;
@@ -662,13 +1155,14 @@
         return row + tail;
       }).join('');
     }
+    edits[source] = fileEdit;
     $('manifest-editor').value = manifestText;
-    if (edits[source].role === 'main') {
+    if (fileEdit.role === 'main') {
       const text = $('manifest-editor').value;
       const name = destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\');
       const updated = writePackageField(text, 'main_executable', name);
       if (updated !== text) { $('manifest-editor').value = updated; syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); updatePreview(); }
-    } else if (edits[source].role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable.replaceAll('/', '\\') === destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\')) {
+    } else if (fileEdit.role === 'support' && state.manifest?.package?.main_executable && state.manifest.package.main_executable.replaceAll('/', '\\') === destination.replace(/^\{app\}[\\/]/i, '').replaceAll('/', '\\')) {
       $('file-role').value = 'main';
       toast('This file is the main app. Choose another main app first, then change this one.', true);
       return;
@@ -679,6 +1173,7 @@
     studio.fileEdits = {}; studio.sourceScan = null; studio.selectedFile = null;
     studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null; studio.reviewError = null;
     studio.predecessorReceipt = null;
+    resetBuildReport();
     setPortableConfiguration({});
     studio.workspace?.resetTimeline();
     state.fileBodies = {}; state.manifest = null; state.virtualPreview = null;
@@ -692,7 +1187,13 @@
     $('build-progress').value = 0;
     renderSourceTree(); updateFileOptions();
   }
-  const portableFields = { sourceRoot: 'paf-folder', appIcon: 'paf-icon', pngIcons: 'paf-png-icons', leftPane: 'paf-banner', installerIcon: 'paf-installer-icon', output: 'paf-output', launcherIni: 'paf-launcher-ini', installerIni: 'paf-installer-ini' };
+  const portableMetadataFields = { appId: 'paf-app-id', displayVersion: 'paf-version',
+    packageVersion: 'paf-package-version', name: 'paf-name', publisher: 'paf-publisher',
+    homepage: 'paf-homepage', category: 'paf-category', language: 'paf-language',
+    launcherExe: 'paf-launcher-exe', licenseShareable: 'paf-license-shareable',
+    licenseOpenSource: 'paf-license-opensource', licenseFreeware: 'paf-license-freeware',
+    licenseCommercialUse: 'paf-license-commercial' };
+  const portableFields = { ...portableMetadataFields, sourceRoot: 'paf-folder', appIcon: 'paf-icon', pngIcons: 'paf-png-icons', leftPane: 'paf-banner', installerIcon: 'paf-installer-icon', output: 'paf-output', launcherIni: 'paf-launcher-ini', installerIni: 'paf-installer-ini' };
   const localTools = { toolchainRoot: 'paf-tools', toolPins: 'paf-tool-pins' };
   function portableConfiguration() {
     return { ...Object.fromEntries(Object.entries({ ...portableFields, ...localTools }).map(([key, id]) => [key, $(id)?.value || ''])), outputMode: studio.portableMode || 'setup' };
@@ -701,7 +1202,8 @@
     for (const id of Object.values(localTools)) $(id).value = '';
     for (const [key, id] of Object.entries(portableFields)) if ($(id)) $(id).value = typeof value?.[key] === 'string' ? value[key] : '';
     setOutputMode(['setup', 'paf', 'both'].includes(value?.outputMode) ? value.outputMode : 'setup', false);
-    if ($('paf-readiness-status')) $('paf-readiness-status').textContent = 'Readiness has not been checked. Set trusted tools and pins locally before building.';
+    resetPafSource();
+    clearPafCheck('Readiness has not been checked. Set trusted tools and pins locally before building.');
   }
   function setOutputMode(mode, navigate = true) {
     studio.portableMode = mode;
@@ -724,42 +1226,219 @@
       toast('Setup selected.');
     }
   }
+  let pafCheck = 0;
+  let pafSource = null;
+  function resetPafSource() {
+    pafSource = null;
+    for (const id of ['paf-pal-program', 'paf-pal-splash', 'paf-pal-registry']) $(id).value = '';
+  }
+  // Update one known key and keep unrelated launcher sections and comments.
+  // Native read-only validation still checks the resulting draft before build.
+  function updateLauncherIni(text, section, key, value) {
+    const lines = text ? text.trimEnd().split(/\r?\n/) : [];
+    const header = /^\s*\[([^\]]+)\]\s*$/;
+    const range = lines.findIndex(line => header.exec(line)?.[1].trim().toLowerCase() === section.toLowerCase());
+    if (range < 0) {
+      if (lines.length) lines.push('');
+      lines.push('[' + section + ']', key + '=' + value);
+    } else {
+      let at = range + 1;
+      while (at < lines.length && !header.test(lines[at])) {
+        if (lines[at].split('=', 1)[0].trim().toLowerCase() === key.toLowerCase() && lines[at].includes('=')) {
+          lines[at] = key + '=' + value;
+          return lines.join('\n') + '\n';
+        }
+        at++;
+      }
+      lines.splice(at, 0, key + '=' + value);
+    }
+    return lines.join('\n') + '\n';
+  }
+  function applyPafLauncher() {
+    if (state.busy) return;
+    const draft = $('paf-launcher-ini');
+    const path = $('paf-pal-program').value.trim();
+    const splash = $('paf-pal-splash').value.trim();
+    const registry = $('paf-pal-registry').value;
+    const existing = draft.value.trim() || pafSource?.launcherIni || '';
+    if (!path && !splash && !registry) { toast('Enter a launcher setting to apply.'); return; }
+    if (!existing && !path) { $('paf-pal-program').focus(); toast('Choose the app EXE inside the App folder first.', true); return; }
+    if (splash && (!/^\d{1,5}$/.test(splash) || Number(splash) > 60000)) {
+      $('paf-pal-splash').focus(); toast('Enter a whole number from 0 to 60000 milliseconds.', true); return;
+    }
+    let next = existing;
+    if (path) next = updateLauncherIni(next,'Launch','ProgramExecutable',path);
+    if (splash) next = updateLauncherIni(next,'Launch','SplashTime',splash);
+    if (registry) next = updateLauncherIni(next,'Activate','Registry',registry);
+    draft.value = next;
+    draft.dispatchEvent(new Event('input', {bubbles:true}));
+    $('paf-readiness-status').textContent = 'Launcher draft updated. Validate format and paths before building.';
+  }
+  function setPafFooter(text, details = '') {
+    const node = $('paf-footer-status');
+    if (!node) return;
+    node.textContent = text;
+    node.title = details || text;
+    node.hidden = !text;
+  }
+  function clearPafCheck(message = 'Settings changed. Validate the PortableApps format again.') {
+    pafCheck++;
+    setPafFooter('');
+    $('paf-readiness-status').textContent = message;
+    $('paf-appinfo-preview').textContent = 'Read Source Settings or Validate PortableApps Format to see the configuration.';
+    $('paf-validation-issues').replaceChildren();
+    for (const key of ['launcherExe', 'language', 'splashTime', 'registryMode']) {
+      document.querySelector('[data-paf-fact="' + key + '"]').textContent = 'Not inspected';
+    }
+    // Source hints belong to the folder that was inspected, not the next project.
+    for (const id of Object.values(portableMetadataFields)) {
+      const field = $(id);
+      if (field instanceof HTMLInputElement) {
+        if ('sourceHint' in field.dataset) {
+          field.placeholder = field.dataset.sourceHint;
+          delete field.dataset.sourceHint;
+        }
+      }
+    }
+  }
+  function portableRequest(config, includeTools = false) {
+    const pinsText = config.toolPins || '';
+    const pngText = config.pngIcons || '';
+    if ((includeTools && pinsText.length > 1024 * 1024) || pngText.length > 1024 * 1024) throw new Error('PortableApps JSON exceeds the 1 MiB editor limit.');
+    const pngIcons = pngText.trim() ? JSON.parse(pngText) : [];
+    if (!Array.isArray(pngIcons) || pngIcons.length > 8) throw new Error('Supply at most eight PNG icon variants.');
+    const pins = includeTools && pinsText.trim() ? JSON.parse(pinsText) : {};
+    if (!pins || typeof pins !== 'object' || Array.isArray(pins)) throw new Error('Trusted tool pins must be a JSON object.');
+    const value = (key) => config[key]?.trim() || null;
+    const license = {};
+    for (const [key, field] of Object.entries({shareable:'licenseShareable',openSource:'licenseOpenSource',freeware:'licenseFreeware',commercialUse:'licenseCommercialUse'})) {
+      const choice = value(field);
+      if (choice === 'yes' || choice === 'no') license[key] = choice === 'yes';
+    }
+    const project = state.manifest?.package || {};
+    return {
+      appId: value('appId') || $('package-id').value?.trim() || project.id || '',
+      version: value('displayVersion') || $('package-version').value?.trim() || project.version || '',
+      sourceRoot: value('sourceRoot') || '', output: value('output') || '',
+      appIcon: value('appIcon'), installerIcon: value('installerIcon'), pngIcons,
+      leftPane: value('leftPane'), launcherIni: value('launcherIni'), installerIni: value('installerIni'),
+      toolchainDirectory: includeTools ? value('toolchainRoot') : null,
+      installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null,
+      metadata: {
+        name: value('name'), publisher: value('publisher'), homepage: value('homepage'),
+        category: value('category'), packageVersion: value('packageVersion'),
+        language: value('language'), launcherExe: value('launcherExe'),
+        license: Object.keys(license).length ? license : null,
+      },
+    };
+  }
+  function showPafDiagnostics(diagnostics) {
+    const list = $('paf-validation-issues');
+    list.replaceChildren();
+    for (const entry of (Array.isArray(diagnostics) ? diagnostics : [])) {
+      const row = document.createElement('li');
+      row.textContent = (entry.field ? entry.field + ': ' : '') + entry.message;
+      list.append(row);
+    }
+  }
+  async function inspectPortableSource() {
+    if (state.busy) return;
+    const sourceRoot = $('paf-folder').value.trim();
+    if (!sourceRoot) { $('paf-readiness-status').textContent = 'Choose a prepared PortableApps folder first.'; $('paf-folder').focus(); return; }
+    const stamp = ++pafCheck;
+    const node = $('paf-readiness-status');
+    node.textContent = 'Reading the source folder. No changes will be written.';
+    try {
+      const view = await invoke('portable_inspect', { sourceRoot });
+      if (stamp !== pafCheck) return;
+      pafSource = view;
+      for (const [key, value] of Object.entries(view)) {
+        const fact = document.querySelector('[data-paf-fact="' + key.replace(/[^A-Za-z]/g, '') + '"]');
+        if (fact && value != null && value !== '') {
+          fact.textContent = key === 'splashTime' ? value + ' ms' :
+            key === 'registryMode' ? ({enabled:'Launcher registry handling enabled',disabled:'Launcher registry handling disabled','not-declared':'No launcher setting declared'}[value] || 'Not inspected') : String(value);
+        }
+      }
+      for (const [key, id] of Object.entries(portableMetadataFields)) {
+        const field = $(id);
+        const sample = view[key];
+        if (field instanceof HTMLInputElement && typeof sample === 'string' && sample && !['appId','displayVersion'].includes(key)) {
+          field.dataset.sourceHint ??= field.placeholder;
+          field.placeholder = sample;
+        }
+      }
+      $('paf-appinfo-preview').textContent = view.appInfoIni || 'No appinfo.ini was read.';
+      const flags = Object.entries(view.license || {}).filter(([,v]) => typeof v === 'boolean');
+      const identity = [view.appId, view.displayVersion].filter(Boolean).join(' ');
+      node.textContent = 'Source settings read' + (identity ? ' for ' + identity : '') +
+        '. Blank fields keep source settings, except AppID and Display Version, which use the Project values.' +
+        (flags.length ? ' Source license: ' + flags.map(([k,v]) => k + ' ' + (v ? 'yes' : 'no')).join(', ') + '.' : '');
+    } catch (error) { if (stamp === pafCheck) node.textContent = 'Could not read the source settings: ' + errorMessage(error); }
+  }
+  async function checkPortableFormat() {
+    if (state.busy) return;
+    const stamp = ++pafCheck;
+    const node = $('paf-readiness-status');
+    const config = portableConfiguration();
+    node.textContent = 'Validating PortableApps format and local paths. No tools are run.';
+    setPafFooter('PAF: checking format');
+    try {
+      const request = portableRequest(config);
+      const result = await invoke('portable_format_validate', { request });
+      if (stamp !== pafCheck || JSON.stringify(request) !== JSON.stringify(portableRequest(portableConfiguration()))) return;
+      showPafDiagnostics(result.diagnostics);
+      $('paf-appinfo-preview').textContent = result.appInfoIni || 'No effective appinfo.ini was produced.';
+      node.textContent = result.valid ? 'Format and path checks passed. Build tools and runtime portability were not checked.' :
+        'PortableApps format validation found issues. Review the list before building.';
+      setPafFooter(result.valid ? 'PAF: format checks passed' : 'PAF: review format issues');
+    } catch (error) {
+      if (stamp === pafCheck) { node.textContent = 'Validation unavailable: ' + errorMessage(error); setPafFooter('PAF: format check unavailable'); }
+    }
+  }
   async function checkPortableReadiness() {
+    if (state.busy) return;
+    const stamp = ++pafCheck;
     const config = portableConfiguration();
     const node = $('paf-readiness-status');
     node.textContent = 'Inspecting local inputs. No compiler is executed.';
     try {
-      await validateManifest(true);
-      if (config.toolPins.length > 1024 * 1024 || config.pngIcons.length > 1024 * 1024) throw new Error('Readiness JSON exceeds the 1 MiB editor limit.');
-      const pins = config.toolPins.trim() ? JSON.parse(config.toolPins) : {};
-      const pngIcons = config.pngIcons.trim() ? JSON.parse(config.pngIcons) : [];
-      if (!Array.isArray(pngIcons) || pngIcons.length > 8) throw new Error('Supply at most eight PNG icon variants.');
-      const result = await invoke('portable_readiness', { request: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null } });
-      if (JSON.stringify(config) !== JSON.stringify(portableConfiguration())) { node.textContent = 'Settings changed during inspection; check again.'; return; }
-      node.textContent = `${result.readiness.status}: ${result.diagnostics.map((item) => item.message).join(' ')} No package was built. A folder hint is not authenticated closure evidence; the supplied exact pins are used for readiness only.`;
-    } catch (error) { node.textContent = `Unavailable: ${errorMessage(error)}. Configuration retained; no package was built.`; }
+      const request = portableRequest(config, true);
+      const result = await invoke('portable_readiness', { request });
+      if (stamp !== pafCheck || JSON.stringify(request) !== JSON.stringify(portableRequest(portableConfiguration(), true))) return;
+      showPafDiagnostics(result.diagnostics);
+      if (result.appInfoIni) $('paf-appinfo-preview').textContent = result.appInfoIni;
+      node.textContent = 'Build readiness: ' + result.readiness.status + '. No package was built.';
+    } catch (error) { if (stamp === pafCheck) node.textContent = 'Unavailable: ' + errorMessage(error) + '. No package was built.'; }
   }
-  async function buildPortable() {
-    if (state.busy) return;
-    const mode = studio.portableMode;
+  async function buildPortable(mode = studio.portableMode) {
+    if (state.busy || !['paf','both'].includes(mode)) return;
+    pafCheck++;
+    const selectedMode = studio.portableMode;
     const config = portableConfiguration();
     const setupDraft = compileRequest();
     const signature = JSON.stringify({ mode, config, setupDraft });
-    const unchanged = () => signature === JSON.stringify({ mode: studio.portableMode, config: portableConfiguration(), setupDraft: compileRequest() });
+    const unchanged = () => selectedMode === studio.portableMode && signature === JSON.stringify({ mode, config: portableConfiguration(), setupDraft: compileRequest() });
     const node = $('paf-readiness-status');
+    resetBuildReport();
+    $('build-result').innerHTML = '<div class="empty-state"><h2>Reviewing selected outputs</h2><p>No package has been built by this run.</p></div>';
+    $('build-state').textContent = 'Reviewing'; $('build-state').className = 'status-pill';
+    $('build-stage').textContent = 'Checking selected outputs and tool pins.';
+    $('build-progress').value = 0;
+    appendLog('Reviewing portable output and tool pins.');
     setBusy(true, 'Reviewing portable build…');
     studio.workspace?.resetTimeline(mode);
     studio.workspace?.stage('validating', 'Validating package');
     try {
-      await validateManifest(true);
-      if (!unchanged() || !state.manifest) throw new Error('Project settings changed or validation failed. Review the build again.');
-      if (config.toolPins.length > 1024 * 1024 || config.pngIcons.length > 1024 * 1024) throw new Error('Build JSON exceeds the 1 MiB editor limit.');
-      const pins = config.toolPins.trim() ? JSON.parse(config.toolPins) : {};
-      if (!pins?.installerToolchain?.root || (config.launcherIni && !pins.launcherToolchain?.root)) {
+      if (mode === 'both') await validateManifest(true);
+      if (!unchanged()) throw new Error('Project settings changed. Review the build again.');
+      const portable = portableRequest(config, true);
+      if (!portable.installerToolchain?.root || (portable.launcherIni && !portable.launcherToolchain?.root)) {
         throw new Error('Supply trusted local Installer pins and, for Launcher.ini, Launcher pins. Projects cannot authorize tools.');
       }
-      const pngIcons = config.pngIcons.trim() ? JSON.parse(config.pngIcons) : [];
-      const outputs = [config.output, ...(mode === 'both' ? [setupDraft.output] : [])];
+      if (mode === 'both' && (portable.appId !== state.manifest?.package?.id || portable.version !== state.manifest?.package?.version)) {
+        throw new Error('Setup and PAF must share the same AppID and version when building Both.');
+      }
+      const outputs = [portable.output, ...(mode === 'both' ? [setupDraft.output] : [])];
       if (outputs.some((path) => typeof path !== 'string' || !path.trim())) throw new Error('Choose every output destination first.');
       const paths = outputs.flatMap((path) => [path, `${path}.build.json`]);
       const pathKey = (path) => path.replace(/\\/g, '/').toLowerCase();
@@ -777,13 +1456,21 @@
       if (!unchanged()) throw new Error('Project settings changed during output review. Review again.');
       if (expectedOutputs.length && !await confirmPortableReplacement(expectedOutputs)) {
         studio.workspace?.stage(null, 'Build cancelled');
-        node.textContent = 'Build cancelled. No compiler was started.'; return;
+        node.textContent = 'Build cancelled. No compiler was started.';
+        setPafFooter('PAF: build cancelled');
+        $('build-state').textContent = 'Cancelled'; $('build-state').className = 'status-pill';
+        $('build-stage').textContent = 'No compiler was started.';
+        $('build-result').innerHTML = '<div class="empty-state"><h2>Build cancelled</h2><p>No compiler was started.</p></div>';
+        appendLog('Build cancelled before compilation.'); return;
       }
       if (!unchanged()) throw new Error('Project settings changed after confirmation. Review again.');
       node.textContent = 'Building in a private workspace. No host installer is run.';
+      $('build-state').textContent = 'Building'; $('build-state').className = 'status-pill';
+      $('build-stage').textContent = 'Building locally. No installer will run.';
+      appendLog('Starting the local compiler; no installer will be run.');
       studio.workspace?.stage('compile', 'Building in a private workspace');
       const result = await invoke('build_portable', { request: {
-        portable: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null },
+        portable,
         setup: mode === 'both' ? { manifestText: setupDraft.manifestText, format: setupDraft.format, output: setupDraft.output, runtimeTemplate: setupDraft.runtimeTemplate, signingKey: setupDraft.signingKey, keyId: setupDraft.keyId, hardwareId: setupDraft.hardwareId } : null,
         expectedOutputs, timeoutSeconds: 900
       } });
@@ -791,10 +1478,23 @@
       if (!result || !Array.isArray(result.outputs) || result.outputs.length !== paths.length || result.outputs.some((item) => !item || typeof item.path !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/i.test(item.sha256 || '') || !paths.some((path) => pathKey(path) === pathKey(item.path))) || new Set(result.outputs.map((item) => pathKey(item.path))).size !== paths.length) throw new Error('Build returned an invalid result. Inspect output paths and recovery evidence before retrying.');
       studio.workspace?.stage(null, mode === 'both' ? 'Setup + PAF built' : 'PAF built');
       node.textContent = `${mode === 'both' ? 'Setup + PAF' : 'PAF'} built: ${result.outputs.map((item) => `${item.path} (${item.bytes} bytes)`).join(', ')}. Installation and runtime portability remain unverified.`;
+      renderBuildArtifacts(result.outputs, 'Output hashes were recorded. Installation and runtime portability were not tested.', true);
+      $('build-result').innerHTML = '<div class="empty-state"><h2>Selected outputs built</h2><p>Review the artifact identities and log below.</p></div>';
+      $('build-state').textContent = 'Complete'; $('build-state').className = 'status-pill good';
+      $('build-stage').textContent = 'Portable build finished.';
+      $('build-progress').value = 100;
+      for (const item of result.outputs) appendLog(item.path + ' · SHA-256 ' + item.sha256);
+      appendLog('Build returned ' + result.outputs.length + ' recorded file identities.');
+      const paf = result.outputs.find(item => pathKey(item.path) === pathKey(portable.output));
+      if (paf) setPafFooter('PAF: ' + paf.sha256.slice(0,12) + '…', paf.path + ' · SHA-256 ' + paf.sha256);
       toast(`${mode === 'both' ? 'Setup + PAF' : 'PAF'} build completed.`);
     } catch (error) {
       studio.workspace?.stage(null, 'Build failed');
       node.textContent = `Build failed: ${errorMessage(error)}. Existing outputs and recovery evidence were preserved where possible.`;
+      appendLog('Build failed: ' + errorMessage(error));
+      $('build-state').textContent = 'Failed'; $('build-state').className = 'status-pill error';
+      $('build-stage').textContent = 'Portable build stopped. Review the log.';
+      $('build-result').innerHTML = '<div class="empty-state"><h2>Build failed</h2><p>Review the build log below.</p></div>';
       toast('Build failed.', true);
     } finally { setBusy(false); }
   }
@@ -916,6 +1616,11 @@
       $('author-explanation').textContent = `Created “${name}” with ${allUsers ? 'an all-users install' : 'a current-user install'}, x64 target, ${noLaunch ? 'no automatic launch' : 'automatic launch after installation'}, and a required core component. Next: choose the app files.`;
     }).catch((error) => { $('author-explanation').textContent = errorMessage(error); });
   }
+  function hasUntouchedStarter() {
+    return Boolean(state.starterManifestText) && !window.AppWrapProject?.state?.path &&
+      $('manifest-format').value === 'toml' && $('manifest-editor').value === state.starterManifestText;
+  }
+
   async function startFromFolder() {
     if (!globalThis.__TAURI__?.core?.invoke) { toast('Start from a folder uses the desktop app’s native folder picker. No project has been changed.', true); return; }
     if (state.busy) { toast('Wait for the current task to finish before starting a new project.'); return; }
@@ -929,7 +1634,7 @@
     } catch (error) { toast(`Could not start from the folder: ${errorMessage(error)}. The current project is unchanged.`, true); }
   }
 
-  function showFolderStarter(scan, previous = null) {
+  function showFolderStarter(scan, previous = null, followWizard = false) {
     const folder = displayPath(scan.root);
     const folderName = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const executables = scan.files.map((file) => file.source).filter((source) => /\.exe$/i.test(source));
@@ -938,9 +1643,15 @@
     const obviousHelper = /^(?:unins\d*|uninstall(?:er)?|setup|installer|update(?:r)?|crashpad_handler|helper)\.exe$/i.test(onlyName);
     const suggested = executables.length === 1 && !obviousHelper ? executables[0] : '';
     const defaultName = suggested ? suggested.split(/[\\/]/).pop().replace(/\.exe$/i, '') : (folderName && !folderName.includes(':') ? folderName : 'Application');
-    const values = previous || { name: defaultName, publisher: '', launch: suggested || (executables.length ? '' : '__none__'), desktop: true, startMenu: true };
+    const replaceGuidedStarter = followWizard && fullStarterSource();
+    const starterText = replaceGuidedStarter ? $('manifest-editor').value : null;
+    const originalIdentity = replaceGuidedStarter ? Object.fromEntries(
+      ['id','name','publisher','description','version','copyright','homepage'].map(key => [key, readPackageField(starterText,key)])) : null;
+    const values = previous || { name: originalIdentity?.name !== 'Sample App' && originalIdentity?.name || defaultName,
+      publisher: originalIdentity?.publisher !== 'AppWrap Tests' && originalIdentity?.publisher || '',
+      launch: suggested || (executables.length ? '' : '__none__'), desktop: true, startMenu: true };
     const root = $('modal-root'); const before = document.activeElement;
-    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-starter-title"><div class="panel-heading"><h2 id="folder-starter-title">Start from a folder</h2></div><p>${escapeHtml(folder)} · ${plural(scan.files.length, 'file')} · ${bytes(scan.totalBytes)}. No application has been run.</p><div class="panel"><label for="folder-starter-name">App name<input id="folder-starter-name" type="text" maxlength="120" value="${escapeHtml(values.name)}" /></label><label for="folder-starter-publisher">Publisher<input id="folder-starter-publisher" type="text" maxlength="120" value="${escapeHtml(values.publisher || '')}" placeholder="Your name or organization" /></label><label for="folder-starter-launch">Launch file<select id="folder-starter-launch">${executables.length ? '<option value="">Choose the main application…</option>' : ''}${executables.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(source)}${source === suggested ? ' (only executable found)' : ''}</option>`).join('')}<option value="__none__">No launch file — data files only</option></select></label><label><input id="folder-starter-menu" type="checkbox" /> Start Menu shortcut</label><label><input id="folder-starter-desktop" type="checkbox" /> Desktop shortcut</label><div id="folder-starter-preview" class="help" aria-live="polite"></div><p class="help">This creates an editable project. Choose the output location and signing key in Files. PortableApps layout is only a preview until separately exported and tested.</p></div><div class="modal-actions"><button id="folder-starter-cancel" class="button secondary" type="button">Cancel</button><button id="folder-starter-create" class="button primary" type="button">Create editable project</button></div></section></div>`;
+    root.innerHTML = `<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="folder-starter-title"><div class="panel-heading"><h2 id="folder-starter-title">Start from a folder</h2></div><p>${escapeHtml(folder)} · ${plural(scan.files.length, 'file')} · ${bytes(scan.totalBytes)}. No application has been run.</p><div class="panel folder-starter-form"><label for="folder-starter-name">App name<input id="folder-starter-name" type="text" maxlength="120" value="${escapeHtml(values.name)}" /></label><label for="folder-starter-publisher">Publisher<input id="folder-starter-publisher" type="text" maxlength="120" value="${escapeHtml(values.publisher || '')}" placeholder="Your name or organization" /></label><label for="folder-starter-launch">Launch file<select id="folder-starter-launch">${executables.length ? '<option value="">Choose the main application…</option>' : ''}${executables.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(source)}${source === suggested ? ' (only executable found)' : ''}</option>`).join('')}<option value="__none__">No launch file — data files only</option></select></label><label class="check-row"><input id="folder-starter-menu" type="checkbox" /> Start Menu shortcut</label><label class="check-row"><input id="folder-starter-desktop" type="checkbox" /> Desktop shortcut</label><div id="folder-starter-error" role="alert" hidden></div><div id="folder-starter-preview" class="help" aria-live="polite"></div><p class="help">This creates an editable project. Choose the output location and signing key in Files. PortableApps layout is only a preview until separately exported and tested.</p></div><div class="modal-actions"><button id="folder-starter-cancel" class="button secondary" type="button">Cancel</button><button id="folder-starter-create" class="button primary" type="button">Create editable project</button></div></section></div>`;
     $('folder-starter-launch').value = values.launch;
     $('folder-starter-menu').checked = values.startMenu;
     $('folder-starter-desktop').checked = values.desktop;
@@ -960,12 +1671,24 @@
     $('folder-starter-cancel').addEventListener('click', close);
     $('folder-starter-create').addEventListener('click', async () => {
       const form = capture();
-      if (!form.name || !form.publisher || !form.launch) { toast('Enter an app name and publisher, then choose a launch file or data files only.', true); return; }
+      const formError = $('folder-starter-error');
+      formError.hidden = true;
+      if (!form.name || !form.publisher || !form.launch) {
+        const [field, message] = !form.name ? ['name', 'Enter the app name.'] : !form.publisher
+          ? ['publisher', 'Enter the app publisher.'] : ['launch', 'Choose a launch file or data files only.'];
+        formError.textContent = message;
+        formError.hidden = false;
+        $('folder-starter-' + field).focus();
+        return;
+      }
       const launch = form.launch !== '__none__' ? form.launch : null;
       if (launch && !executables.includes(launch)) { toast('Choose a launch file from this scan.', true); return; }
       const manifest = {
         schema_version: 1,
-        package: { id: appId(form.name), name: form.name, publisher: form.publisher, version: '1.0.0', ...(launch ? { main_executable: launch } : {}) },
+        package: { id: originalIdentity?.id && originalIdentity.id !== 'sample' ? originalIdentity.id : appId(form.name),
+          name: form.name, publisher: form.publisher, version: originalIdentity?.version || '1.0.0',
+          ...Object.fromEntries(['description','copyright','homepage'].flatMap(key => originalIdentity?.[key] ? [[key,originalIdentity[key]]] : [])),
+          ...(launch ? { main_executable: launch } : {}) },
         install: { default_scope: 'per_user', default_dir: '{localappdata}\\Programs\\{app.id}', architectures: ['x64'], launch_after_install: Boolean(launch),
           shortcuts: launch ? [['start_menu', form.startMenu], ['desktop', form.desktop]].filter(([, selected]) => selected).map(([location]) => ({ name: form.name, target: `{app}\\${launch}`, location })) : [] },
         components: [{ id: 'core', name: form.name, required: true, default: true }],
@@ -978,29 +1701,42 @@
       try { validated = await invoke('validate_manifest', { manifestText: text, format: 'json' }); }
       catch (error) { if (active && root.firstElementChild === ownedModal) { $('folder-starter-create').disabled = false; toast(`The generated project needs review: ${errorMessage(error)}. Nothing was changed.`, true); } return; }
       if (!active || root.firstElementChild !== ownedModal) return;
+      if (replaceGuidedStarter && (!fullStarterSource() || $('manifest-editor').value !== starterText || studio.currentStage !== 'files')) {
+        close(); toast('The project changed during validation. Review the folder again; nothing was replaced.', true); return;
+      }
       close();
-      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { if (!$('modal-root').innerHTML.trim()) showFolderStarter(scan, form); return; }
+      if (!replaceGuidedStarter && window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { if (!$('modal-root').innerHTML.trim()) showFolderStarter(scan, form, followWizard); return; }
       if (state.busy) { toast('A task started while the project was being reviewed. Nothing was replaced.'); return; }
-      window.AppWrapProject?.startUnnamed();
-      $('manifest-editor').value = text; $('manifest-format').value = 'json';
-      state.manifest = validated; state.fileBodies = {}; state.virtualPreview = buildVirtualPreview(validated, text, 'json');
-      $('source-root').value = folder;
-      for (const id of ['output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
-      $('overwrite-output').checked = false;
-      $('key-id').value = 'appwrap';
-      studio.fileEdits = {}; studio.sourceScan = scan; studio.selectedFile = null; studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
-      $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
-      $('build-stage').textContent = 'Ready when you are.';
-      $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
-      $('receipt-summary').innerHTML = '';
-      $('receipt-verification').textContent = 'Saved'; $('receipt-verification').className = 'status-pill';
-      setEditorMode('visual'); syncVisualFromEditor(); syncInstallFields(); renderSourceTree(); renderPreview(); updatePreview(); markUnsaved();
-      $('source-summary').textContent = `${plural(scan.files.length, 'file')} included from the selected folder. Review destination and shortcuts before building.`;
-      $('include-files').disabled = false;
-      go('configure'); refreshGuide();
+      applyFolderDraft(scan, text, validated, replaceGuidedStarter);
+      if (followWizard && wizard.guided) requestTab('shortcuts', { focusTab: true });
+      else go('configure');
+      refreshGuide();
       toast('Editable project created from the folder. Review Files, output and signing settings; nothing has been built.');
     });
     preview(); $('folder-starter-name').focus();
+  }
+
+  function applyFolderDraft(scan, text, validated, keepProjectSettings = false) {
+    const folder = displayPath(scan.root);
+    if (!keepProjectSettings) window.AppWrapProject?.startUnnamed();
+    $('manifest-editor').value = text; $('manifest-format').value = 'json';
+    state.manifest = validated; state.fileBodies = {}; state.virtualPreview = buildVirtualPreview(validated, text, 'json');
+    $('source-root').value = folder;
+    if (!keepProjectSettings) {
+      for (const id of ['output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
+      $('key-id').value = 'appwrap';
+    }
+    $('overwrite-output').checked = false;
+    studio.fileEdits = {}; studio.sourceScan = scan; studio.selectedFile = null; studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null;
+    $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
+    $('build-stage').textContent = 'Ready when you are.';
+    resetBuildReport();
+    $('build-result').innerHTML = '<div class="empty-state"><h2>Your installer will appear here</h2><p>Review the package first, then press Build installer.</p></div>';
+    $('receipt-summary').innerHTML = '';
+    $('receipt-verification').textContent = 'Saved'; $('receipt-verification').className = 'status-pill';
+    setEditorMode('visual'); syncVisualFromEditor(); syncInstallFields(); renderSourceTree(); renderPreview(); updatePreview(); markUnsaved();
+    $('source-summary').textContent = `${plural(scan.files.length, 'file')} included from the selected folder. Review destination and shortcuts before building.`;
+    $('include-files').disabled = false;
   }
 
   async function scanSource(quiet = false) {
@@ -1011,12 +1747,9 @@
       const scan = await invoke('scan_source_folder', { sourceRoot: root });
       if ($('source-root').value.trim() !== root) return;
       studio.sourceScan = scan;
-      const count = studio.sourceScan.files.length;
-      $('source-summary').textContent = count ? `${plural(count, 'file')} · ${bytes(studio.sourceScan.totalBytes)} found locally.` : 'This folder is empty. Add your app files before building.';
-      $('include-files').disabled = !count;
-      $('include-files').textContent = count ? `Include all files (${count})` : 'Include all files';
-      renderSourceTree();
-      if (!quiet && count) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
+      const count = visibleSourceFiles().length;
+      updateScanSelection();
+      if (!quiet && count && !(quickActive() && hasUntouchedStarter())) toast(`Found ${plural(count, 'file')}. Nothing has been added to the package yet.`);
     } catch (error) {
       if ($('source-root').value.trim() !== root) return;
       studio.sourceScan = null;
@@ -1071,11 +1804,35 @@
     await scanSource();
   }
   async function browseOutput() {
-    const folder = await invoke('choose_directory');
-    if (!folder) return;
-    const name = `${$('package-name').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp'}-Setup.exe`;
-    $('output-path').value = displayPath(`${folder.replace(/[\\/]$/, '')}\\${name}`);
-    updatePreview();
+    const name = ($('package-name').value.trim().replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp').slice(0, 96);
+    const target = $('output-path');
+    try {
+      const path = await invoke('choose_save_file', { filter: 'Setup installer (*.exe)|*.exe', defaultName: name + '-Setup.exe' });
+      if (path) {
+        target.value = displayPath(path);
+        $('overwrite-output').checked = false;
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        updatePreview();
+      }
+    } catch (error) { toast(errorMessage(error), true); }
+  }
+  async function browseActiveOutput() {
+    if (state.busy) return;
+    const mode = studio.portableMode || 'setup';
+    if (mode === 'setup' || (mode === 'both' && (!$('output-path').value.trim() || $('paf-output').value.trim()))) { await browseOutput(); return; }
+    await browsePafOutput();
+  }
+  async function browsePafOutput() {
+    if (state.busy) return;
+    const name = (($('paf-name').value.trim() || $('package-name').value.trim()).replace(/[^a-z0-9.-]+/gi, '-') || 'MyApp').slice(0, 96);
+    try {
+      const path = await invoke('choose_save_file', { filter: 'PortableApps installer (*.paf.exe)|*.paf.exe', defaultName: name + '.paf.exe' });
+      if (path) {
+        const target = $('paf-output');
+        target.value = displayPath(/\.paf\.exe$/i.test(path) ? path : path.replace(/\.exe$/i, '') + '.paf.exe');
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } catch (error) { toast(errorMessage(error), true); }
   }
   async function browseKey() {
     const path = await invoke('choose_file', { filter: 'Signing keys (*.key)|*.key|All files (*.*)|*.*' });
@@ -1097,7 +1854,11 @@
     if (mode !== 'paf') paths.push($('output-path').value.trim() || 'Choose Setup output');
     if (mode !== 'setup') paths.push($('paf-output').value.trim() || 'Choose PAF output');
     $('output-setup-name').textContent = paths.map((path) => path.split(/[\\/]/).at(-1)).join(' + ');
-    $('output-setup-pill').title = paths.join('\n');
+    const choosePaf = mode === 'paf' || (mode === 'both' && $('output-path').value.trim() && !$('paf-output').value.trim());
+    const button = $('output-setup-pill');
+    const action = 'Choose ' + (choosePaf ? 'PAF' : 'Setup') + ' output';
+    button.title = [action, ...paths].join('\n');
+    button.setAttribute('aria-label', action);
   }
   function updateConfigureSummary() {
     updateOutputNames();
@@ -1142,6 +1903,8 @@
       return;
     }
     go(target.step);
+    const field = target.id ? $(target.id) : null;
+    if (field?.closest('details')) field.closest('details').open = true;
     if (target.id && settingTab[target.id]) activateTab(settingTab[target.id]);
     if (target.code) setEditorMode('toml');
     setTimeout(() => { $(target.id)?.focus(); $(target.id)?.scrollIntoView({ block: 'center', inline: 'nearest' }); }, 80);
@@ -1302,9 +2065,58 @@
     if (typeof value === 'object') return JSON.stringify(value);
     return String(value);
   }
+  function syncBuildLogActions() {
+    for (const id of ['copy-log', 'download-log', 'save-result-log', 'ide-save-log']) {
+      if ($(id)) $(id).disabled = !studio.log.length;
+    }
+  }
+  function clearBuildLog() {
+    studio.log = [];
+    $('build-log').textContent = 'No build has run in this session.';
+    syncBuildLogActions();
+    ideRenderLog();
+  }
+  function resetBuildReport() {
+    clearBuildLog();
+    $('build-artifacts').hidden = true;
+    $('build-artifact-rows').replaceChildren();
+    $('build-artifact-note').textContent = '';
+    $('view-portable-build-results').hidden = true;
+    $('receipt-panel').hidden = true;
+  }
+  function renderBuildArtifacts(outputs, note, portable = false) {
+    const rows = outputs.map((item) => {
+      const row = document.createElement('tr');
+      const file = row.insertCell();
+      const filename = document.createElement('strong');
+      filename.textContent = String(item.path).split(/[\\/]/).pop();
+      const location = document.createElement('small');
+      location.textContent = item.path;
+      file.append(filename, location);
+      const size = row.insertCell();
+      size.textContent = Number.isSafeInteger(item.bytes) && item.bytes >= 0 ? item.bytes.toLocaleString() + ' B' : 'Not reported';
+      const identity = document.createElement('code');
+      identity.textContent = item.sha256 || 'Not reported';
+      row.insertCell().append(identity);
+      return row;
+    });
+    $('build-artifact-rows').replaceChildren(...rows);
+    $('build-artifact-note').textContent = note;
+    $('build-artifacts').hidden = false;
+    $('view-portable-build-results').hidden = !portable;
+  }
+  async function saveBuildLog() {
+    if (!studio.log.length) return;
+    const snapshot = studio.log.join('\n') + '\n';
+    try {
+      const path = await invoke('save_build_log', { text: snapshot });
+      if (path) toast('Build log saved locally.');
+    } catch (error) { toast(errorMessage(error), true); }
+  }
   function appendLog(message) {
     const line = `[${new Date().toISOString()}] ${message}`;
     studio.log.push(line);
+    syncBuildLogActions();
     $('build-log').textContent = studio.log.join('\n');
     $('build-log').scrollTop = $('build-log').scrollHeight;
     ideRenderLog();
@@ -1385,8 +2197,7 @@
     if (studio.portableMode && studio.portableMode !== 'setup') { requestBuild(); return; }
     studio.workspace?.resetTimeline('setup');
     go('build');
-    studio.log = [];
-    ideRenderLog();
+    resetBuildReport();
     $('build-log').textContent = 'Starting local build…';
     $('build-diagnostics').innerHTML = '';
     $('build-result').innerHTML = '<div class="empty-state"><h2>Checking the package…</h2><p>AppWrap validates the definition and build machine before compilation.</p></div>';
@@ -1427,12 +2238,14 @@
       try { studio.receiptPath = await invoke('save_build_receipt', { output: result.output, receipt: JSON.stringify(receipt, null, 2) }); }
       catch (error) { studio.receiptPath = ''; appendLog(`Receipt could not be saved beside the installer: ${errorMessage(error)}`); }
       renderReceipt();
+      renderBuildArtifacts([{ path: result.output, bytes: result.bytes, sha256: result.sha256 }], 'Signed Setup output. No installer was run.');
       if (document.body.dataset.modeLevel === 'expert') ideActivateTab('receipt');
       $('build-result').innerHTML = `<div class="result-hero"><span class="finish-check" aria-hidden="true">✓</span><div><h2>Installer built successfully</h2><p>${escapeHtml(result.output)} · ${bytes(Number(result.bytes))} · ${Number(result.elapsed_ms)} ms</p></div></div><div class="result-actions"><button id="result-open-folder" class="button primary" type="button">Open output folder</button><button id="result-copy-path" class="button secondary" type="button">Copy installer path</button><button id="result-verify" class="button ghost" type="button">Verify receipt</button></div><span class="help">SHA-256</span><code class="hash">${escapeHtml(result.sha256)}</code><p class="help">Next: test on a clean Windows PC. The generated installer never needs this studio or a network service.</p>`;
       $('result-open-folder').addEventListener('click', () => openOutput(result.output));
       $('result-copy-path').addEventListener('click', () => copyText(result.output, 'Installer path copied.'));
       $('result-verify').addEventListener('click', verifyReceipt);
-      toast('Signed installer built successfully.');
+      if (document.body.dataset.modeLevel !== 'expert') $('build-result').scrollIntoView({ block: 'nearest' });
+      toast('Installer built successfully.');
     } catch (error) {
       appendLog(`BUILD FAILED: ${errorMessage(error)}`);
       studio.workspace?.stage(null, 'Build stopped · see output');
@@ -1447,7 +2260,8 @@
         if (document.body.dataset.modeLevel === 'expert') { ideShowConsoleView('output'); $('ide-log')?.focus(); return; }
         document.querySelector('.log-details').open = true; $('build-log').focus();
       });
-      toast(errorMessage(error) || 'Build failed. Review the diagnostic and log.', true);
+      if (document.body.dataset.modeLevel !== 'expert') $('build-result').scrollIntoView({ block: 'nearest' });
+      toast('Build failed. See the Build report for details.', true);
     } finally {
       if (studio.unlistenBuild) { await studio.unlistenBuild(); studio.unlistenBuild = null; }
       setBusy(false);
@@ -1792,8 +2606,9 @@
       [$('refresh-review').closest('.review-panel'), $('ide-doc-rehearsal')],
       [$('interrupted-builds'), $('ide-doc-rehearsal')],
       [document.querySelector('#portableapps-step .paf-notice'), $('ide-doc-portable')],
-      [$('paf-folder').closest('.source-panel'), $('ide-doc-portable')],
+      [document.querySelector('#portableapps-step .files-workspace'), $('ide-doc-portable')],
       [$('build-result'), $('ide-doc-receipt')],
+      [$('build-artifacts'), $('ide-doc-receipt')],
       [$('receipt-panel'), $('ide-doc-receipt')],
       [$('builds-section'), $('ide-rec-slot')],
       [asideWith('preview-name'), $('ide-props-slot')],
@@ -1891,12 +2706,8 @@
     });
     document.querySelectorAll('[data-ide-console]').forEach((chip) => chip.addEventListener('click', () => ideShowConsoleView(chip.dataset.ideConsole)));
     document.querySelectorAll('[data-ide-filter]').forEach((chip) => chip.addEventListener('click', () => ideSetFilter(chip.dataset.ideFilter)));
-    $('ide-clear-log')?.addEventListener('click', () => {
-      studio.log = [];
-      const log = $('build-log');
-      if (log) log.textContent = 'No build has run in this session.';
-      ideRenderLog();
-    });
+    $('ide-clear-log')?.addEventListener('click', clearBuildLog);
+    $('ide-save-log')?.addEventListener('click', saveBuildLog);
     $('ide-run-checks')?.addEventListener('click', ideCheck);
     $('ide-build')?.addEventListener('click', () => { build(); });
     ideBindSplitter('split-explorer', { cssVar: '--ide-explorer', min: 160, max: 480, axis: 'x', invert: false });
@@ -1934,23 +2745,58 @@
       tab.addEventListener('keydown', rovingKeys('.wizard-step[data-tab]', (dataset) => requestTab(dataset.tab, { focusTab: false }), { dec: 'ArrowUp', inc: 'ArrowDown' }));
     });
     $('wizard-back')?.addEventListener('click', () => {
-      const index = wizardOrder.indexOf(studio.currentStage || 'package');
-      if (index > 0) requestTab(wizardOrder[index - 1]);
+      const order = wizardStages();
+      if (fullOptionalStage(studio.currentStage)) return requestTab('options', { focusTab: true });
+      const index = order.indexOf(studio.currentStage || order[0]);
+      if (index === 0) showWizardIntro();
+      if (index > 0) requestTab(order[index - 1], { focusTab: true });
     });
-    $('wizard-next')?.addEventListener('click', () => {
-      const index = wizardOrder.indexOf(studio.currentStage || 'package');
-      if (studio.currentStage === 'package' && studio.portableMode === 'paf') {
-        if (!stepStatus('package').complete) guideMissing('package');
-        else requestTab('portableapps');
+    $('wizard-next')?.addEventListener('click', async () => {
+      if (!wizard.guided || wizard.validating) return;
+      if (fullOptionalStage(studio.currentStage)) return requestTab('options', { focusTab: true });
+      const order = wizardStages();
+      const index = order.indexOf(studio.currentStage || order[0]);
+      if (quickActive() && studio.currentStage === 'package' && wizard.pending) {
+        if (await acceptQuickDetails()) { $('setup-wizard').removeAttribute('data-new-folder'); activateTab('build', {focusTab: true}); }
         return;
       }
-      if (studio.currentStage === 'files' && studio.portableMode !== 'paf' && !stepStatus('configure').complete) {
-        guideMissing('configure');
-        return;
+      if (studio.currentStage === 'package') {
+        const missing = stepStatus('package').missing[0];
+        if (missing && missing.id !== 'valid') { guideMissing('package'); return; }
+        const text = $('manifest-editor').value;
+        const visit = wizard.visit;
+        wizard.validating = true;
+        try { await validateManifest(true); }
+        catch (error) { toast(errorMessage(error), true); return; }
+        finally { wizard.validating = false; }
+        if (!wizard.guided || wizard.visit !== visit || studio.currentStage !== 'package' || $('manifest-editor').value !== text) return;
       }
-      if (index !== -1 && index < wizardOrder.length - 1) requestTab(wizardOrder[index + 1]);
+      if (studio.currentStage === 'files' && studio.portableMode !== 'paf') {
+        const files = visibleSourceFiles();
+        if (!files.length) {
+          $('browse-source').focus();
+          toast('Choose and scan a folder with files to package.', true);
+          return;
+        }
+        if (quickActive() ? hasUntouchedStarter() : fullStarterSource()) {
+          if (quickActive()) {
+            const chosen = displayPath($('source-root').value.trim()).replace(/[\\/]+$/, '').toLowerCase();
+            const scanned = displayPath(studio.sourceScan.root).replace(/[\\/]+$/, '').toLowerCase();
+            if (chosen !== scanned) { toast('Wait for AppWrap to scan the selected folder.', true); return; }
+            if (stageQuickStarter(studio.sourceScan)) requestTab('package', {focusTab: true});
+            return;
+          }
+          showFolderStarter({ ...studio.sourceScan, files, totalBytes: files.reduce((total, file) => total + (Number(file.size) || 0), 0) }, null, true);
+          return;
+        }
+      }
+      const next = order[index + 1];
+      // The last page is a handoff, not a build; incomplete build inputs do not strand the draft in the wizard.
+      if (next === 'build') activateTab('build', { focusTab: true });
+      else if (next) requestTab(next, { focusTab: true });
     });
-    $('wizard-build')?.addEventListener('click', () => requestBuild());
+    $('wizard-review-advanced').addEventListener('click', () => finishWizard(false));
+    $('wizard-build').addEventListener('click', () => finishWizard(true));
     document.querySelectorAll('.subtab[data-subtab]').forEach((tab) => {
       tab.addEventListener('click', () => activateSubtab(tab.dataset.subtab));
       tab.addEventListener('keydown', rovingKeys('.subtab[data-subtab]', (dataset) => activateSubtab(dataset.subtab)));
@@ -1970,7 +2816,7 @@
     });
 
     $('shortcut-window-button')?.addEventListener('click', () => {
-      if (studio.mode === 'basic') { activateTab('window', { focusTab: true }); return; }
+      if (studio.mode !== 'expert') { requestTab('window', { focusTab: true }); return; }
       $('ide-window').open = true;
       $('ide-window').querySelector('summary').focus();
     });
@@ -2005,9 +2851,61 @@
     }
     for (const radio of document.querySelectorAll('input[name="theme-mode"]')) radio.addEventListener('change', () => writeSection('theme', 'mode', radio.value));
     $('use-system-accent').addEventListener('change', () => writeSection('theme', 'use_system_accent', $('use-system-accent').checked));
-    $('studio-mode-toggle').addEventListener('click', () => setMode(studio.mode === 'expert' ? 'basic' : 'expert'));
-    $('mode-toggle-basic').addEventListener('click', () => setMode('basic'));
-    $('mode-toggle-expert').addEventListener('click', () => setMode('expert'));
+    $('toolbar-wizard').addEventListener('click', showSetupWizard);
+    $('mode-toggle-basic').addEventListener('click', showSetupWizard);
+    $('open-full-setup').addEventListener('click', (event) => {
+      showSetupWizard(event);
+      if (wizard.active) enterWizardPages(true);
+    });
+    $('welcome-start').addEventListener('click', () => enterWizardPages());
+    $('quick-launch').addEventListener('change', updateQuickLaunch);
+    $('quick-choose-output').addEventListener('click', async () => { await browseOutput(); await refreshQuickReview(); });
+    $('quick-create-key').addEventListener('click', async () => { await createKey(); await refreshQuickReview(); });
+    $('quick-choose-key').addEventListener('click', async () => { try { await browseKey(); } catch (e) { toast(errorMessage(e), true); } await refreshQuickReview(); });
+    $('welcome-close').addEventListener('click', closeSetupWizard);
+    $('welcome-advanced').addEventListener('click', closeSetupWizard);
+    const syncWizardPreferences = () => {
+      const opens = storageGet(wizardStartupKey, false) !== true;
+      $('wizard-skip-startup').checked = !opens;
+      $('open-setup-at-startup').checked = opens;
+      $('open-setup-on-new').checked = storageGet(wizardNewKey, false) === true;
+    };
+    $('wizard-skip-startup').addEventListener('change', (event) => {
+      storageSet(wizardStartupKey, event.target.checked);
+      syncWizardPreferences();
+    });
+    $('open-setup-at-startup').addEventListener('change', (event) => {
+      storageSet(wizardStartupKey, !event.target.checked);
+      syncWizardPreferences();
+    });
+    $('open-setup-on-new').addEventListener('change', (event) => {
+      storageSet(wizardNewKey, event.target.checked);
+      syncWizardPreferences();
+    });
+    syncWizardPreferences();
+    $('setup-wizard').addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeSetupWizard();
+    });
+    $('setup-wizard').addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && $('modal-root').firstElementChild) event.preventDefault();
+    }, { capture: true });
+    $('setup-wizard-preview').addEventListener('click', (event) => previewForStage(event.currentTarget));
+    $('mode-toggle-advanced').addEventListener('click', () => { setMode('advanced'); $('studio-section-title').focus(); });
+    $('mode-toggle-expert').addEventListener('click', () => { setMode('expert'); document.querySelector('.ide-tab.active')?.focus(); });
+    $('wizard-cancel').addEventListener('click', closeSetupWizard);
+    const rail = [...document.querySelectorAll('.studio-rail-button[data-studio-section]')];
+    for (const button of rail) {
+      button.addEventListener('click', () => requestTab(advancedSections[button.dataset.studioSection].pages[0][0]));
+    }
+    $('studio-rail').addEventListener('keydown', (event) => {
+      const index = rail.indexOf(event.target.closest('.studio-rail-button[data-studio-section]'));
+      if (index < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? rail.length - 1 :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + rail.length) % rail.length;
+      rail[next].focus();
+    });
     let guideTimer = null;
     const queueGuideRefresh = () => { clearTimeout(guideTimer); guideTimer = setTimeout(refreshGuide, 120); };
     document.addEventListener('input', queueGuideRefresh);
@@ -2024,6 +2922,7 @@
     document.querySelectorAll('[data-template]').forEach((node) => node.addEventListener('click', () => loadTemplate(node.dataset.template)));
     $('browse-source').addEventListener('click', browseSource);
     $('browse-output').addEventListener('click', browseOutput);
+    $('output-setup-pill').addEventListener('click', browseActiveOutput);
     $('browse-signing-key').addEventListener('click', browseKey);
     $('create-signing-key').addEventListener('click', createKey);
     $('source-tree').addEventListener('click', (event) => {
@@ -2067,15 +2966,39 @@
         document.querySelectorAll('.subpanel[id^="subpanel-"]').forEach((panel) => { panel.hidden = panel.id !== `subpanel-${button.dataset.subtab}`; });
       });
     });
+    $('full-appearance').addEventListener('click', () => requestTab('window', { focusTab: true }));
+    $('full-wizard-texts').addEventListener('click', () => requestTab('welcome', { focusTab: true }));
+    $('registry-config-edit').addEventListener('click', editRegistryConfig);
+    $('registry-config-refresh').addEventListener('click', () => { void renderRegistryConfig(); });
     $('shortcut-code-button')?.addEventListener('click', () => {
       setEditorMode('toml');
       go('package');
       toast('Shortcuts are declared in the definition’s [[install.shortcuts]] sections. Edit them here as code.');
     });
+    $('include-subfolders').addEventListener('change', () => {
+      updateScanSelection();
+      refreshGuide();
+    });
     $('include-files').addEventListener('click', () => {
-      if (!studio.sourceScan?.files.length) return;
-      replaceFiles(studio.sourceScan.files, currentComponent());
-      toast(`Added ${plural(studio.sourceScan.files.length, 'file')} to the editable package definition.`);
+      if (fullStarterSource()) return;
+      const files = visibleSourceFiles();
+      if (!files.length) return;
+      try {
+        replaceFiles(files, currentComponent());
+        markUnsaved();
+        toast('Included listed files. Files already in the package are kept.');
+      } catch (error) { toast(errorMessage(error), true); }
+    });
+    $('include-selected-file').addEventListener('click', async () => {
+      const file = visibleSourceFiles().find((item) => item.source === studio.selectedFile);
+      if (!file) return;
+      try {
+        replaceFiles([file], currentComponent());
+        markUnsaved();
+        await validateManifest(true);
+        updateFileOptions();
+        toast('File included in the editable package.');
+      } catch (error) { toast(errorMessage(error), true); }
     });
     $('copy-output-path').addEventListener('click', () => copyText($('output-path').value, 'Output path copied.'));
     $('target-architecture').addEventListener('change', () => writeInstall('architectures', $('target-architecture').value ? [$('target-architecture').value] : []));
@@ -2095,6 +3018,7 @@
       setupPreview(page === 'location' ? 'path' : page, event.currentTarget);
     });
     $('setup-preview-review').addEventListener('click', (event) => setupPreview('ready', event.currentTarget));
+    $('setup-preview-finish').addEventListener('click', (event) => setupPreview('finish', event.currentTarget));
     $('start-build').addEventListener('click', build);
     $('build-again').addEventListener('click', build);
     $('open-run-log').addEventListener('click', async () => {
@@ -2102,7 +3026,13 @@
       catch (error) { toast(errorMessage(error) || 'AppWrap could not open run.log.', true); }
     });
     $('copy-log').addEventListener('click', () => copyText(studio.log.join('\n'), 'Build log copied.'));
-    $('download-log').addEventListener('click', () => download('appwrap-build.log', studio.log.join('\n')));
+    $('download-log').addEventListener('click', saveBuildLog);
+    $('save-result-log').addEventListener('click', saveBuildLog);
+    $('view-portable-build-results').addEventListener('click', () => {
+      if (studio.mode === 'expert') ideActivateTab('receipt');
+      else activateTab('build');
+      $('build-artifacts').scrollIntoView({ block: 'nearest' });
+    });
     $('copy-receipt').addEventListener('click', () => studio.currentReceipt && copyText(JSON.stringify(studio.currentReceipt, null, 2), 'Build receipt copied.'));
     $('verify-receipt').addEventListener('click', verifyReceipt);
     $('next-release')?.addEventListener('click', prepareNextRelease);
@@ -2131,10 +3061,55 @@
     $('start-from-folder')?.addEventListener('click', startFromFolder);
     for (const mode of ['setup', 'paf', 'both']) $(`output-mode-${mode}`)?.addEventListener('click', () => setOutputMode(mode));
     for (const id of Object.values({ ...portableFields, ...localTools })) $(id)?.addEventListener('input', () => {
-      $('paf-readiness-status').textContent = 'Settings changed. Check offline readiness again.';
+      if (id === 'paf-folder') resetPafSource();
+      clearPafCheck();
       if (!Object.values(localTools).includes(id)) markUnsaved();
       updateGuidance();
     });
+    const showProjectPage = (stage) => {
+      if (state.busy) return false;
+      if (studio.mode === 'expert' && stage === 'portableapps') ideActivateTab('portable');
+      else {
+        if (studio.mode === 'expert') setMode('advanced');
+        requestTab(stage, { focusTab: true });
+      }
+      return true;
+    };
+    $('menu-edit-details').addEventListener('click', () => { if (showProjectPage('package')) setEditorMode('visual'); });
+    $('menu-edit-code').addEventListener('click', () => { if (showProjectPage('package')) { setEditorMode('toml'); $('manifest-editor').focus(); } });
+    $('menu-project-files').addEventListener('click', () => showProjectPage('files'));
+    $('menu-project-shortcuts').addEventListener('click', () => showProjectPage('shortcuts'));
+    $('menu-project-paf').addEventListener('click', () => showProjectPage('portableapps'));
+    $('menu-validate-paf').addEventListener('click', () => { if (showProjectPage('portableapps')) void checkPortableFormat(); });
+    $('menu-build-paf').addEventListener('click', () => { if (showProjectPage('portableapps')) void buildPortable('paf'); });
+    $('toolbar-validate').addEventListener('click', () => {
+      if ((studio.mode !== 'expert' && studio.currentStage === 'portableapps') || (studio.mode === 'expert' && $('ide-tab-portable').getAttribute('aria-selected') === 'true')) void checkPortableFormat();
+      else if (!state.busy) go('review');
+    });
+    $('paf-source-identity').addEventListener('click', async () => {
+      if (state.busy) return;
+      if (!pafSource) await inspectPortableSource();
+      if (!pafSource?.appId || !pafSource?.displayVersion) { toast('The source needs an AppID and Display Version.', true); return; }
+      $('paf-app-id').value = pafSource.appId;
+      $('paf-version').value = pafSource.displayVersion;
+      clearPafCheck('Source AppID and Display Version copied into this project.');
+      markUnsaved();
+    });
+    $('paf-load-launcher').addEventListener('click', async () => {
+      if (state.busy) return;
+      const draft = $('paf-launcher-ini');
+      if (draft.value.trim()) { toast('The project already has a launcher draft. Edit it without replacing its settings.'); return; }
+      if (!pafSource) await inspectPortableSource();
+      if (!pafSource?.launcherIni || draft.value.trim()) { toast('No source Launcher.ini was imported.'); return; }
+      draft.value = pafSource.launcherIni;
+      draft.dispatchEvent(new Event('input', {bubbles:true}));
+      $('paf-readiness-status').textContent = 'Source Launcher.ini copied into the draft. The original folder is unchanged.';
+    });
+    $('paf-apply-launcher').addEventListener('click', applyPafLauncher);
+    $('paf-inspect').addEventListener('click', inspectPortableSource);
+    $('paf-validate').addEventListener('click', checkPortableFormat);
+    $('paf-build').addEventListener('click', () => buildPortable('paf'));
+    $('paf-browse-output').addEventListener('click', browsePafOutput);
     $('paf-readiness')?.addEventListener('click', checkPortableReadiness);
     $('sandboxie-capability')?.addEventListener('click', checkSandboxieCapability);
     $('sandboxie-capture')?.addEventListener('click', captureSandboxie);
@@ -2144,12 +3119,9 @@
     $('paf-browse-folder')?.addEventListener('click', async () => { try { const path = await invoke('choose_directory'); if (path) { $('paf-folder').value = displayPath(path); $('paf-folder').dispatchEvent(new Event('input', { bubbles: true })); } } catch (error) { toast(errorMessage(error), true); } });
     ideInit();
     wire();
-    const savedMode = storageGet('appwrap.studioMode', 'basic');
-    setMode(savedMode, false);
-    firstRun();
+    setMode('advanced');
     syncInstallFields();
     updateConfigureSummary();
-    activateTab('package');
     refreshGuide();
     invoke('studio_environment').then((environment) => {
       studio.environment = environment;
@@ -2159,9 +3131,13 @@
     fetch('examples/templates.json', { cache: 'no-store' }).then((response) => response.ok ? response.json() : { templates: [] }).then((data) => { studio.templates = data.templates || []; }).catch(() => {});
   }
   window.AppWrapStudio = {
-    init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, resetDerivedProjectState,
-    onPreviewUpdate: updateConfigureSummary,
+    init, go, requestBuild,
+    showStartupWizard() { if (storageGet(wizardStartupKey, false) !== true) showSetupWizard(); }, build, refreshReview, refreshGuide, setupPreview, previewForStage, rehearse, resetDerivedProjectState,
+    isStarterSourceSelection() { return wizard.guided && studio.currentStage === 'files' && (quickActive() ? hasUntouchedStarter() : fullStarterSource()); },
+    maybeShowWizardForNew(event) { if (storageGet(wizardNewKey, false) === true) showSetupWizard(event); },
+    onPreviewUpdate() { updateConfigureSummary(); updateFileOptions(); },
     onDocumentEdited() {
+      refreshFileMarkers();
       if (!state.busy) { studio.analysis = null; studio.reviewError = null; }
       if (!studio.currentReceipt || state.busy) return;
       $('build-state').textContent = 'Edits pending';
@@ -2171,9 +3147,7 @@
     onIdle() {
       updateConfigureSummary();
       syncWizardFooter(studio.currentStage || 'package');
-      $('paf-source').disabled = true;
-      document.querySelector('.paf-check input').disabled = true;
-      $('include-files').disabled = !studio.sourceScan?.files.length;
+      $('include-files').disabled = !visibleSourceFiles().length;
       $('compare-receipts').disabled = studio.receipts.length !== 2;
       refreshGuide();
     },

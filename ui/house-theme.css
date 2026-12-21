@@ -142,6 +142,72 @@
   --shadow-legacy: #00000070;
 }
 
+/* Editor only. Setup resets to Classic before applying its manifest theme. */
+:root[data-theme="amoled"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-2: #080809;
+  --face: #111113;
+  --face-2: #171719;
+  --panel: #101012;
+  --panel-2: #151517;
+  --panel-3: #1e1e21;
+  --sunken: #070709;
+  --sunken-2: #0c0c0e;
+  --border: #3f3d42;
+  --border-strong: #817d85;
+  --border-input: #78747d;
+  --text: #ffffff;
+  --text-muted: #ffffff;
+  --text-faint: #ffffff;
+  --amber: #ff7296;
+  --amber-hover: #ff8eab;
+  --amber-active: #ffa0b9;
+  --amber-soft: #3d101f;
+  --amber-faint: #2a0a16;
+  --amber-text: #ffffff;
+  --teal: #7cdaaa;
+  --teal-hover: #93e6b9;
+  --teal-soft: #10251b;
+  --danger: #ff91a4;
+  --danger-soft: #36131c;
+  --warning: #ffd28f;
+  --warning-soft: #302217;
+  --info: #ff8eab;
+  --info-soft: #321320;
+  --terminal: #070709;
+  --terminal-text: #ffffff;
+  --row-selected: #471127;
+  --row-selected-strong: #6b1731;
+  --selection-text: #ffffff;
+  --stage-active-bg: #3e1020;
+  --stage-active-border: #eb587d;
+  --stage-active-text: #ffffff;
+  --stage-active-desc: #ffffff;
+  --focus: #ff7296;
+  --edge-glint: #353238;
+  --control-top: #222023;
+  --control-bottom: #141416;
+  --primary-top: #8b1837;
+  --primary-bottom: #631129;
+  --primary-edge: #e8597e;
+  --success-fill: #175732;
+  --danger-fill: #8b1837;
+  --warning-fill: #674411;
+  --scrim: #000000;
+  --scroll-thumb: #726c76;
+  --scroll-thumb-hover: #a39ba7;
+  --seam: #3f3d42;
+  --shadow-legacy: #00000090;
+  --ui-font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --shadow: 0 8px 28px #000000b0;
+  --elevation: inset 0 1px 0 #353238, 0 2px 5px #00000090;
+  --recess: inset 0 1px 3px #00000090;
+  --chrome-gradient: var(--face);
+  --accent: var(--amber);
+  --accent-button: var(--primary-top);
+}
+
 /* The tokens supplied by a Studio JSON theme feed both the legacy names
    and the house surfaces. A session CSS import may still layer over them. */
 :root[data-theme="custom-json"] {

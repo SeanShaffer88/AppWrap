@@ -2,6 +2,20 @@
 
 Build Windows setup programs with a guided desktop editor or command-line tools.
 
+AppWrap is free and open source, with no paid tier, bundleware, or adware.
+It is a Windows-native, offline-first, project-based, wizard-driven, and
+portable-aware installer builder. AppWrap sends no telemetry; optional local
+diagnostics stay on the PC.
+
+**Design target:** Workflow-compatible and option-equivalent with Install
+Creator 2 Pro, with an original interface and implementation. This is a goal,
+not a claim of complete parity or project-file interchange. The three-step
+wizard stays the default. Full Setup and Advanced expose the detailed workflow.
+AppWrap uses a typed, schema-driven project and is designed to be secure by
+default, keyboard-first, and audit-friendly. Test build, signing, and rollback
+claims against the actual artifact and Windows configuration. See the
+[product design standard and PortableApps scope](docs/WORKFLOW-PARITY.md).
+
 **On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
 
 ## Start here
@@ -31,9 +45,9 @@ AppWrap is an offline-first Windows installer compiler and generated-installer r
 
 ## Guided studio
 
-In the current source, choose **Basic** or **Expert** from **View**. Both edit the same project and apply the same build safeguards. Basic walks through the numbered setup stages, shows the next action beside the navigation buttons and checks the package before enabling Files and Build.
+**Setup Wizard** opens over **Advanced** at each launch by default. On the first page, select **Do not open Setup Wizard at startup** to go directly to Advanced next time. Use **Next** and **Back** to work through the same project without leaving the wizard. Close it at any time to return to Advanced; **Wizard…** reopens it and lets you change the startup preference. The six Advanced icons are Files, Wizard Texts, Window, Options, Uninstaller, and Build. Hover to see a label.
 
-**Expert** opens a pipeline beside a simulated installer preview. Select a node to edit its inputs or run checks. The bottom tabs open Manifest, Assets, Pipeline, Rehearsal, PortableApps, Build and Receipt. The timeline shows stage order. Its bars do not measure elapsed time. Read actual build messages and receipts in the output console.
+**View → Expert Pipeline** opens the existing pipeline beside a simulated installer preview. It shares the same project and build safeguards as Advanced and the setup wizard. Select a node to edit its inputs or run checks. The bottom tabs open Manifest, Assets, Pipeline, Rehearsal, PortableApps, Build and Receipt. The timeline shows stage order. Its bars do not measure elapsed time. Read actual build messages and receipts in the output console.
 
 Drag a divider or use the arrow keys to resize panes. Toggle the explorer with **Ctrl+B**, inspector with **Ctrl+Alt+B**, and timeline and console with **Ctrl+J**. In small windows, use the same controls to open the side panels over the editor. **Ctrl+1**, **Ctrl+2** and **Ctrl+3** open Manifest, Build and Receipt. **Ctrl+Shift+B** starts the build workflow.
 
