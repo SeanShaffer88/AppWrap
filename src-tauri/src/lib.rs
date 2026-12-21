@@ -25,6 +25,7 @@ use base64::Engine;
 
 mod interactive_uninstall;
 mod studio;
+mod studio_build_diagnostic;
 mod studio_source_scans;
 
 #[derive(Default)]
@@ -290,20 +291,41 @@ fn validate_manifest(
 async fn compile_package(
     app: AppHandle,
     request: CompileRequest,
-) -> std::result::Result<appwrap_compiler::CompileResult, String> {
+) -> std::result::Result<appwrap_compiler::CompileResult, studio_build_diagnostic::BuildDiagnostic>
+{
+    use studio_build_diagnostic::{BuildComponent, BuildDiagnostic, BuildSetting};
+    let component = BuildComponent::WindowsInstaller;
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = if let Some(path) = request.runtime_override() {
             PathBuf::from(path)
         } else {
-            std::env::current_exe().map_err(|error| error.to_string())?
+            std::env::current_exe().map_err(|error| BuildDiagnostic::at(
+                component,
+                error.into(),
+                BuildSetting::RuntimeTemplate,
+                "AppWrap could not locate the running installer runtime.",
+                "Select a known AppWrap runtime template, or restart AppWrap.",
+            ))?
         };
-        let format = parse_format(&request.format)?;
+        let format = parse_format(&request.format).map_err(|message| BuildDiagnostic::at(
+            component,
+            appwrap_core::Error::Validation(message),
+            BuildSetting::Format,
+            "Unsupported manifest format.",
+            "Select TOML or JSON.",
+        ))?;
         let manifest_path =
             PathBuf::from(format!("{}.manifest.{}", request.output, request.format));
         // If Studio stops while building, report the last recorded step.
         // Another Studio window can still be building; do not modify its files.
         let recovery_error = |error: appwrap_core::Error| {
-            format!("Could not save the build record. No output files were changed: {error}")
+            BuildDiagnostic::at(
+                component,
+                error,
+                BuildSetting::Output,
+                "AppWrap could not save the build record. No output files were changed.",
+                "Check that the output and AppWrap data locations are writable and have free space.",
+            )
         };
         let store = appwrap_core::studio_project::ProjectStore::default_location()
             .map_err(recovery_error)?;
@@ -337,10 +359,11 @@ async fn compile_package(
         if let Ok(Some(attempt)) = journal.into_inner() {
             let _ = store.end_build(attempt);
         }
-        result.map_err(|error| error.to_string())
+        result.map_err(|error| BuildDiagnostic::from_error(component, error))
     })
     .await
-    .map_err(|error| error.to_string())?
+    .unwrap_or_else(|_| Err(BuildDiagnostic::worker_failed(component)))
+    .map_err(BuildDiagnostic::record)
 }
 
 #[tauri::command(rename_all = "camelCase")]

@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 
 use appwrap_service::{self, StudioAnalysisRequest};
 
+use crate::studio_build_diagnostic::{BuildComponent, BuildDiagnostic};
+
 fn compile_portable_request(
     mut request: appwrap_compiler::portable::build::BuildRequest,
-) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
+) -> appwrap_core::Result<appwrap_compiler::portable::build::BuildResult> {
     if let Some(setup) = request.setup.as_mut() {
         if setup.runtime_template.as_os_str().is_empty() {
-            setup.runtime_template = std::env::current_exe().map_err(|error| error.to_string())?;
+            setup.runtime_template = std::env::current_exe()?;
         }
     }
-    appwrap_compiler::portable::build::compile(request).map_err(|error| error.to_string())
+    appwrap_compiler::portable::build::compile(request)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -23,6 +25,7 @@ pub async fn compile_portable(
     tauri::async_runtime::spawn_blocking(move || compile_portable_request(request))
         .await
         .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -93,10 +96,15 @@ pub async fn portable_readiness(
 #[tauri::command(rename_all = "camelCase")]
 pub async fn build_portable(
     request: appwrap_compiler::portable::build::BuildRequest,
-) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
-    tauri::async_runtime::spawn_blocking(move || compile_portable_request(request))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<appwrap_compiler::portable::build::BuildResult, BuildDiagnostic> {
+    let component = BuildComponent::portable(request.setup.is_some());
+    tauri::async_runtime::spawn_blocking(move || {
+        compile_portable_request(request)
+            .map_err(|error| BuildDiagnostic::from_error(component, error))
+    })
+    .await
+    .unwrap_or_else(|_| Err(BuildDiagnostic::worker_failed(component)))
+    .map_err(BuildDiagnostic::record)
 }
 
 #[tauri::command(rename_all = "camelCase")]
