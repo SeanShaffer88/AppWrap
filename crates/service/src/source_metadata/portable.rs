@@ -35,6 +35,7 @@ const LAUNCHER_KEYS: Keys = &[
 #[serde(rename_all = "camelCase")]
 pub struct PortableAppsMetadata {
     pub app_id: String,
+    pub app_only_selection: bool,
     pub name: Option<String>,
     pub package_version: Option<String>,
     pub display_version: Option<String>,
@@ -156,6 +157,7 @@ pub(super) fn discover(root: &Path, warnings: &mut Vec<String>) -> Option<Portab
         });
     Some(PortableAppsMetadata {
         app_id,
+        app_only_selection: app_dir.is_empty(),
         name: ini.remove(&("Details", "Name")).and_then(display),
         package_version,
         display_version: ini.remove(&("Version", "DisplayVersion")).and_then(display),
@@ -445,6 +447,7 @@ mod tests {
         let report = super::super::discover(root.to_str().unwrap()).unwrap();
         let paf = report.portable_apps.expect("PortableApps metadata");
         assert_eq!(paf.app_id, "DemoPortable");
+        assert!(!paf.app_only_selection);
         assert_eq!(paf.name.as_deref(), Some("Demo Portable"));
         assert_eq!(paf.package_version.as_deref(), Some("3.2.1.0"));
         assert_eq!(paf.display_version.as_deref(), Some("3.2.1"));
@@ -477,6 +480,7 @@ mod tests {
             .unwrap()
             .portable_apps
             .unwrap();
+        assert!(payload.app_only_selection);
         assert!(payload.start.is_none());
         assert_eq!(
             payload.program_executable.as_deref(),
