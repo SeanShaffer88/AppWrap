@@ -63,14 +63,23 @@
       .map((key) => [key, value[key]]));
   }
 
-  function collect() {
+  function captureBuildInputs() {
     const build = {};
     for (const [key, id] of Object.entries(BUILD_FIELDS)) build[key] = $(id)?.value.trim() || '';
+    return Object.freeze({
+      manifest: Object.freeze({
+        format: $('manifest-format').value === 'json' ? 'json' : 'toml',
+        text: $('manifest-editor').value,
+      }),
+      build: Object.freeze(build),
+    });
+  }
+
+  function collect() {
     const metadataOverrides = window.AppWrapUnified?.metadataOverrides?.() || [];
     return {
       appwrapProject: 1,
-      manifest: { format: $('manifest-format').value === 'json' ? 'json' : 'toml', text: $('manifest-editor').value },
-      build,
+      ...captureBuildInputs(),
       studio: {
         fileEdits: window.AppWrapStudio?.fileEdits || {},
         predecessorReceipt: window.AppWrapStudio?.releaseReceipt || null,
@@ -628,7 +637,7 @@
   }
 
   window.AppWrapProject = {
-    init, save, saveAs, open, openPath, markDirty, startUnnamed, checkRecovery, renderStatus, statusText, confirmDiscardEdits,
+    init, save, saveAs, open, openPath, markDirty, startUnnamed, checkRecovery, renderStatus, statusText, confirmDiscardEdits, captureBuildInputs,
     get state() { return { ...project }; },
   };
   init();

@@ -126,6 +126,17 @@ try {
     assert.match(await page.locator('#unified-source-status').textContent(),/256 x 256, 32-bit/);
     assert.equal(await page.locator('#branding-icon').inputValue(),'');
     assert.equal(await page.locator('#package-name').inputValue(),'Fixture Tool');
+    const snapshot = await page.evaluate(() => {
+      const value = AppWrapProject.captureBuildInputs();
+      const request = compileRequest();
+      return {
+        manifestMatch: value.manifest.text === request.manifestText,
+        sourceMatch: value.build.sourceRoot === request.sourceRoot,
+        frozen: [value, value.manifest, value.build, request].every(Object.isFrozen),
+        savedOverwrite: Object.hasOwn(value.build,'overwrite'),
+      };
+    });
+    assert.deepEqual(snapshot,{manifestMatch:true,sourceMatch:true,frozen:true,savedOverwrite:false});
     assert.equal(await page.locator('#package-version').inputValue(),'2.0.0');
     assert.equal(await page.locator('#package-publisher').inputValue(),'Fixture Publisher');
     const manifest = JSON.parse(await page.locator('#manifest-editor').inputValue());

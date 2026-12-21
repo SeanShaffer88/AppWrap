@@ -343,17 +343,19 @@ async function renderRecommendations(manifest, text, format) {
 function errorMessage(error) { return typeof error === 'string' ? error : error?.message || String(error); }
 
 function compileRequest() {
-  return {
-    manifestText: $('manifest-editor').value,
-    format: $('manifest-format').value,
-    sourceRoot: $('source-root').value.trim(),
-    output: $('output-path').value.trim(),
-    runtimeTemplate: $('runtime-template').value.trim(),
-    signingKey: $('signing-key').value.trim(),
-    keyId: $('key-id').value.trim() || 'release',
-    hardwareId: $('hardware-id').value.trim() || null,
+  const {manifest, build} = window.AppWrapProject.captureBuildInputs();
+  // Overwrite authorization belongs to this run, not to the saved project.
+  return Object.freeze({
+    manifestText: manifest.text,
+    format: manifest.format,
+    sourceRoot: build.sourceRoot,
+    output: build.outputPath,
+    runtimeTemplate: build.runtimeTemplate,
+    signingKey: build.signingKey,
+    keyId: build.keyId || 'release',
+    hardwareId: build.hardwareId || null,
     overwrite: $('overwrite-output').checked,
-  };
+  });
 }
 
 async function buildInstaller() {
