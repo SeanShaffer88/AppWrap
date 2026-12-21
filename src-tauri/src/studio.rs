@@ -117,6 +117,18 @@ pub async fn scan_source_folder(source_root: String) -> Result<serde_json::Value
     .map_err(|error| error.to_string())?
 }
 
+/// Read executable version resources without loading or running an executable.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn discover_source_metadata(
+    source_dir: String,
+) -> Result<appwrap_service::source_metadata::SourceMetadataReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::source_metadata::discover(&source_dir)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn studio_environment() -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(appwrap_service::studio_environment)

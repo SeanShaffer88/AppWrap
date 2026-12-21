@@ -710,6 +710,7 @@ pub fn run() {
             system_appearance,
             studio::analyze_package,
             studio::scan_source_folder,
+            studio::discover_source_metadata,
             studio::studio_environment,
             studio::sandboxie_capability,
             studio::sandboxie_capture,

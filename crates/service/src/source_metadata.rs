@@ -1,0 +1,393 @@
+//! Bounded, read-only Windows executable metadata for the selected source folder.
+
+mod pe;
+
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Component, Path, PathBuf, Prefix};
+
+use serde::Serialize;
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDriveTypeW, GetFileInformationByHandle, QueryDosDeviceW, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+};
+
+const MAX_ENTRIES: usize = 1024;
+const MAX_EXE_PROBES: usize = 48;
+const MAX_CANDIDATES: usize = 24;
+const MAX_DEPTH: usize = 4;
+const MAX_SOURCE_DEPTH: usize = 32;
+const MAX_PATH_UNITS: usize = 4096;
+const DRIVE_FIXED: u32 = 3;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMetadataReport {
+    pub candidates: Vec<ExecutableCandidate>,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutableCandidate {
+    pub relative_path: String,
+    pub architecture: &'static str,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub publisher: Option<String>,
+    pub description: Option<String>,
+}
+
+pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
+    let root = Path::new(source_dir);
+    // Hold each directory open without write or delete sharing. Subsequent
+    // traversal never reopens an unchecked directory or follows a link.
+    let _root_and_ancestors = retain_root(root, source_dir)?;
+    let mut scan = Scan::default();
+    scan.visit(root, root, 0)?;
+    scan.candidates.sort_by(|a, b| {
+        a.relative_path
+            .matches('/')
+            .count()
+            .cmp(&b.relative_path.matches('/').count())
+            .then_with(|| a.relative_path.cmp(&b.relative_path))
+    });
+    let mut warnings = Vec::new();
+    if scan.truncated {
+        warnings.push(
+            "The search reached a limit. Some executable candidates were not inspected.".into(),
+        );
+    }
+    if scan.skipped > 0 {
+        warnings.push(format!(
+            "{} entries could not be inspected (unreadable, linked, offline, or unsupported).",
+            scan.skipped
+        ));
+    }
+    if scan.candidates.is_empty() {
+        warnings
+            .push("No Windows executable was found in the inspected part of this folder.".into());
+    } else if scan.candidates.iter().any(|item| {
+        item.name.is_none()
+            || item.version.is_none()
+            || item.publisher.is_none()
+            || item.description.is_none()
+    }) {
+        warnings.push("Some executable metadata was missing or could not be read.".into());
+    }
+    Ok(SourceMetadataReport {
+        candidates: scan.candidates,
+        truncated: scan.truncated,
+        warnings,
+    })
+}
+
+#[derive(Default)]
+struct Scan {
+    candidates: Vec<ExecutableCandidate>,
+    visited: usize,
+    probes: usize,
+    skipped: usize,
+    truncated: bool,
+}
+
+impl Scan {
+    fn visit(&mut self, root: &Path, folder: &Path, depth: usize) -> Result<(), String> {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(_) if depth > 0 => {
+                self.skipped += 1;
+                return Ok(());
+            }
+            Err(_) => return Err("AppWrap could not list the selected source folder.".into()),
+        };
+        for entry in entries {
+            if self.visited >= MAX_ENTRIES
+                || self.probes >= MAX_EXE_PROBES
+                || self.candidates.len() >= MAX_CANDIDATES
+            {
+                self.truncated = true;
+                break;
+            }
+            self.visited += 1;
+            let Ok(entry) = entry else {
+                self.skipped += 1;
+                continue;
+            };
+            let name = entry.file_name();
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                self.skipped += 1;
+                continue;
+            };
+            if !ordinary_name(&name) || kind.is_symlink() {
+                self.skipped += 1;
+            } else if kind.is_dir() {
+                if depth == MAX_DEPTH {
+                    self.truncated = true;
+                } else if let Ok(_held) = open_ordinary(&path, true) {
+                    self.visit(root, &path, depth + 1)?;
+                } else {
+                    self.skipped += 1;
+                }
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                self.probes += 1;
+                let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+                    self.skipped += 1;
+                    continue;
+                };
+                let Ok(file) = open_ordinary(&path, false) else {
+                    self.skipped += 1;
+                    continue;
+                };
+                if let Some((architecture, fields)) = pe::inspect(file) {
+                    self.candidates.push(ExecutableCandidate {
+                        relative_path: relative.replace('\\', "/"),
+                        architecture,
+                        name: fields.name,
+                        version: fields.version,
+                        publisher: fields.publisher,
+                        description: fields.description,
+                    });
+                } else {
+                    self.skipped += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn ordinary_name(name: &OsStr) -> bool {
+    let Some(text) = name.to_str() else {
+        return false;
+    };
+    if text.is_empty()
+        || text.ends_with(['.', ' '])
+        || text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    let stem = text
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return false;
+    }
+    // Windows also treats the superscript digits as device suffixes.
+    !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|tail| {
+            matches!(
+                tail,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
+fn retain_root(root: &Path, text: &str) -> Result<Vec<File>, String> {
+    let invalid = || "Select an absolute source folder on a fixed local Windows drive.".to_string();
+    if text.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS
+        || text.contains('\0')
+        || text
+            .split(['\\', '/'])
+            .any(|part| matches!(part, "." | ".."))
+    {
+        return Err(invalid());
+    }
+    let mut parts = root.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(invalid());
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return Err(invalid());
+    };
+    if parts.next() != Some(Component::RootDir) {
+        return Err(invalid());
+    }
+    let drive = format!("{}:", char::from(letter));
+    let drive_root = format!("{drive}\\");
+    let drive_name: Vec<u16> = drive.encode_utf16().chain(Some(0)).collect();
+    let drive_name_root: Vec<u16> = drive_root.encode_utf16().chain(Some(0)).collect();
+    let mut mapping = [0u16; 512];
+    // Accept direct volume devices only: no UNC, mapped drives, or SUBST aliases.
+    // SAFETY: the UTF-16 inputs are NUL terminated and the output has the stated length.
+    if unsafe { GetDriveTypeW(drive_name_root.as_ptr()) } != DRIVE_FIXED
+        || unsafe {
+            QueryDosDeviceW(
+                drive_name.as_ptr(),
+                mapping.as_mut_ptr(),
+                mapping.len() as u32,
+            )
+        } == 0
+    {
+        return Err(invalid());
+    }
+    let device = String::from_utf16_lossy(
+        &mapping[..mapping
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(mapping.len())],
+    );
+    if !device
+        .strip_prefix(r"\Device\HarddiskVolume")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return Err(invalid());
+    }
+    let parts: Vec<_> = parts.take(MAX_SOURCE_DEPTH + 1).collect();
+    if parts.len() > MAX_SOURCE_DEPTH
+        || parts
+            .iter()
+            .any(|part| !matches!(part, Component::Normal(name) if ordinary_name(name)))
+    {
+        return Err(invalid());
+    }
+    let mut path = PathBuf::from(drive_root);
+    let mut held = Vec::with_capacity(parts.len() + 1);
+    let open_dir = |p: &Path| {
+        open_ordinary(p, true).map_err(|_| {
+            "The source folder and its parent folders must be readable ordinary directories, not links or offline entries.".to_string()
+        })
+    };
+    held.push(open_dir(&path)?);
+    for part in parts {
+        path.push(part.as_os_str());
+        held.push(open_dir(&path)?);
+    }
+    Ok(held)
+}
+
+fn open_ordinary(path: &Path, directory: bool) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(
+            (FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+                | if directory {
+                    FILE_FLAG_BACKUP_SEMANTICS
+                } else {
+                    0
+                },
+        )
+        .open(path)?;
+    let metadata = file.metadata()?;
+    let rejected_attributes = FILE_ATTRIBUTE_REPARSE_POINT
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_DEVICE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    if metadata.file_attributes() & rejected_attributes != 0
+        || if directory {
+            !metadata.is_dir()
+        } else {
+            !metadata.is_file()
+        }
+    {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    if !directory {
+        // Reject aliases to a file that can be named outside this source tree.
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // SAFETY: file owns a live Windows handle; the API fills the output on success.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0
+            || unsafe { info.assume_init() }.nNumberOfLinks != 1
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_tree_only_and_read_only() {
+        let test = tempfile::tempdir().unwrap();
+        let source = test.path().join("source");
+        fs::create_dir_all(source.join("tools")).unwrap();
+        let data = pe::fixture(0x8664, true);
+        fs::write(source.join("app.exe"), &data).unwrap();
+        fs::write(source.join("README.txt"), b"Ignore.").unwrap();
+        fs::write(source.join("tools/helper.EXE"), pe::fixture(0xaa64, false)).unwrap();
+        fs::write(test.path().join("outside.exe"), &data).unwrap();
+        fs::hard_link(test.path().join("outside.exe"), source.join("linked.exe")).unwrap();
+
+        let report = discover(source.to_str().unwrap()).unwrap();
+        assert_eq!(report.candidates.len(), 2);
+        assert!(!report.truncated);
+        assert_eq!(report.candidates[0].relative_path, "app.exe");
+        assert_eq!(report.candidates[0].name.as_deref(), Some("Example Tool"));
+        assert_eq!(report.candidates[1].relative_path, "tools/helper.EXE");
+        assert_eq!(report.candidates[1].architecture, "arm64");
+        assert!(report.candidates[1].version.is_none());
+        assert_eq!(fs::read(source.join("app.exe")).unwrap(), data);
+        assert_eq!(fs::read(test.path().join("outside.exe")).unwrap(), data);
+    }
+
+    #[test]
+    fn unsupported_source_forms_refuse_before_inspection() {
+        for path in [
+            r"\server\share\source",
+            r"\\server\share\source",
+            r"\\?\C:\source",
+            r"C:relative",
+            r"C:\source\..\other",
+            r"C:\source:alternate",
+            r"C:\source\LPT¹.exe",
+        ] {
+            assert!(discover(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn actual_windows_executable_is_read_without_launch() {
+        let source = tempfile::tempdir().unwrap();
+        fs::copy(
+            std::env::current_exe().unwrap(),
+            source.path().join("copy.exe"),
+        )
+        .unwrap();
+        let report = discover(source.path().to_str().unwrap()).unwrap();
+        assert_eq!(report.candidates.len(), 1);
+        let expected = match std::env::consts::ARCH {
+            "x86" => "x86",
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            _ => "unknown",
+        };
+        assert_eq!(report.candidates[0].architecture, expected);
+    }
+
+    #[test]
+    fn stops_at_candidate_limit() {
+        let source = tempfile::tempdir().unwrap();
+        let data = pe::fixture(0x8664, false);
+        for i in 0..MAX_CANDIDATES + 3 {
+            fs::write(source.path().join(format!("tool{i}.exe")), &data).unwrap();
+        }
+        let report = discover(source.path().to_str().unwrap()).unwrap();
+        assert_eq!(report.candidates.len(), MAX_CANDIDATES);
+        assert!(report.truncated);
+    }
+}
