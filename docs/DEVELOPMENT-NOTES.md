@@ -843,3 +843,25 @@ IDE view (re-themed light, logic untouched), the generated-installer preview.
 - Reconciled #70 with main without dropping the archive containment check or the current path separator handling. Treat only an absent path as absent. Refuse a path that Windows cannot inspect.
 - The exact checked source was 882f44fefee2ed154851d2ed82c61ef42794571a. The merge 3706f8e50d1c67c05751b59e7807b8568509dc93 has the same tree. The Windows core and runtime tests passed locally (71 tests), and both Windows and both Linux GitHub checks passed on the refreshed candidate.
 - The tests check app-owned staging, installed state, and safe archive paths. They do not replace an elevated installer upgrade, rollback, or uninstall in a disposable Windows guest. No release was made.
+
+## Default Studio workspace policy
+
+**Every feature must justify its presence in the default interface.**
+
+Keep the ordinary path in one window: choose the source, review app name and
+version, select the package type and destination, then build. Put specialized
+settings in contextual Advanced Options, preferences, existing presets, or the
+CLI. Keep the Zinc theme. Do not add a startup wizard, permanent sidebar,
+duplicate workflow, decorative control, or a dialog for a task an existing
+panel can handle. Use a dialog when a system chooser or a separate safety
+decision requires one.
+
+A visibility rule must not discard settings or grant permission. Validate
+backend capabilities before performing work, even when the associated control
+is hidden. Prefer safe suggestions that identify their source; do not replace
+an explicit user setting. Check keyboard reachability, focus return, and
+scaled layout on every change to this workspace.
+
+Use [the supplemental release checklist](APPWRAP-SUPPLEMENTAL-VERIFICATION.md)
+to track proof. Passing a browser test with mocked commands does not establish
+that Windows accepted the actual desktop request.
