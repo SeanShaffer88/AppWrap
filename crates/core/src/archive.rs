@@ -880,7 +880,7 @@ fn compress(plain: &[u8], codec: Codec, level: i32) -> Result<Vec<u8>> {
     }
 }
 
-fn read_up_to(input: &mut File, output: &mut [u8]) -> Result<usize> {
+fn read_up_to(input: &mut impl Read, output: &mut [u8]) -> Result<usize> {
     let mut read = 0;
     while read < output.len() {
         let count = input

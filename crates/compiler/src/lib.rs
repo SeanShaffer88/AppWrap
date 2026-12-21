@@ -146,8 +146,8 @@ pub struct GeneratedWizardIcon<'a> {
 /// An explicit manifest `branding.icon` takes precedence. Pass `None` to use
 /// ordinary default branding. The compiler bounds the buffer and checks the
 /// ICO directory header; the caller validates the actual icon image payloads.
-/// The icon is embedded in the output archive only: the manifest text and
-/// input directories are not changed, and the runtime PE icon is not patched.
+/// The icon is embedded in the output archive only: the manifest text
+/// is not rewritten, no icon is staged in input directories, and the PE icon is unchanged.
 pub fn compile_text_controlled_with_wizard_icon(
     options: CompileOptions,
     manifest_text: &str,
