@@ -30,7 +30,7 @@ try {
     await ctx.addInitScript(() => {
       const app = { package:{id:'sample',name:'Sample',version:'1.0.0',publisher:'Fixture'}, install:{default_scope:'per_user',default_dir:'{localappdata}\\Fixture'},components:[],files:[],actions:[],security:{} };
       globalThis.calls = [];
-      globalThis.paths = ['C:\\Fixtures\\Application','C:\\Output'];
+      globalThis.paths = ['C:/Fixtures/ToCancel','C:\\Fixtures\\Application','C:\\Output'];
       globalThis.__TAURI__ = {
         window:{getCurrentWindow:()=>({onDragDropEvent:async cb => {globalThis.dropFixture=cb; return ()=>{};}})},
         event:{listen:async()=>()=>{}},core:{invoke:async(command,args)=>{
@@ -38,8 +38,13 @@ try {
           switch(command) {
             case 'app_mode': return 'compiler';
             case 'choose_directory': return paths.shift();
-            case 'scan_source_folder': return {root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400}],totalBytes:4400};
-            case 'discover_source_metadata':return {candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0',publisher:'Fixture Publisher',description:'Test fixture'}],truncated:false};
+            case 'inspect_studio_source': {
+              const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400}],totalBytes:4400},
+                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0',publisher:'Fixture Publisher',description:'Test fixture'}],truncated:false}};
+              if (args.sourceRoot.endsWith('ToCancel')) return new Promise(resolve => {globalThis.releaseCanceledInspection=()=>resolve(answer);});
+              return answer;
+            }
+            case 'cancel_studio_source': return {status:'requested'};
             case 'validate_manifest':return args.format === 'json' ? {...app,...JSON.parse(args.manifestText)} : app;
             case 'system_appearance':return {};
             case 'studio_environment':return {defaultSigningKey:'C:\\Key\\appwrap.key'};
@@ -90,7 +95,19 @@ try {
     assert.ok(theme.buttonContrast >= 4.5 && theme.hintContrast >= 4.5);
     await page.waitForFunction(() => typeof dropFixture === 'function');
     await page.evaluate(() => dropFixture({ payload:{ type:'drop', paths:['C:/Outside'], position:{ x:0, y:0 } } }));
-    assert.equal(await page.evaluate(() => calls.some(([command]) => command === 'discover_source_metadata')),false);
+    assert.equal(await page.evaluate(() => calls.some(([command]) => command === 'inspect_studio_source')),false);
+    await page.locator('#unified-choose-source').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => typeof releaseCanceledInspection === 'function');
+    assert.equal(await page.locator('#unified-choose-source').textContent(),'Cancel inspection');
+    await page.locator('#unified-choose-source').click();
+    assert.match(await page.locator('#unified-source-status').textContent(),/canceled/);
+    await page.evaluate(()=>releaseCanceledInspection());
+    await page.waitForFunction(()=>document.querySelector('#unified-choose-source').textContent==='Choose Folder');
+    assert.equal(await page.locator('#unified-source-path').textContent(),'No folder selected');
+    const scanIds = await page.evaluate(()=>calls.filter(([name])=>name==='inspect_studio_source'||name==='cancel_studio_source').map(([,args])=>args.scanId));
+    assert.equal(scanIds.length,2);
+    assert.equal(scanIds[0],scanIds[1]);
     await page.locator('#unified-choose-source').focus();
     await page.keyboard.press('Enter');
     await page.locator('#unified-executable').waitFor();

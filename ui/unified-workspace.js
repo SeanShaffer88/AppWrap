@@ -17,7 +17,8 @@
   ];
 
   let ops;
-  let scanning = false;
+  let scanning = null;
+  let scanSequence = 0;
   let discovered = [];
   let selectedPath = '';
   let suggestions = {};
@@ -169,24 +170,57 @@
     }));
   }
 
+  function finishInspection(operation) {
+    if (scanning !== operation) return;
+    scanning = null;
+    $('unified-choose-source').textContent = 'Choose Folder';
+    $('unified-drop-zone').removeAttribute('aria-busy');
+  }
+
+  function cancelInspection() {
+    const operation = scanning;
+    if (!operation) return;
+    finishInspection(operation);
+    $('unified-source-status').textContent = 'Inspection canceled. The current project is unchanged.';
+    void invoke('cancel_studio_source', {scanId:operation.id}).catch(() => {
+      // A stale response cannot replace the project, even if the transport closed.
+    });
+  }
+
   async function choose() {
-    if (state.busy || scanning) return;
+    if (scanning) { cancelInspection(); return; }
+    if (state.busy) return;
     try { const path = await invoke('choose_directory'); if (path) await drop(path); }
     catch (error) { toast(errorMessage(error), true); }
   }
 
   async function drop(path) {
     if (state.busy || scanning || $('modal-root').firstElementChild || document.querySelector('.dialog-backdrop:not([hidden])')) return;
-    scanning = true;
+    const operation = {
+      id: globalThis.crypto?.randomUUID?.() || 'scan-' + Date.now().toString(36) + '-' + (++scanSequence),
+      mode: ops.outputMode(),
+    };
+    scanning = operation;
+    $('unified-choose-source').textContent = 'Cancel inspection';
+    $('unified-drop-zone').setAttribute('aria-busy', 'true');
     const status = $('unified-source-status');
     const previous = status.textContent;
     const revision = window.AppWrapProject?.state.revision;
     status.textContent = 'Inspecting the folder without running its files…';
     try {
-      // The bounded scanner first refuses network, offline and linked roots.
-      // Only then ask the existing compiler to inventory the payload.
-      const details = await invoke('discover_source_metadata', { sourceDir: path });
-      const scan = await invoke('scan_source_folder', { sourceRoot: path });
+      // The native operation keeps validated source ancestry open across
+      // metadata and inventory and can cooperatively stop both reads.
+      const inspected = await invoke('inspect_studio_source', {sourceRoot:path, scanId:operation.id});
+      if (scanning !== operation) return;
+      if (inspected?.status === 'canceled') {
+        status.textContent = inspected.reason === 'deadline' ?
+          'Inspection timed out. Choose a smaller folder; the project is unchanged.' :
+          'Inspection canceled. The current project is unchanged.';
+        return;
+      }
+      if (inspected?.status !== 'complete') throw new Error('AppWrap did not return a completed inspection.');
+      const details = inspected.metadata;
+      const scan = inspected.inventory;
       if (!Array.isArray(scan.files) || !scan.files.length) throw new Error('The folder contains no package files.');
       const pathKey = (value) => value.replace(/\\/g, '/').toLowerCase();
       const byPath = new Map((details?.candidates || []).map((c) => [pathKey(c.relativePath), c]));
@@ -195,7 +229,8 @@
         ...(byPath.get(pathKey(source)) || { architecture: 'unknown' }), relativePath: source,
       }));
       const candidate = exes.length === 1 && !details?.truncated && byPath.has(pathKey(candidates[0].relativePath)) && !isHelper(candidates[0].relativePath) ? candidates[0] : null;
-      if (state.busy || $('modal-root').firstElementChild || window.AppWrapProject?.state.revision !== revision) {
+      if (state.busy || ops.outputMode() !== operation.mode || $('modal-root').firstElementChild ||
+          window.AppWrapProject?.state.revision !== revision) {
         throw new Error('The project changed during inspection. Choose the folder again.');
       }
       const inferred = candidate ? filename(candidate.relativePath).replace(/\.exe$/i, '') : filename(scan.root);
@@ -218,8 +253,12 @@
       };
       const json = JSON.stringify(manifest, null, 2) + '\n';
       if (new TextEncoder().encode(json).length > 4 * 1024 * 1024) throw new Error('This folder would exceed the project size limit.');
-      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) { status.textContent = previous; return; }
-      if (state.busy) throw new Error('Wait for the active operation; the project was not replaced.');
+      if (window.AppWrapProject && !await window.AppWrapProject.confirmDiscardEdits()) {
+        if (scanning === operation) status.textContent = previous;
+        return;
+      }
+      if (scanning !== operation) return;
+      if (state.busy || ops.outputMode() !== operation.mode) throw new Error('Build settings changed; choose the folder again.');
       ops.applySource(scan, json);
       suggestedTargets = automaticTargets;
       if (portable?.appId && !portable.appOnlySelection) {
@@ -245,8 +284,9 @@
         if (typeof warning === 'string' && warning.length <= 240) hints.push(warning);
       }
       showCandidates(candidates, selectedPath, [message, ...hints].join(' '));
-    } catch (error) { status.textContent = `${errorMessage(error)} The project was not replaced.`; }
-    finally { scanning = false; }
+    } catch (error) {
+      if (scanning === operation) status.textContent = errorMessage(error) + ' The project was not replaced.';
+    } finally { finishInspection(operation); }
   }
 
   function detectedTargets(candidate) {
@@ -303,6 +343,11 @@
   }
 
   function ready({setup, paf}) {
+    if (scanning) {
+      $('unified-choose-source').focus();
+      showOutcome('input', 'Wait for the folder inspection or cancel it before building.');
+      return false;
+    }
     const missing = [
       [!$('package-name').value.trim(), null, 'package-name', 'Enter the application name.'],
       [!isVersion($('package-version').value.trim()), null, 'package-version', 'Enter a version such as 1.0.0.'],
