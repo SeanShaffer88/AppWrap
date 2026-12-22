@@ -161,8 +161,6 @@
         : '';
     }).observe(checks, { attributes:true, attributeFilter:['class'], childList:true, subtree:true });
     host.hidden = false;
-    const LogicalSize = globalThis.__TAURI__?.dpi?.LogicalSize;
-    if (LogicalSize && nativeWindow?.setMinSize) void nativeWindow.setMinSize(new LogicalSize(430,330)).catch(() => {});
     sync('setup');
   }
 

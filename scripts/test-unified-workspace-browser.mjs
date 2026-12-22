@@ -165,6 +165,8 @@ try {
     await page.locator('#unified-choose-source').focus();
     await page.keyboard.press('Enter');
     await page.locator('#unified-executable').waitFor();
+    assert.equal(await page.getByRole('textbox',{name:'App name',exact:true}).count(),1);
+    assert.equal(await page.getByRole('textbox',{name:'Version',exact:true}).count(),1);
     assert.equal(await page.locator('#unified-executable').inputValue(),'');
     await page.waitForFunction(() => document.querySelector('#unified-inline').textContent === 'Enter the app version, for example 1.0.0.');
     assert.equal(await page.locator('#package-version').inputValue(),'');

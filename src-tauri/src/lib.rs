@@ -28,6 +28,7 @@ mod studio;
 mod studio_build_diagnostic;
 mod studio_builds;
 mod studio_source_scans;
+mod studio_window;
 
 #[derive(Default)]
 struct UiState {
@@ -790,6 +791,7 @@ pub fn run() {
     let generated_installer = std::env::current_exe()
         .ok()
         .filter(|executable| has_overlay(executable).unwrap_or(false));
+    let studio_mode = generated_installer.is_none();
     if let Some(executable) = generated_installer {
         if let Some(arguments) = silent_arguments(&arguments, &executable) {
             std::process::exit(appwrap_cli::run(&arguments));
@@ -816,6 +818,16 @@ pub fn run() {
         std::process::exit(1);
     }
     tauri::Builder::default()
+        .setup(move |app| {
+            if studio_mode {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Err(error) = studio_window::fit_to_work_area(&window) {
+                        let _ = RunLog::default().write("studio_window", &error.to_string());
+                    }
+                }
+            }
+            Ok(())
+        })
         .manage(UiState::default())
         .manage(studio_source_scans::StudioSourceScans::default())
         .manage(studio_builds::StudioBuilds::default())
