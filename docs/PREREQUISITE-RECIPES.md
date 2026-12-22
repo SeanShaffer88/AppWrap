@@ -119,3 +119,5 @@ organization. That executable was a signature fixture, not a setup bundle.
 The verifier did not authorize or run any file. This run did not clear or
 prime the Windows trust store and does not qualify a cold certificate cache,
 redistribution, or offline installation.
+
+See the [separate .NET offline install rehearsal](PREREQUISITE-OFFLINE-REHEARSAL.md) for the exact vendor fixture.
