@@ -45,7 +45,7 @@ try {
             case 'choose_directory': return paths.shift();
             case 'inspect_studio_source': {
               const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400},{source:'Fixture.runtimeconfig.json',bytes:200},{source:'WebView2Loader.dll',bytes:600},{source:'vcruntime140_1.dll',bytes:700}],totalBytes:5900},
-                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0.17',publisher:'Fixture Publisher',description:'Test fixture',applicationIcon:{width:256,height:256,bitDepth:32}}],truncated:false}};
+                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0.17',publisher:'Fixture Publisher',description:'Test fixture',applicationIcon:{width:256,height:256,bitDepth:32},runtimeHints:{dotNet:{kind:'shared_frameworks',frameworks:[{name:'Microsoft.WindowsDesktop.App',version:'8.0.0'}],rollForward:'Minor'},adjacentWebview2Loader:true}},{relativePath:'Helper.exe',architecture:'x64',runtimeHints:{dotNet:{kind:'included_frameworks'},adjacentWebview2Loader:false}}],truncated:false}};
               if (args.sourceRoot.endsWith('PortableFixtureReady')) answer.metadata.portableApps = {
                 appId:'ExamplePortable', name:'Package name must not replace manual input',
                 displayVersion:'3.0.0', publisher:'Detected publisher', appOnlySelection:false,
@@ -174,6 +174,10 @@ try {
     for (const hint of ['.NET metadata','WebView2 loader','Visual C++ runtime files','not verified prerequisites']) assert.ok(hints.includes(hint));
     await page.locator('#unified-executable').selectOption('Fixture.exe');
     assert.match(await page.locator('#unified-source-status').textContent(),/256 x 256, 32-bit/);
+    const selectedHints = await page.locator('#unified-source-status').textContent();
+    assert.match(selectedHints,/Microsoft.WindowsDesktop.App 8\.0\.0/);
+    assert.match(selectedHints,/Declared roll-forward: Minor/);
+    assert.match(selectedHints,/does not identify an installed or required WebView2 runtime/);
     assert.equal(await page.locator('#branding-icon').inputValue(),'');
     assert.equal(await page.locator('#package-name').inputValue(),'Fixture Tool');
     const snapshot = await page.evaluate(() => {
@@ -195,6 +199,9 @@ try {
     assert.equal(manifest.install.default_scope,'per_user');
     assert.equal(manifest.prerequisites,undefined);
     assert.deepEqual(manifest.install.architectures,['x64']);
+    await page.locator('#unified-executable').selectOption('Helper.exe');
+    assert.match(await page.locator('#unified-source-status').textContent(),/declares included frameworks/);
+    assert.doesNotMatch(await page.locator('#unified-source-status').textContent(),/WindowsDesktop|WebView2/);
     await page.locator('#unified-executable').selectOption('__none__');
     const dataOnly = JSON.parse(await page.locator('#manifest-editor').inputValue());
     assert.equal(dataOnly.package.main_executable,undefined);

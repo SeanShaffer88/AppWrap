@@ -1,5 +1,6 @@
 //! Read small ranges from an inert PE file. No Windows image/resource loader.
 
+use super::runtime_hints::RuntimeImports;
 use super::ApplicationIcon;
 
 use std::io::{Read, Seek, SeekFrom};
@@ -18,6 +19,7 @@ pub(super) struct Fields {
     pub publisher: Option<String>,
     pub description: Option<String>,
     pub application_icon: Option<ApplicationIcon>,
+    pub runtime_imports: RuntimeImports,
 }
 
 struct Bounded<R> {
@@ -117,11 +119,81 @@ pub(super) fn inspect<R: Read + Seek>(reader: R) -> Option<(&'static str, Fields
     let mut fields =
         read_version(&mut read, &pe.optional, pe.number_of_dirs, &pe.sections).unwrap_or_default();
     fields.application_icon = read_icon(&mut read, &pe, false).map(|(description, _)| description);
+    // Imports have a separate bounded budget so large version resources do not
+    // determine which import hints are available (or vice versa).
+    read.remaining = 24 * 1024;
+    fields.runtime_imports = RuntimeImports {
+        load_time: runtime_import_table(&mut read, &pe, false).unwrap_or_default(),
+        delay_load: runtime_import_table(&mut read, &pe, true).unwrap_or_default(),
+    };
     Some((pe.architecture, fields))
 }
 
 // 256x256 BGRA plus a 1-bit, four-byte-aligned AND mask and the header.
 // Other image formats are not extracted by this narrow service.
+/// Limited positive evidence, not a full loader simulation. Reject incomplete,
+/// ambiguous or malformed tables; do not publish a partial list from a table.
+fn runtime_import_table<R: Read + Seek>(
+    read: &mut Bounded<R>,
+    pe: &PeHeader,
+    delayed: bool,
+) -> Option<super::runtime_hints::ImportHints> {
+    const MAX_DESCRIPTORS: usize = 128;
+    const MAX_NAME_BYTES: u32 = 64;
+    let (index, stride, name_at) = if delayed { (13, 32, 4) } else { (1, 20, 12) };
+    if (le32(&pe.optional, pe.number_of_dirs)? as usize) <= index {
+        return None;
+    }
+    let slot = pe.number_of_dirs + 4 + index * 8;
+    let rva = le32(&pe.optional, slot)?;
+    let size = le32(&pe.optional, slot + 4)?;
+    if rva == 0 || size < (stride * 2) as u32 || size as usize > stride * MAX_DESCRIPTORS {
+        return None;
+    }
+    let offset = map_rva(&pe.sections, rva, size)?;
+    let descriptors = read.read(offset, size as usize)?;
+    let mut hints = super::runtime_hints::ImportHints::default();
+    for row in descriptors.chunks_exact(stride) {
+        if row.iter().all(|byte| *byte == 0) {
+            return Some(hints);
+        }
+        // Only RVA-based delay descriptors are supported; do not interpret
+        // legacy virtual-address descriptors as file ranges.
+        if delayed && le32(row, 0)? != 1 {
+            return None;
+        }
+        let name = le32(row, name_at)?;
+        if name == 0 {
+            return None;
+        }
+        // Conservative: require the fixed scan window to be mapped. Names too
+        // close to an unmapped section boundary are left unclassified.
+        let name_offset = map_rva(&pe.sections, name, MAX_NAME_BYTES)?;
+        let bytes = read.read(name_offset, MAX_NAME_BYTES as usize)?;
+        let end = bytes.iter().position(|byte| *byte == 0)?;
+        let dll = &bytes[..end];
+        if dll.is_empty()
+            || !dll
+                .iter()
+                .all(|byte| byte.is_ascii_graphic() && !br"\/:".contains(byte))
+        {
+            return None;
+        }
+        hints.webview2 |= dll.eq_ignore_ascii_case(b"WebView2Loader.dll");
+        hints.visual_cpp |= [
+            b"vcruntime140.dll".as_slice(),
+            b"vcruntime140_1.dll",
+            b"msvcp140.dll",
+            b"msvcp140_1.dll",
+            b"msvcp140_2.dll",
+            b"concrt140.dll",
+        ]
+        .iter()
+        .any(|known| dll.eq_ignore_ascii_case(known));
+    }
+    None
+}
+
 const MAX_DIB_BYTES: u32 = 40 + 256 * 256 * 4 + 256 * 32;
 
 pub(super) fn extract_icon<R: Read + Seek>(reader: R) -> Option<(ApplicationIcon, Vec<u8>)> {
@@ -628,6 +700,41 @@ pub(super) mod tests {
                     && fields.description.is_none()
             );
         }
+    }
+
+    #[test]
+    fn classifies_bounded_load_time_and_rva_delay_imports() {
+        let mut pe = fixture(0x8664, false);
+        let opt = 0x58 + 112;
+        let set = |bytes: &mut [u8], at: usize, value: u32| {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        set(&mut pe, opt + 8, 0x1000);
+        set(&mut pe, opt + 12, 40);
+        set(&mut pe, opt + 13 * 8, 0x1040);
+        set(&mut pe, opt + 13 * 8 + 4, 64);
+        set(&mut pe, 512 + 12, 0x1080);
+        set(&mut pe, 576, 1);
+        set(&mut pe, 576 + 4, 0x10c0);
+        pe[640..658].copy_from_slice(b"webview2loader.DLL");
+        pe[704..721].copy_from_slice(b"vcruntime140.dll\0");
+        let (_, f) = inspect(Cursor::new(&pe)).unwrap();
+        assert!(f.runtime_imports.load_time.webview2);
+        assert!(!f.runtime_imports.load_time.visual_cpp);
+        assert!(f.runtime_imports.delay_load.visual_cpp);
+
+        // Legacy delay descriptors and unterminated normal tables must not
+        // produce positive evidence even with a known name in the image.
+        set(&mut pe, 576, 0);
+        set(&mut pe, 512 + 32, 0x1080);
+        let (_, f) = inspect(Cursor::new(&pe)).unwrap();
+        assert!(!f.runtime_imports.load_time.webview2);
+        assert!(!f.runtime_imports.delay_load.visual_cpp);
+
+        set(&mut pe, 512 + 32, 0);
+        set(&mut pe, opt + 12, 2561);
+        let (_, f) = inspect(Cursor::new(&pe)).unwrap();
+        assert!(!f.runtime_imports.load_time.webview2);
     }
 
     pub(crate) fn icon_fixture() -> Vec<u8> {
