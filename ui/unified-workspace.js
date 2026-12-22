@@ -178,7 +178,7 @@
     if (!icon || !Number.isInteger(icon.width) || !Number.isInteger(icon.height) ||
         !Number.isInteger(icon.bitDepth) || icon.width < 1 || icon.width > 256 ||
         icon.height < 1 || icon.height > 256 || icon.bitDepth < 1 || icon.bitDepth > 32) return '';
-    return 'Embedded application icon: ' + icon.width + ' x ' + icon.height + ', ' + icon.bitDepth + '-bit. It has not been applied to the installer.';
+    return 'Embedded application icon: ' + icon.width + ' x ' + icon.height + ', ' + icon.bitDepth + '-bit. Supported images can be used in the Setup wizard.';
   }
   function runtimeHints(files) {
     const names = files.map(({source}) => filename(source).toLowerCase());

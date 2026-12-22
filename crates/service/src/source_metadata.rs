@@ -511,9 +511,7 @@ mod tests {
         );
         assert_eq!(
             &got.ico_bytes[..22],
-            &[
-                0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0
-            ]
+            &[0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0]
         );
         assert_eq!(&got.ico_bytes[22..], &original[712..760]);
         assert_eq!(fs::read(exe).unwrap(), original);
@@ -547,7 +545,9 @@ mod tests {
         fs::create_dir(&nested).unwrap();
         let unique = nested.join("Tool.exe");
         fs::write(&unique, pe::tests::icon_fixture()).unwrap();
-        assert!(extract_application_icon(root, "Nested/Tool.exe").unwrap().is_some());
+        assert!(extract_application_icon(root, "Nested/Tool.exe")
+            .unwrap()
+            .is_some());
         let symlink = work.path().join("Reparse.exe");
         if std::os::windows::fs::symlink_file(&unique, &symlink).is_ok() {
             assert!(extract_application_icon(root, "Reparse.exe").is_err());

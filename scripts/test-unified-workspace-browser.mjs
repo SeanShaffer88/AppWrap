@@ -241,8 +241,12 @@ try {
     await page.evaluate(()=>{globalThis.failBuild=false;globalThis.mockWaitForCancel=true;});
     assert.equal(await page.locator('#unified-cancel-build').isVisible(),false);
     await button.click();
-    await page.locator('#unified-cancel-build').waitFor();
-    await page.locator('#unified-cancel-build').click();
+    const cancel = page.locator('#unified-cancel-build');
+    await cancel.waitFor();
+    const cancelBounds = await cancel.boundingBox();
+    assert.ok(cancelBounds && cancelBounds.x >= 0 && cancelBounds.x + cancelBounds.width <= width &&
+      cancelBounds.y >= 0 && cancelBounds.y + cancelBounds.height <= height, 'Cancel remains in the viewport when Advanced opens');
+    await cancel.click();
     await page.waitForFunction(()=>document.querySelector('#unified-build-message').textContent.startsWith('Cancel requested.'));
     const cancelMatch = await page.evaluate(()=>calls.findLast(([name])=>name==='cancel_studio_build')[1].buildId === globalThis.mockActiveBuild);
     assert.equal(cancelMatch,true);

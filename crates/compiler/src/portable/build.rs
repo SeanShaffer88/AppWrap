@@ -477,6 +477,16 @@ pub fn compile_controlled(
     request: BuildRequest,
     control: &crate::BuildControl,
 ) -> Result<BuildResult> {
+    compile_controlled_with_wizard_icon(request, control, None)
+}
+
+/// In Both mode the generated Setup artwork must still match the executable
+/// bytes copied into the private source snapshot. It does not change PAF art.
+pub fn compile_controlled_with_wizard_icon(
+    request: BuildRequest,
+    control: &crate::BuildControl,
+    wizard_icon: Option<crate::GeneratedWizardIcon<'_>>,
+) -> Result<BuildResult> {
     control.checkpoint()?;
     if let Some(setup) = &request.setup {
         check_key_location(&request.portable.source_root, &setup.signing_key)?;
@@ -844,7 +854,7 @@ pub fn compile_controlled(
         } else {
             appwrap_core::manifest::ManifestFormat::Toml
         };
-        let result = crate::prepare_setup(
+        let result = crate::prepare_setup_with_wizard_icon(
             CompileOptions {
                 manifest_path: stage.join("setup.manifest"),
                 source_root: snapshot,
@@ -861,6 +871,7 @@ pub fn compile_controlled(
             control,
             |_| {},
             false,
+            wizard_icon,
         )?;
         let mut record: serde_json::Value = serde_json::from_slice(
             &fs::read(&result.build_record).map_err(|error| io(&result.build_record, error))?,

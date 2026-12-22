@@ -56,6 +56,8 @@ pub struct CompileRequest {
     #[serde(alias = "hardware_id")]
     pub hardware_id: Option<String>,
     pub overwrite: bool,
+    #[serde(default)]
+    pub detect_wizard_icon: bool,
 }
 
 impl CompileRequest {
@@ -342,7 +344,13 @@ async fn compile_package(
             .begin_build(Path::new(&request.output))
             .map_err(recovery_error)?;
         let journal = std::sync::Mutex::new(Some(attempt));
-        let result = appwrap_compiler::compile_text_controlled(
+        let extracted = studio::detect_wizard_icon(
+            request.detect_wizard_icon,
+            &request.source_root,
+            &request.manifest_text,
+            format,
+        );
+        let result = appwrap_compiler::compile_text_controlled_with_wizard_icon(
             appwrap_compiler::CompileOptions {
                 manifest_path,
                 source_root: request.source_root.into(),
@@ -365,6 +373,7 @@ async fn compile_package(
                 }
                 let _ = app.emit("build://progress", stage);
             },
+            extracted.as_ref().map(studio::wizard_icon_for_compiler),
         );
         if let Ok(Some(attempt)) = journal.into_inner() {
             let _ = store.end_build(attempt);

@@ -67,8 +67,7 @@ pub struct ProjectManifest {
     pub text: String,
 }
 
-/// Build-machine settings. All are paths or public labels; private key
-/// material is referenced by path and never stored here.
+/// Build-machine settings. Private keys are referenced by path, not stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BuildSettings {
@@ -78,6 +77,9 @@ pub struct BuildSettings {
     pub signing_key: String,
     pub key_id: String,
     pub hardware_id: String,
+    /// Preserve legacy projects without applying newly inferred artwork.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub detect_wizard_icon: bool,
 }
 
 /// What kind of file a path holds and therefore how Save writes it.

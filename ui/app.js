@@ -354,6 +354,7 @@ function compileRequest() {
     signingKey: build.signingKey,
     keyId: build.keyId || 'release',
     hardwareId: build.hardwareId || null,
+    detectWizardIcon: build.detectWizardIcon,
     overwrite: $('overwrite-output').checked,
   });
 }
@@ -1053,6 +1054,7 @@ async function boot() {
   for (const id of ['package-id', 'package-name', 'package-version', 'package-description', 'package-publisher', 'package-copyright', 'package-homepage', 'source-root', 'output-path', 'runtime-template', 'signing-key', 'key-id', 'hardware-id']) {
     $(id).addEventListener('input', () => { if ($('visual-panel').hidden) { updatePreview(); markUnsaved(); return; } syncEditorFromVisual(); scheduleVisualValidation(); });
   }
+  $('detected-wizard-icon')?.addEventListener('change', markUnsaved);
   $('output-build-button').addEventListener('click', () => window.AppWrapStudio?.requestBuild ? window.AppWrapStudio.requestBuild() : buildInstaller());
   $('toolbar-preview').addEventListener('click', () => window.AppWrapStudio?.setupPreview?.('welcome', $('toolbar-preview')));
   $('toolbar-test').addEventListener('click', () => $('run-sandbox').click());

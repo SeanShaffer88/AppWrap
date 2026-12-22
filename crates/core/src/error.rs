@@ -24,6 +24,9 @@ pub enum Error {
     #[error("invalid package manifest: {0}")]
     Validation(String),
 
+    #[error("this output has another or unfinished build; choose a new output or review '{}'", lock.display())]
+    PublicationReserved { lock: PathBuf },
+
     #[error("unsupported archive format or version: {0}")]
     Format(String),
 
@@ -64,7 +67,8 @@ impl Error {
             Self::Json(_) => "json",
             Self::Toml(_) => "toml",
             Self::TomlSerialize(_) => "toml_serialize",
-            Self::Validation(_) => "validation",
+            // Keep the CLI/MCP category; Studio adds its more specific code.
+            Self::Validation(_) | Self::PublicationReserved { .. } => "validation",
             Self::Format(_) => "format",
             Self::Integrity(_) => "integrity",
             Self::Crypto(_) => "crypto",

@@ -81,6 +81,10 @@ impl BuildDiagnostic {
                 "The build settings or inputs did not pass validation.",
                 "Review the reported details, correct the inputs and run the build again.",
             ),
+            Error::PublicationReserved { .. } => (
+                "This destination is reserved by an active or interrupted build.",
+                "Wait for an active build, or choose a different destination. Keep retained files for review.",
+            ),
             Error::Json(_) | Error::Toml(_) | Error::TomlSerialize(_) => (
                 "AppWrap could not read or serialize build configuration.",
                 "Check the selected format and project syntax, then validate again.",
@@ -121,11 +125,16 @@ impl BuildDiagnostic {
             } else {
                 Severity::Error
             },
-            code: error.code(),
+            code: if matches!(error, Error::PublicationReserved { .. }) {
+                "output_reserved"
+            } else {
+                error.code()
+            },
             component,
             message,
             suggestion,
-            setting: None,
+            setting: matches!(error, Error::PublicationReserved { .. })
+                .then_some(BuildSetting::Output),
             details: match error {
                 // Report locations but never quote full configuration documents or key data.
                 Error::Json(error) => Some(format!(
@@ -236,6 +245,26 @@ fn normalized_detail(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn retained_publication_reservation_never_claims_recovery() {
+        let error = Error::PublicationReserved {
+            lock: "fixture.appwrap-publish.lock".into(),
+        };
+        assert_eq!(error.code(), "validation");
+        let diagnostic = BuildDiagnostic::from_error(BuildComponent::Combined, error);
+        let json = serde_json::to_value(diagnostic).unwrap();
+        assert_eq!(json["code"], "output_reserved");
+        assert_eq!(json["setting"], "output");
+        assert!(json["message"]
+            .as_str()
+            .unwrap()
+            .contains("active or interrupted"));
+        assert!(json["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("Keep retained files"));
+    }
 
     #[test]
     fn versioned_build_contract_preserves_core_category_and_setting() {

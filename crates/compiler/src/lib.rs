@@ -704,10 +704,7 @@ impl PublicationLock {
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(handle) => drop(handle),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(Error::Validation(format!(
-                    "this output has another or unfinished build; choose a new output or review '{}'",
-                    path.display()
-                )));
+                return Err(Error::PublicationReserved { lock: path });
             }
             Err(error) => return Err(error).context(&path),
         }

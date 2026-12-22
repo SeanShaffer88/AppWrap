@@ -705,16 +705,18 @@
   }
   const buildWasCanceled = error => error?.schemaVersion === 1 && error?.code === 'cancelled';
 
-  async function runStudioCompiler(command, request) {
+  async function runStudioCompiler(command, request, useDetectedWizardIcon) {
     const button = $('unified-cancel-build');
     const listen = globalThis.__TAURI__?.event?.listen;
     const buildId = globalThis.crypto?.randomUUID?.();
     const owner = globalThis.__TAURI__?.window?.getCurrentWindow?.()?.label;
-    if (!button || !listen || !buildId || !owner) return invoke(command, { request });
+    const payload = useDetectedWizardIcon === true ? { request, useDetectedWizardIcon } : { request };
+    if (!button || !listen || !buildId || !owner) return invoke(command, payload);
     let unlisten, active = true;
     const clear = () => {
       button.hidden = true;
       button.disabled = false;
+      button.textContent = 'Cancel Build';
       button.onclick = null;
     };
     clear();
@@ -728,7 +730,7 @@
             try {
               const status = await invoke('cancel_studio_build', { buildId });
               if (!active) return;
-              button.hidden = true;
+              button.textContent = status === 'requested' ? 'Canceling...' : 'Finishing...';
               const message = status === 'requested' ?
                 'Cancel requested. Waiting for the current compiler step to stop safely.' :
                 status === 'tooLate' ? 'The build is finishing. AppWrap cannot cancel publication.' :
@@ -744,9 +746,9 @@
         }, { target: owner });
       } catch {
         // The only compile invocation is here if listening failed.
-        return await invoke(command, { request });
+        return await invoke(command, payload);
       }
-      return await invoke(command, { request, buildId });
+      return await invoke(command, { ...payload, buildId });
     } finally {
       active = false;
       clear();
@@ -805,7 +807,7 @@
         portable: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null },
         setup: mode === 'both' ? { manifestText: setupDraft.manifestText, format: setupDraft.format, output: setupDraft.output, runtimeTemplate: setupDraft.runtimeTemplate, signingKey: setupDraft.signingKey, keyId: setupDraft.keyId, hardwareId: setupDraft.hardwareId } : null,
         expectedOutputs, timeoutSeconds: 900
-      });
+      }, mode === 'both' && setupDraft.detectWizardIcon === true);
       studio.workspace?.stage('results', 'Checking returned outputs');
       if (!result || !Array.isArray(result.outputs) || result.outputs.length !== paths.length || result.outputs.some((item) => !item || typeof item.path !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/i.test(item.sha256 || '') || !paths.some((path) => pathKey(path) === pathKey(item.path))) || new Set(result.outputs.map((item) => pathKey(item.path))).size !== paths.length) throw new Error('Build returned an invalid result. Inspect output paths and recovery evidence before retrying.');
       studio.workspace?.stage(null, mode === 'both' ? 'Setup + PAF built' : 'PAF built');

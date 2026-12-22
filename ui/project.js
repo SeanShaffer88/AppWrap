@@ -66,6 +66,7 @@
   function captureBuildInputs() {
     const build = {};
     for (const [key, id] of Object.entries(BUILD_FIELDS)) build[key] = $(id)?.value.trim() || '';
+    build.detectWizardIcon = $('detected-wizard-icon')?.checked === true;
     return Object.freeze({
       manifest: Object.freeze({
         format: $('manifest-format').value === 'json' ? 'json' : 'toml',
@@ -99,6 +100,8 @@
         const value = document.build?.[key];
         if ($(id)) $(id).value = (typeof value === 'string' && value) ? value : (key === 'keyId' ? 'release' : '');
       }
+      const wizardIcon = $('detected-wizard-icon');
+      if (wizardIcon) wizardIcon.checked = document.build?.detectWizardIcon === true;
       window.AppWrapStudio?.setFileEdits?.(document.studio?.fileEdits || {});
       window.AppWrapStudio?.setReleaseReceipt?.(document.studio?.predecessorReceipt);
       window.AppWrapStudio?.setPortableConfiguration?.(portableProjectData(document.studio?.portable));
@@ -370,6 +373,8 @@
   // Called when a manifest is loaded without a known file path (browser
   // preview) or a new definition replaces the editor.
   function startUnnamed() {
+    const wizardIcon = $('detected-wizard-icon');
+    if (wizardIcon) wizardIcon.checked = true;
     project.draftId = newDraftId();
     project.storedDraftId = null;
     adopt({ path: null, kind: null, fingerprint: null });

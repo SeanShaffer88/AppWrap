@@ -6,17 +6,84 @@ use std::path::{Path, PathBuf};
 use appwrap_service::{self, StudioAnalysisRequest};
 
 use crate::studio_build_diagnostic::{BuildComponent, BuildDiagnostic};
+use appwrap_compiler::GeneratedWizardIcon;
+use appwrap_core::{archive::payload_archive_path, manifest::ManifestFormat, PackageManifest};
+use appwrap_service::source_metadata::{extract_application_icon, ExtractedApplicationIcon};
+
+/// Only the installed primary executable can supply inferred Setup wizard art.
+/// Explicit art, ambiguous destination mappings and unsupported images retain the
+/// normal branding path. Never put extracted image bytes in an IPC request.
+pub(crate) fn detect_wizard_icon(
+    enabled: bool,
+    source_root: &str,
+    manifest_text: &str,
+    format: ManifestFormat,
+) -> Option<ExtractedApplicationIcon> {
+    if !enabled || manifest_text.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let manifest = PackageManifest::parse(manifest_text, format).ok()?;
+    let source = wizard_icon_source(&manifest)?;
+    extract_application_icon(source_root, source.to_str()?)
+        .ok()
+        .flatten()
+}
+
+fn wizard_icon_source(manifest: &PackageManifest) -> Option<&Path> {
+    if manifest.branding.icon.is_some() {
+        return None;
+    }
+    let main = manifest.package.main_executable.as_deref()?;
+    let expected = payload_archive_path(&format!("{{app}}/{main}")).ok()?;
+    let mut matches = manifest.files.iter().filter(|file| {
+        payload_archive_path(&file.destination)
+            .ok()
+            .is_some_and(|destination| destination.eq_ignore_ascii_case(&expected))
+    });
+    let only = matches.next()?;
+    matches.next().is_none().then_some(only.source.as_path())
+}
+
+pub(crate) fn wizard_icon_for_compiler(icon: &ExtractedApplicationIcon) -> GeneratedWizardIcon<'_> {
+    GeneratedWizardIcon {
+        ico_bytes: &icon.ico_bytes,
+        source_relative: Path::new(&icon.relative_exe),
+        source_bytes: icon.source_bytes,
+        source_sha256: &icon.source_sha256,
+    }
+}
 
 fn compile_portable_request(
     mut request: appwrap_compiler::portable::build::BuildRequest,
     control: &appwrap_compiler::BuildControl,
+    use_detected_wizard_icon: bool,
 ) -> appwrap_core::Result<appwrap_compiler::portable::build::BuildResult> {
     if let Some(setup) = request.setup.as_mut() {
         if setup.runtime_template.as_os_str().is_empty() {
             setup.runtime_template = std::env::current_exe()?;
         }
     }
-    appwrap_compiler::portable::build::compile_controlled(request, control)
+    let extracted = if use_detected_wizard_icon {
+        request
+            .setup
+            .as_ref()
+            .zip(request.portable.source_root.to_str())
+            .and_then(|(setup, root)| {
+                let format = match setup.format.as_str() {
+                    "toml" => ManifestFormat::Toml,
+                    "json" => ManifestFormat::Json,
+                    _ => return None,
+                };
+                detect_wizard_icon(true, root, &setup.manifest_text, format)
+            })
+    } else {
+        None
+    };
+    appwrap_compiler::portable::build::compile_controlled_with_wizard_icon(
+        request,
+        control,
+        extracted.as_ref().map(wizard_icon_for_compiler),
+    )
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -24,7 +91,7 @@ pub async fn compile_portable(
     request: appwrap_compiler::portable::build::BuildRequest,
 ) -> Result<appwrap_compiler::portable::build::BuildResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        compile_portable_request(request, &appwrap_compiler::BuildControl::default())
+        compile_portable_request(request, &appwrap_compiler::BuildControl::default(), false)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -102,6 +169,7 @@ pub async fn build_portable(
     builds: tauri::State<'_, crate::studio_builds::StudioBuilds>,
     request: appwrap_compiler::portable::build::BuildRequest,
     build_id: Option<String>,
+    use_detected_wizard_icon: Option<bool>,
 ) -> Result<appwrap_compiler::portable::build::BuildResult, BuildDiagnostic> {
     let component = BuildComponent::portable(request.setup.is_some());
     let lease = builds
@@ -110,7 +178,11 @@ pub async fn build_portable(
             BuildDiagnostic::from_error(component, appwrap_core::Error::message(error))
         })?;
     tauri::async_runtime::spawn_blocking(move || {
-        let result = compile_portable_request(request, &lease.control);
+        let result = compile_portable_request(
+            request,
+            &lease.control,
+            use_detected_wizard_icon.unwrap_or(false),
+        );
         drop(lease);
         result.map_err(|error| BuildDiagnostic::from_error(component, error))
     })
@@ -410,4 +482,32 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ $dialog
 "#
     );
     run_dialog(&script)
+}
+
+#[cfg(test)]
+mod studio_wizard_icon_tests {
+    use super::*;
+
+    #[test]
+    fn studio_wizard_icon_resolves_only_the_unambiguous_installed_primary() {
+        let mut manifest = PackageManifest::parse(
+            include_str!("../../tests/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        assert!(wizard_icon_source(&manifest).is_none());
+        manifest.package.main_executable = Some("app.exe".into());
+        assert_eq!(wizard_icon_source(&manifest), Some(Path::new("App.exe")));
+        manifest.files[0].source = "bin/Producer.exe".into();
+        assert_eq!(
+            wizard_icon_source(&manifest),
+            Some(Path::new("bin/Producer.exe"))
+        );
+        // A user-selected asset must not be displaced by new inference.
+        manifest.branding.icon = Some("own-art.ico".into());
+        assert!(wizard_icon_source(&manifest).is_none());
+        manifest.branding.icon = None;
+        manifest.files[1].destination = "{app}/APP.EXE".into();
+        assert!(wizard_icon_source(&manifest).is_none());
+    }
 }

@@ -52,3 +52,19 @@ Once publication begins, Studio reports that it is too late and waits for the
 real result. A cancelled PortableApps build may retain private staging evidence;
 it neither promises deletion nor replays anything. This does not replace the
 required restart, low-space, and installed-package qualification.
+
+## Inferred Setup wizard artwork
+
+For a new Studio project, AppWrap can use a supported embedded icon from the
+selected primary executable when no custom wizard icon is set. Older projects
+keep their original behavior until this option is enabled. The setting is saved
+with the same build snapshot as the other inputs. Explicit wizard artwork
+always wins. Unsupported images keep the default artwork.
+
+During an opted-in build, the Windows scanner reads only an ordinary local
+executable and generates one bounded ICO in memory. The Setup compiler checks
+the size and hash of the actual captured executable before embedding the art.
+Neither the source folder nor a saved project is modified. In Both mode this
+affects only the Setup wizard, not PortableApps artwork. The EXE's Explorer icon
+is separate and unchanged. This does not certify decoding on every platform or
+layout.

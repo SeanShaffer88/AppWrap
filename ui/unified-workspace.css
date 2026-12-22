@@ -57,6 +57,8 @@ body[data-authoring="unified"][data-mode="compiler"] .output-bar .build-button s
 body[data-authoring="unified"][data-mode="compiler"] .output-bar::before {
   content: "Offline compilation · Local files"; margin-right: auto; color: var(--zinc-400); font-size: 12px;
 }
+#unified-cancel-build { flex: 0 0 auto; }
+#unified-cancel-build[hidden] { display: none !important; }
 .unified-shell { font: 14px/1.42 "Segoe UI", system-ui, sans-serif; max-width: 740px; margin: 0 auto; padding: 16px 18px 20px; color: #fff; }
 .unified-shell [hidden] { display: none !important; }
 .unified-drop { border: 1px dashed var(--zinc-600); border-radius: 12px; background: var(--zinc-900); padding: 13px 16px; display: grid; gap: 5px; grid-template-columns: minmax(0,1fr) auto; align-items: center; }

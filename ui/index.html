@@ -135,7 +135,6 @@
             <p id="unified-last-success" class="help" hidden></p>
             <div class="field-actions">
               <button id="unified-open-output" class="button secondary small" type="button" hidden>Open Output Folder</button>
-              <button id="unified-cancel-build" class="button secondary small" type="button" hidden>Cancel Build</button>
               <button id="unified-log" class="button ghost small" type="button">View Build Log</button>
               <button id="unified-retry" class="button ghost small" type="button" hidden>Retry Build</button>
             </div>
@@ -350,7 +349,8 @@
               <fieldset class="window-frame">
                 <legend>Wizard template</legend>
                 <div class="form-grid template-grid">
-                  <label for="branding-icon">Installer icon — on this build machine<span class="field-with-browse"><input id="branding-icon" type="text" placeholder="icons\installer.ico" autocomplete="off" spellcheck="false" /><button id="browse-icon" class="button secondary small" type="button">Browse…</button></span><small>Used on the wizard window, shortcuts, and Apps &amp; Features.</small></label>
+                  <label for="branding-icon">Installer icon — on this build machine<span class="field-with-browse"><input id="branding-icon" type="text" placeholder="icons\installer.ico" autocomplete="off" spellcheck="false" /><button id="browse-icon" class="button secondary small" type="button">Browse…</button></span><small>Shown in the installer wizard. It does not change the Setup EXE icon.</small></label>
+                  <label class="check-line"><input id="detected-wizard-icon" type="checkbox" checked /> Use the app's embedded icon if no wizard icon is set</label>
                   <label for="branding-banner">Left bitmap (banner)<span class="field-with-browse"><input id="branding-banner" type="text" placeholder="banners\wizard.png" autocomplete="off" spellcheck="false" /><button id="browse-banner" class="button secondary small" type="button">Browse…</button></span><small>PNG or BMP, roughly 164 × 314 pixels, like the classic wizard side bitmap.</small></label>
                   <label for="branding-logo">Top bitmap (logo)<span class="field-with-browse"><input id="branding-logo" type="text" placeholder="artwork\logo.png" autocomplete="off" spellcheck="false" /><button id="browse-logo" class="button secondary small" type="button">Browse…</button></span><small>PNG or BMP shown on the finish page and brochure pages.</small></label>
                   <label for="branding-publisher-url">Publisher URL<input id="branding-publisher-url" type="text" placeholder="https://example.com/publisher" autocomplete="off" spellcheck="false" /></label>
@@ -711,6 +711,7 @@
         <span class="output-pill" id="output-setup-pill" title=""><svg viewBox="0 0 24 24" aria-hidden="true"><path class="tb-download" d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg><span id="output-setup-name">Sample-App-Setup.exe</span></span>
       </div>
       <span class="output-spacer" aria-hidden="true"></span>
+      <button id="unified-cancel-build" class="button secondary small" type="button" hidden>Cancel Build</button>
       <button class="build-button" id="output-build-button" type="button"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="tb-hammer" d="M16.5 4.5 27.5 15.5l-4 4L12.5 8.5z"/><path class="tb-hammer-claw" d="M12.5 8.5 8 4 4.5 7.5 9 12z"/></svg><span id="header-build-label">Build installer</span></button>
     </div>
 
