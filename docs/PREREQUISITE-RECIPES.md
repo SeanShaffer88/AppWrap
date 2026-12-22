@@ -43,9 +43,11 @@ It does not bind a recipe to the actual captured installer. The JSON report
 intentionally omits the bundle path and pin, and clearly reports
 `artifactVerified: false` and `targetEvaluated: false`.
 
-Next: establish typed target-detection evidence, independently verify bytes and
-publisher, verify redistribution permissions, and rehearse failures with
-synthetic installers before connecting recipes to execution.
+Use `inspect` and `bundle` for two separate kinds of evidence. Neither
+command establishes that the bundle is the intended package or an offline
+installer. Before connecting recipes to execution, qualify the exact vendor
+artifact, its redistribution terms, and clean-VM install behavior. Rehearse
+cancel, failure, and restart cases separately.
 
 ## Inspect local Windows registrations
 
@@ -105,3 +107,15 @@ added to a package, or authorized to run by this command.
 
 References: [Windows trust policy options](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)
 and [WebView2 online versus offline installer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#deploying-the-evergreen-webview2-runtime).
+
+### Offline Windows verification
+
+The development CLI was exercised on Windows 11 x64 build 26200 with all
+guest network adapters disconnected. A mismatched nonzero pin stopped
+before signature inspection. Matching bytes on an unsigned synthetic
+executable reported no signature. Matching bytes on a Microsoft-signed
+WebView2 executable yielded cached Windows trust and a matching subject
+organization. That executable was a signature fixture, not a setup bundle.
+The verifier did not authorize or run any file. This run did not clear or
+prime the Windows trust store and does not qualify a cold certificate cache,
+redistribution, or offline installation.
