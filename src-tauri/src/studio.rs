@@ -201,6 +201,17 @@ pub fn cancel_studio_build(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn studio_project_build_plan(
+    project: appwrap_core::studio_project::StudioProject,
+) -> Result<appwrap_service::project_build::ProjectBuildPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::project_build::plan(&project).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         appwrap_service::analyze_package(request).map_err(|error| error.to_string())

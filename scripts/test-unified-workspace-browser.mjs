@@ -67,6 +67,12 @@ try {
             case 'studio_write_draft':return args.draft;
             case 'recommendations':return [];
             case 'create_signing_key':return {path:'C:\\Key\\appwrap.key',created:true};
+            case 'studio_project_build_plan': {
+              const snapshot = args.project;
+              const manifest = JSON.parse(snapshot.manifest.text);
+              return {schemaVersion:1,mode:snapshot.studio?.portable?.outputMode||'setup',
+                packageId:manifest.package.id, packageVersion:manifest.package.version};
+            }
             case 'analyze_package': return { issues:[], errorCount:0 };
             case 'cancel_studio_build':
               if (args.buildId !== globalThis.mockActiveBuild) return 'notActive';

@@ -42,6 +42,7 @@ Commands:
   scan <folder> [--json]
   environment [--json]
   paf-review <portable-folder> [--previous <older-portable-folder>] [--json]
+  project plan <project.awproj> [--json]
           Review metadata and file presence only. Does not run or build it.
   compile <package.toml|package.json> --root <folder> --output <Setup.exe>
           --signing-key <private-key> [--runtime <AppWrap.exe>] [--key-id <id>]
@@ -258,6 +259,35 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
             "This review does not verify user data, installer or launcher icons, or an upgrade.\n",
         );
         print_output(&parsed, &report, &summary);
+        return Ok(0);
+    }
+    if parsed.command == "project" {
+        if parsed.positionals.len() != 2
+            || parsed.positionals[0] != "plan"
+            || !parsed.passthrough.is_empty()
+            || parsed.flags.iter().any(|name| name != "json")
+            || !parsed.repeated.is_empty()
+            || !parsed.options.is_empty()
+        {
+            return Err(Error::Validation(
+                "Use project plan <project.awproj> [--json]. This command cannot authorize a build.".into(),
+            ));
+        }
+        let plan = appwrap_service::project_build::load_plan(Path::new(&parsed.positionals[1]))?;
+        use appwrap_service::project_build::ProjectBuildMode;
+        let mode = match plan.mode {
+            ProjectBuildMode::Setup => "Windows Setup",
+            ProjectBuildMode::Paf => "PortableApps",
+            ProjectBuildMode::Both => "Windows Setup and PortableApps",
+        };
+        print_output(
+            &parsed,
+            &plan,
+            &format!(
+                "{} {}: {mode}\nReview is required before building. No referenced files were opened and nothing was changed.\nUse --json to see the review requirements.\n",
+                plan.package_id, plan.package_version
+            ),
+        );
         return Ok(0);
     }
     let logger = Logger::new(
@@ -1759,6 +1789,40 @@ impl EventSink for Logger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_plan_is_read_only_and_cannot_authorize_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.awproj");
+        let project = serde_json::json!({
+            "appwrapProject": 1,
+            "manifest": {
+                "format": "toml",
+                "text": include_str!("../../../tests/minimal.toml")
+            },
+            "build": {
+                "sourceRoot": root.path().join("not-opened.exe"),
+                "signingKey": root.path().join("not-opened.key"),
+                "outputPath": root.path().join("not-written.exe")
+            }
+        });
+        let bytes = serde_json::to_vec(&project).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let mut args = vec![
+            "project".to_string(),
+            "plan".to_string(),
+            path.to_string_lossy().into_owned(),
+            "--json".to_string(),
+        ];
+        assert_eq!(run_inner(&args).unwrap(), 0);
+        args.push("--overwrite".into());
+        assert!(run_inner(&args)
+            .unwrap_err()
+            .to_string()
+            .contains("cannot authorize"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     const INNO_PROJECT: &str = r#"[Setup]
 AppId={{11111111-2222-3333-4444-555555555555}

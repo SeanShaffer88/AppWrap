@@ -758,6 +758,17 @@
     }
   }
 
+  async function reviewProjectModel(mode) {
+    const project = window.AppWrapProject?.captureProject?.();
+    if (!project) return;
+    const plan = await invoke('studio_project_build_plan', { project });
+    if (!plan || plan.schemaVersion !== 1 || plan.mode !== mode ||
+        plan.packageId !== state.manifest?.package?.id ||
+        plan.packageVersion !== state.manifest?.package?.version) {
+      throw new Error('The project build plan does not match the current setup. Review the project before building.');
+    }
+  }
+
   async function buildPortable() {
     if (state.busy) return;
     const mode = studio.portableMode;
@@ -773,6 +784,8 @@
     try {
       await validateManifest(true);
       if (!unchanged() || !state.manifest) throw new Error('Project settings changed or validation failed. Review the build again.');
+      await reviewProjectModel(mode);
+      if (!unchanged()) throw new Error('Project settings changed while planning. Review again.');
       const pathKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
       if (mode === 'both' && (!pathKey(setupDraft.sourceRoot) || pathKey(setupDraft.sourceRoot) !== pathKey(config.sourceRoot))) {
         throw new Error('Both packages must use the same source folder. Select that folder for both or build the packages separately.');
@@ -1454,6 +1467,10 @@
     try {
       ideSetStage('Checking the package…');
       await validateManifest(true);
+      await reviewProjectModel('setup');
+      if (JSON.stringify(request) !== JSON.stringify(compileRequest())) {
+        throw new Error('Project settings changed while planning. Review again.');
+      }
       studio.analysis = await invoke('analyze_package', { request });
       const blocking = studio.analysis.issues.filter((item) => item.severity === 'error' || item.code === 'output-exists');
       if (blocking.length) {

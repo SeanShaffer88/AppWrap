@@ -642,7 +642,7 @@
   }
 
   window.AppWrapProject = {
-    init, save, saveAs, open, openPath, markDirty, startUnnamed, checkRecovery, renderStatus, statusText, confirmDiscardEdits, captureBuildInputs,
+    init, save, saveAs, open, openPath, markDirty, startUnnamed, checkRecovery, renderStatus, statusText, confirmDiscardEdits, captureBuildInputs, captureProject: collect,
     get state() { return { ...project }; },
   };
   init();

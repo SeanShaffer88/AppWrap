@@ -823,6 +823,7 @@ pub fn run() {
             app_mode,
             system_appearance,
             studio::analyze_package,
+            studio::studio_project_build_plan,
             studio::scan_source_folder,
             studio::discover_source_metadata,
             studio::inspect_studio_source,

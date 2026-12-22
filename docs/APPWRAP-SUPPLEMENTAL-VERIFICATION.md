@@ -80,3 +80,16 @@ The paired publication test injects the platform's filesystem-full error during
 the last journal write and checks exact previous output bytes. This does not
 exercise actual low free space on a mounted volume, storage quotas, or reboot
 recovery.
+
+## Shared project planning
+
+The desktop and CLI now use the same read-only v1 project planner. For an
+explicit project file, run:
+
+    appwrap --cli --json project plan example.awproj
+
+A plan reports package identity, output mode, path categories and review
+requirements. It never opens the referenced files, starts a compiler, or
+authorizes a key, runtime template, PortableApps tool, or replacement. The
+existing CLI commands still accept their original manifest and flags. This is
+a shared planning step, not a new CLI command for building an .awproj.

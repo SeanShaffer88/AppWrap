@@ -29,6 +29,7 @@ async function scenario(options = {}) {
   const notices = [];
   const context = {
     state, studio, $: () => node, setBusy(busy) { state.busy = busy; }, validateManifest: async () => {},
+    window: { AppWrapProject:{captureProject:()=>({fixture:true})} },
     portableConfiguration: () => ({ ...config }), compileRequest: () => ({ ...setupDraft }),
     errorMessage: (error) => error.message, toast: (text) => notices.push(text),
     confirmPortableReplacement: async (actual) => {
@@ -37,6 +38,10 @@ async function scenario(options = {}) {
       return !options.cancel;
     },
     invoke: async (command, request) => {
+      if (command === 'studio_project_build_plan') {
+        assert.equal(request.project.fixture,true);
+        return {schemaVersion:1,mode:options.wrongPlan?'setup':'both',packageId:'fixture',packageVersion:'1.0.0'};
+      }
       calls.push({ command, request });
       if (command === 'portable_output_review') {
         assert.equal(JSON.stringify(request.paths), JSON.stringify(paths));
@@ -83,10 +88,13 @@ for (const options of [{ noPins: true }, { needsLauncher: true }]) {
 const mismatched = await scenario({mismatchedRoots:true});
 assert.equal(mismatched.calls.length, 0);
 assert.match(mismatched.text, /Both packages must use the same source folder/);
+const wrongPlan = await scenario({wrongPlan:true});
+assert.equal(wrongPlan.calls.length,0);
+assert.match(wrongPlan.text,/project build plan does not match/);
 const typed = await scenario({typedFailure:true});
 assert.match(typed.text, /Portable output is locked[.] Close the program and retry[.]/);
 assert.ok(!typed.text.includes('Private vendor log detail'));
 const cancelledInCompiler = await scenario({cancelledInCompiler:true});
 assert.match(cancelledInCompiler.text, /Build cancelled before publication[.] Existing outputs were kept[.]/);
 assert.ok(!cancelledInCompiler.notices.some((text) => text.includes('failed')));
-console.log('Portable output review: 12 scenarios passed (no native execution).');
+console.log('Portable output review: 13 scenarios passed (no native execution).');
