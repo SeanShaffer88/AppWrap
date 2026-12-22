@@ -1554,7 +1554,7 @@ fn uninstall_inner(
             "AppWrap cannot yet prove uninstall file ownership for an all-users install. No files were removed.".into(),
         ));
     }
-    let paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
+    let mut paths = InstallPaths::resolve(scope, app_id, None, &loaded.manifest.package.version)?;
     let _mutex = platform::acquire_instance_mutex(app_id, false)?;
     retained_install::reject_pending(&paths)?;
     install_journal::reject_linked_path(&paths.receipt())?;
@@ -1564,13 +1564,29 @@ fn uninstall_inner(
         Some(&loaded.manifest.package.version),
     )?
     .ok_or_else(|| Error::message("installation receipt not found"))?;
-    if receipt.scope != scope.label()
-        || !migration::supports_owned_removal(scope, &receipt.install_root, &paths.root)
-    {
-        return Err(Error::Validation(
+    let unproved_root = || {
+        Error::Validation(
             "AppWrap cannot prove uninstall file ownership for this install location or scope. No files were removed.".into(),
-        ));
+        )
+    };
+    if receipt.scope != scope.label() {
+        return Err(unproved_root());
     }
+    let default_root = paths.root.clone();
+    let root_case_proof =
+        if migration::supports_owned_removal(scope, &receipt.install_root, &default_root) {
+            None
+        } else {
+            let proof = crate::retained_directory::DefaultRootCaseProof::hold(
+                &receipt.install_root,
+                &default_root,
+            )
+            .map_err(|_| unproved_root())?;
+            // The filesystem now corroborates the spelling already used by the
+            // receipt. Still require the journal and registry to agree exactly.
+            paths.root.clone_from(&receipt.install_root);
+            Some(proof)
+        };
     verify_registered_uninstaller(&installer, &paths.state, &receipt.uninstaller, &overlay)?;
     if !dry_run {
         platform::verify_namespaced_arp(&receipt)?;
@@ -1642,6 +1658,12 @@ fn uninstall_inner(
     }
     let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory, &retention)?;
     let preserved_user_entries = proof.retained;
+    if let Some(proof) = root_case_proof {
+        proof.recheck().map_err(|_| unproved_root())?;
+        // The existing verified-inventory removal must be able to remove
+        // this directory. The proof is an admission check, not a deletion
+        // handle or a change to the existing removal race guarantees.
+    }
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
@@ -1649,7 +1671,7 @@ fn uninstall_inner(
         .then(|| {
             crate::retained_directory::RemovalObservation::begin(
                 &paths.root,
-                &receipt.install_root,
+                &default_root,
                 &preserved_user_entries,
                 &retention,
             )

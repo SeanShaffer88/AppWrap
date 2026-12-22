@@ -14,13 +14,14 @@ use std::path::{Component, Path, PathBuf};
 use appwrap_core::{error::IoContext, Error, Result};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
-    FILE_WRITE_DATA, SYNCHRONIZE,
+    FileCaseSensitiveInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_READ,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
+    FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+    FILE_WRITE_DATA, SYNCHRONIZE,
 };
 
 pub(crate) mod recovery;
@@ -117,6 +118,105 @@ impl HeldEntry {
             return Err(refuse("a verified directory or entry changed identity"));
         }
         Ok(())
+    }
+}
+
+/// A narrowly scoped exception for uninstalling a default per-user folder
+/// recorded with different ASCII capitalization in its final component.
+/// Never infer identity from case folding: Windows directories can be case
+/// sensitive. Hold each ordinary ancestor before opening either spelling.
+pub(crate) struct DefaultRootCaseProof {
+    ancestors: Vec<HeldEntry>,
+    installed: HeldEntry,
+    expected: HeldEntry,
+}
+
+impl DefaultRootCaseProof {
+    pub(crate) fn hold(installed: &Path, expected: &Path) -> Result<Self> {
+        fn plain_drive_path(path: &Path) -> bool {
+            let mut parts = path.components();
+            matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+                && matches!(parts.next(), Some(Component::RootDir))
+                && parts.all(|part| matches!(part, Component::Normal(_)))
+                && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
+        }
+        let names_match = installed
+            .file_name()
+            .and_then(|leaf| leaf.to_str())
+            .zip(expected.file_name().and_then(|leaf| leaf.to_str()))
+            .is_some_and(|(left, right)| {
+                left.is_ascii() && right.is_ascii() && left.eq_ignore_ascii_case(right)
+            });
+        let parent = expected
+            .parent()
+            .filter(|parent| installed.parent() == Some(*parent))
+            .ok_or_else(|| refuse("the uninstall folders do not have the same parent"))?;
+        if !names_match || !plain_drive_path(installed) || !plain_drive_path(expected) {
+            return Err(refuse("the uninstall folder is not the default location"));
+        }
+        let paths: Vec<_> = parent.ancestors().filter(|path| path.has_root()).collect();
+        if paths.len() < 2 || paths.len() >= MAX_DEPTH {
+            return Err(refuse("the uninstall folder has an unsupported depth"));
+        }
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let drive: Vec<u16> = paths
+            .last()
+            .expect("nonempty drive path")
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        // GetDriveTypeW returns DRIVE_FIXED (3) for a fixed local disk.
+        if unsafe { GetDriveTypeW(drive.as_ptr()) } != 3 {
+            return Err(refuse("the uninstall folder is not on a fixed local drive"));
+        }
+        let mut ancestors = Vec::with_capacity(paths.len());
+        for path in paths.into_iter().rev() {
+            ancestors.push(HeldEntry::open_for_publish(path, EntryKind::Directory)?);
+        }
+        Self::check_parent(&ancestors.last().expect("parent directory held").file)?;
+        let installed = HeldEntry::open_for_publish(installed, EntryKind::Directory)?;
+        let expected = HeldEntry::open_for_publish(expected, EntryKind::Directory)?;
+        let proof = Self {
+            ancestors,
+            installed,
+            expected,
+        };
+        if proof.installed.identity != proof.expected.identity {
+            return Err(refuse("the two uninstall paths name different folders"));
+        }
+        Ok(proof)
+    }
+
+    fn check_parent(parent: &File) -> Result<()> {
+        // FileCaseSensitiveInfo returns FILE_CASE_SENSITIVE_INFO (one
+        // Windows ULONG). Unknown flags or an unsuccessful query fail closed.
+        let mut flags = 0u32;
+        if unsafe {
+            GetFileInformationByHandleEx(
+                parent.as_raw_handle(),
+                FileCaseSensitiveInfo,
+                std::ptr::from_mut(&mut flags).cast(),
+                size_of::<u32>() as u32,
+            )
+        } == 0
+            || flags != 0
+        {
+            return Err(refuse(
+                "the uninstall parent is not confirmed case insensitive",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recheck(&self) -> Result<()> {
+        for ancestor in &self.ancestors {
+            ancestor.recheck()?;
+        }
+        Self::check_parent(&self.ancestors.last().expect("parent directory held").file)?;
+        self.installed.recheck()?;
+        self.expected.recheck()
     }
 }
 
@@ -939,6 +1039,61 @@ mod tests {
             let _ = fs::remove_file(self.0.join("original-observation.json"));
             let _ = fs::remove_dir(&self.0);
         }
+    }
+
+    #[test]
+    fn default_root_case_proof_checks_ordinary_directory_identity() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let alias = fixture.0.join("App");
+        let proof = DefaultRootCaseProof::hold(&alias, &app).unwrap();
+        proof.recheck().unwrap();
+        assert!(DefaultRootCaseProof::hold(&fixture.0.join("data/app"), &app).is_err());
+        assert!(DefaultRootCaseProof::hold(&fixture.0.join("other"), &app).is_err());
+        assert!(DefaultRootCaseProof::hold(&fixture.0.join("./App"), &app).is_err());
+        assert!(DefaultRootCaseProof::hold(&fixture.0.join("App."), &app).is_err());
+        drop(proof);
+        assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+    }
+
+    /// Run on a disposable Windows test volume where the account can enable
+    /// directory case sensitivity; an unavailable prerequisite is not a pass.
+    #[test]
+    #[ignore = "requires Windows permission to enable per-directory case sensitivity"]
+    fn default_root_case_proof_refuses_distinct_case_sensitive_siblings() {
+        let fixture = Fixture::new();
+        let parent = fixture.0.join("case-sensitive");
+        fs::create_dir(&parent).unwrap();
+        let result = std::process::Command::new("fsutil.exe")
+            .args(["file", "SetCaseSensitiveInfo"])
+            .arg(&parent)
+            .arg("enable")
+            .output()
+            .unwrap();
+        if !result.status.success() {
+            fs::remove_dir(&parent).unwrap();
+            panic!(
+                "could not enable directory case sensitivity: {}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+        }
+        let lower = parent.join("caseapp");
+        let upper = parent.join("CaseApp");
+        fs::create_dir(&lower).unwrap();
+        let upper_created = fs::create_dir(&upper);
+        if let Err(error) = upper_created {
+            fs::remove_dir(&lower).unwrap();
+            fs::remove_dir(&parent).unwrap();
+            panic!(
+                "could not create a distinct case-sensitive sibling: {error}; fsutil: {}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+        }
+        let rejected = DefaultRootCaseProof::hold(&upper, &lower).is_err();
+        fs::remove_dir(&upper).unwrap();
+        fs::remove_dir(&lower).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        assert!(rejected);
     }
 
     fn approved() -> BTreeMap<String, EntryKind> {
