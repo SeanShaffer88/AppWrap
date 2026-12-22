@@ -43,6 +43,7 @@ Commands:
   source-hints <folder> [--json]   Read-only executable dependency evidence
   recipe validate <file.json> [--json]   Check a local prerequisite declaration
   recipe inspect <file.json> [--json]    Review this computer's runtime registrations
+  recipe bundle <file.json> [--json]     Check local bundle bytes and cached signature trust
   environment [--json]
   paf-review <portable-folder> [--previous <older-portable-folder>] [--json]
   project plan <project.awproj> [--json]
@@ -266,15 +267,24 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
     }
     if parsed.command == "recipe" {
         if parsed.positionals.len() != 2
-            || !matches!(parsed.positionals[0].as_str(), "validate" | "inspect")
+            || !matches!(
+                parsed.positionals[0].as_str(),
+                "validate" | "inspect" | "bundle"
+            )
             || !parsed.passthrough.is_empty()
             || parsed.flags.iter().any(|name| name != "json")
             || !parsed.repeated.is_empty()
             || !parsed.options.is_empty()
         {
             return Err(Error::Validation(
-                "Use recipe validate or inspect <file.json> [--json]. No installer is run.".into(),
+                "Use recipe validate, inspect, or bundle <file.json> [--json]. No installer is run.".into(),
             ));
+        }
+        if parsed.positionals[0] == "bundle" {
+            let report =
+                appwrap_service::prerequisite_bundle::inspect(Path::new(&parsed.positionals[1]))?;
+            print_output(&parsed, &report, &report.summary());
+            return Ok(0);
         }
         let review = appwrap_service::source_metadata::review_prerequisite_recipe(Path::new(
             &parsed.positionals[1],

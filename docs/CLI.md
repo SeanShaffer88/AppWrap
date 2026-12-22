@@ -44,6 +44,15 @@ by a recipe. Read the report's status; a successful command only means that a
 report was produced. No bundle is opened, trusted, or run. See
 [registration evidence and limits](PREREQUISITE-RECIPES.md#inspect-local-windows-registrations).
 
+
+### Check an offline bundle
+
+    appwrap.exe --cli recipe bundle "E:\Projects\runtime.json" --json
+
+An explicit development-only check of declared SHA-256 bytes, cached Windows
+signature trust, and the trusted signer's subject organization. This does not
+run or authorize an installer. See [offline bundle evidence and limits](PREREQUISITE-RECIPES.md#check-a-declared-offline-bundle).
+
 ## Review a saved project
 
 ```powershell

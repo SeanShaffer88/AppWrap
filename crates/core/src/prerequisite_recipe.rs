@@ -65,7 +65,7 @@ enum Delivery {
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Publisher {
+pub enum Publisher {
     MicrosoftCorporation,
 }
 
@@ -110,7 +110,18 @@ fn invalid(message: &'static str) -> Error {
     Error::Validation(message.into())
 }
 
+/// Validated recipe fields for a separate, explicit bundle inspection.
+pub struct BundleDeclaration {
+    pub relative_file: String,
+    pub sha256: String,
+    pub publisher: Publisher,
+}
+
 pub fn validate_recipe(bytes: &[u8]) -> Result<RecipeReview> {
+    decode_recipe(bytes).map(|(review, _)| review)
+}
+
+pub fn decode_recipe(bytes: &[u8]) -> Result<(RecipeReview, Option<BundleDeclaration>)> {
     if bytes.len() > MAX_RECIPE_BYTES {
         return Err(invalid("Prerequisite recipes must not exceed 16 KiB."));
     }
@@ -147,8 +158,8 @@ pub fn validate_recipe(bytes: &[u8]) -> Result<RecipeReview> {
             }
         }
     }
-    let delivery = match recipe.delivery {
-        Delivery::DetectOnly => DeliveryReview::DetectOnly,
+    let (delivery, bundle) = match recipe.delivery {
+        Delivery::DetectOnly => (DeliveryReview::DetectOnly, None),
         Delivery::OfflineBundle {
             file,
             sha256,
@@ -169,22 +180,32 @@ pub fn validate_recipe(bytes: &[u8]) -> Result<RecipeReview> {
                     "Provide a nonzero lowercase SHA-256 pin for the offline bundle.",
                 ));
             }
-            DeliveryReview::OfflineBundle { publisher }
+            (
+                DeliveryReview::OfflineBundle { publisher },
+                Some(BundleDeclaration {
+                    relative_file: file,
+                    sha256,
+                    publisher,
+                }),
+            )
         }
     };
-    Ok(RecipeReview {
-        schema_version: recipe.schema_version,
-        recipe_id: recipe.recipe_id,
-        revision: recipe.revision,
-        product: recipe.product,
-        architecture: recipe.architecture,
-        required: recipe.required,
-        version: recipe.version,
-        delivery,
-        declaration_valid: true,
-        artifact_verified: false,
-        target_evaluated: false,
-    })
+    Ok((
+        RecipeReview {
+            schema_version: recipe.schema_version,
+            recipe_id: recipe.recipe_id,
+            revision: recipe.revision,
+            product: recipe.product,
+            architecture: recipe.architecture,
+            required: recipe.required,
+            version: recipe.version,
+            delivery,
+            declaration_valid: true,
+            artifact_verified: false,
+            target_evaluated: false,
+        },
+        bundle,
+    ))
 }
 
 fn valid_id(id: &str) -> bool {

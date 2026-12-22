@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use appwrap_core::{Error, Result};
 
+pub mod prerequisite_bundle;
 pub mod prerequisite_registration;
 pub mod source_inspection;
 pub mod source_metadata;

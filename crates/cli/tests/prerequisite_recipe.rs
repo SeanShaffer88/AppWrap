@@ -70,3 +70,72 @@ fn validates_only_the_selected_recipe_and_never_opens_the_declared_bundle() {
     assert!(!recipe_command("validate", &recipe_path).status.success());
     assert_eq!(fs::read(&recipe_path).unwrap(), bytes);
 }
+
+#[test]
+fn bundle_hash_mismatch_stops_before_signature_and_match_does_not_imply_trust() {
+    use appwrap_core::integrity::sha256_hex;
+
+    let temp = tempfile::tempdir().unwrap();
+    let artifacts = temp.path().join("deps");
+    fs::create_dir(&artifacts).unwrap();
+    let recipe_path = temp.path().join("recipe.json");
+    let artifact = artifacts.join("synthetic-unsigned.exe");
+    fs::copy(env!("CARGO_BIN_EXE_appwrap-cli"), &artifact).unwrap();
+    let bytes = fs::read(&artifact).unwrap();
+    let mut recipe = json!({
+        "schemaVersion":1, "recipeId":"offline-runtime", "revision":1,
+        "product":"webview2_evergreen", "architecture":"x64", "required":true,
+        "version":{"kind":"exact","version":"123.0.0.1"},
+        "delivery":{"kind":"offline_bundle","file":"deps/synthetic-unsigned.exe",
+                    "sha256":"ab".repeat(32),"publisher":"microsoft_corporation"}
+    });
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_appwrap-cli"))
+            .args(["recipe", "bundle", "--json"])
+            .arg(&recipe_path)
+            .output()
+            .unwrap()
+    };
+    fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+    let first = run();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(report["bytes"], "mismatch");
+    assert_eq!(report["signature"], "not_checked");
+    assert_eq!(report["publisher"], "not_checked");
+    assert!(report["windowsStatus"].is_null());
+
+    let pin = sha256_hex(&bytes);
+    recipe["delivery"]["sha256"] = json!(pin);
+    let declaration = serde_json::to_vec(&recipe).unwrap();
+    fs::write(&recipe_path, &declaration).unwrap();
+    let signed_check = run();
+    assert!(
+        signed_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed_check.stderr)
+    );
+    let report: Value = serde_json::from_slice(&signed_check.stdout).unwrap();
+    assert_eq!(report["bytes"], "match");
+    assert_eq!(report["signature"], "no_signature_found");
+    assert_eq!(report["publisher"], "not_checked");
+    assert_eq!(report["productIdentityVerified"], false);
+    assert_eq!(report["offlineInstallabilityVerified"], false);
+    assert_eq!(report["launchAuthorized"], false);
+    let stdout = String::from_utf8(signed_check.stdout).unwrap();
+    assert!(!stdout.contains("synthetic-unsigned"));
+    assert!(!stdout.contains(&pin));
+    assert_eq!(fs::read(&recipe_path).unwrap(), declaration);
+    assert_eq!(fs::read(&artifact).unwrap(), bytes);
+    assert_eq!(fs::read_dir(&artifacts).unwrap().count(), 1);
+
+    let outside = tempfile::tempdir().unwrap();
+    fs::hard_link(&artifact, outside.path().join("alias.exe")).unwrap();
+    let linked = run();
+    assert!(!linked.status.success());
+    assert!(!String::from_utf8_lossy(&linked.stderr).contains("synthetic-unsigned"));
+}

@@ -76,3 +76,32 @@ trust, product identity, and offline capability.
 
 References: [WebView2 registration and deployment](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed)
 and [.NET runtime locations](https://learn.microsoft.com/en-us/dotnet/core/runtime-discovery/troubleshoot-app-launch).
+
+## Check a declared offline bundle
+
+    appwrap.exe --cli recipe bundle "E:\Projects\example-runtime.json" --json
+
+Place the file at the declared relative path under the recipe's directory.
+This optional command opens only an ordinary local EXE or MSI (up to 512
+MiB) under guarded parent folders. It hashes the held file and stops before
+signature inspection if the bytes do not match the declared SHA-256 pin.
+A matching pin only shows that the bytes match this recipe, not that the
+recipe itself came from a trusted source.
+
+For matching bytes, AppWrap asks Windows to check the primary embedded
+signature without UI, using cached chain and revocation data. If Windows
+accepts it, AppWrap compares the verified signer's certificate subject
+organization to the recipe's expected publisher. This is evidence under
+the local Windows trust store, not a certificate pin or independent proof
+of publisher identity. Missing trust evidence does not produce a pass.
+The report omits the local bundle path, hash pin, and certificate name.
+
+Read the report fields. Exit zero means the report was produced, not that
+the bundle passed. Even matching bytes, cached trust, and a matching
+subject organization do **not** establish the declared product, version,
+architecture, redistribution rights, or offline installability. A signed
+online bootstrapper is still an online bootstrapper. No installer is run,
+added to a package, or authorized to run by this command.
+
+References: [Windows trust policy options](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/ns-wintrust-wintrust_data)
+and [WebView2 online versus offline installer](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#deploying-the-evergreen-webview2-runtime).

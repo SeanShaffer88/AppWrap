@@ -144,7 +144,12 @@ pub fn extract_application_icon(
 pub fn review_prerequisite_recipe(
     path: &Path,
 ) -> appwrap_core::Result<appwrap_core::prerequisite_recipe::RecipeReview> {
-    use appwrap_core::prerequisite_recipe::{validate_recipe, MAX_RECIPE_BYTES};
+    let (_held, bytes) = read_prerequisite_recipe(path)?;
+    appwrap_core::prerequisite_recipe::validate_recipe(&bytes)
+}
+
+pub(crate) fn read_prerequisite_recipe(path: &Path) -> appwrap_core::Result<(Vec<File>, Vec<u8>)> {
+    use appwrap_core::prerequisite_recipe::MAX_RECIPE_BYTES;
     use std::io::Read;
     let invalid = || {
         appwrap_core::Error::Validation(
@@ -167,13 +172,13 @@ pub fn review_prerequisite_recipe(
         return Err(invalid());
     }
     let root = Path::new(parent);
-    let _held = retain_root(root, parent).map_err(|_| invalid())?;
+    let held = retain_root(root, parent).map_err(|_| invalid())?;
     let file = open_ordinary(&root.join(name), false).map_err(|_| invalid())?;
     let mut bytes = Vec::new();
     file.take(MAX_RECIPE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| invalid())?;
-    validate_recipe(&bytes)
+    Ok((held, bytes))
 }
 
 pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
@@ -410,7 +415,7 @@ pub(crate) fn ordinary_name(name: &OsStr) -> bool {
         })
 }
 
-fn retain_root(root: &Path, text: &str) -> Result<Vec<File>, String> {
+pub(crate) fn retain_root(root: &Path, text: &str) -> Result<Vec<File>, String> {
     let invalid = || "Select an absolute source folder on a fixed local Windows drive.".to_string();
     if text.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS
         || text.contains('\0')
