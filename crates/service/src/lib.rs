@@ -2,6 +2,7 @@
 
 //! Headless studio services shared by Tauri, the CLI, and MCP adapters.
 
+pub mod project_build;
 pub mod sandboxie;
 pub mod sandboxie_capture;
 
