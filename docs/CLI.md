@@ -35,6 +35,15 @@ state. See [source metadata](SOURCE-FOLDER-METADATA.md#offline-runtime-evidence-
 
 In development builds, this validates the selected declaration without opening its optional bundle or checking the target. See [local prerequisite recipes](PREREQUISITE-RECIPES.md).
 
+## Inspect runtime registrations
+
+    appwrap.exe --cli recipe inspect "E:\Projects\runtime.json" --json
+
+In development builds, this checks the local Windows registrations described
+by a recipe. Read the report's status; a successful command only means that a
+report was produced. No bundle is opened, trusted, or run. See
+[registration evidence and limits](PREREQUISITE-RECIPES.md#inspect-local-windows-registrations).
+
 ## Review a saved project
 
 ```powershell

@@ -42,6 +42,7 @@ Commands:
   scan <folder> [--json]
   source-hints <folder> [--json]   Read-only executable dependency evidence
   recipe validate <file.json> [--json]   Check a local prerequisite declaration
+  recipe inspect <file.json> [--json]    Review this computer's runtime registrations
   environment [--json]
   paf-review <portable-folder> [--previous <older-portable-folder>] [--json]
   project plan <project.awproj> [--json]
@@ -265,19 +266,28 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
     }
     if parsed.command == "recipe" {
         if parsed.positionals.len() != 2
-            || parsed.positionals[0] != "validate"
+            || !matches!(parsed.positionals[0].as_str(), "validate" | "inspect")
             || !parsed.passthrough.is_empty()
             || parsed.flags.iter().any(|name| name != "json")
             || !parsed.repeated.is_empty()
             || !parsed.options.is_empty()
         {
             return Err(Error::Validation(
-                "Use recipe validate <file.json> [--json]. No installer is run.".into(),
+                "Use recipe validate or inspect <file.json> [--json]. No installer is run.".into(),
             ));
         }
         let review = appwrap_service::source_metadata::review_prerequisite_recipe(Path::new(
             &parsed.positionals[1],
         ))?;
+        if parsed.positionals[0] == "inspect" {
+            let target = appwrap_service::prerequisite_registration::review(&review);
+            let summary = format!(
+                "{}\nRegistration evidence only. No binary, bundle, or application launch was verified.\n",
+                target.status.message()
+            );
+            print_output(&parsed, &target, &summary);
+            return Ok(0);
+        }
         print_output(
             &parsed,
             &review,

@@ -3,9 +3,9 @@
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
-fn validate(path: &Path) -> std::process::Output {
+fn recipe_command(action: &str, path: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_appwrap-cli"))
-        .args(["recipe", "validate", "--json"])
+        .args(["recipe", action, "--json"])
         .arg(path)
         .output()
         .unwrap()
@@ -25,7 +25,7 @@ fn validates_only_the_selected_recipe_and_never_opens_the_declared_bundle() {
     });
     let bytes = serde_json::to_vec(&recipe).unwrap();
     fs::write(&recipe_path, &bytes).unwrap();
-    let out = validate(&recipe_path);
+    let out = recipe_command("validate", &recipe_path);
     assert!(
         out.status.success(),
         "{}",
@@ -41,10 +41,32 @@ fn validates_only_the_selected_recipe_and_never_opens_the_declared_bundle() {
     assert_eq!(fs::read(&recipe_path).unwrap(), bytes);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
+    let inspected = recipe_command("inspect", &recipe_path);
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let output = String::from_utf8(inspected.stdout).unwrap();
+    let target: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(target["targetEvaluated"], true);
+    assert_eq!(target["artifactVerified"], false);
+    let evidence = target["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0]["scope"], "machine32_bit_view");
+    assert_eq!(evidence[1]["scope"], "machine64_bit_view");
+    for item in evidence {
+        assert_eq!(item["architecture"], "x64");
+    }
+    assert!(!output.contains("not-installed"));
+    assert!(!absent_bundle.exists());
+    assert_eq!(fs::read(&recipe_path).unwrap(), bytes);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     let outside = tempfile::tempdir().unwrap();
     let linked = outside.path().join("alias.json");
     fs::hard_link(&recipe_path, &linked).unwrap();
-    assert!(!validate(&linked).status.success());
-    assert!(!validate(&recipe_path).status.success());
+    assert!(!recipe_command("validate", &linked).status.success());
+    assert!(!recipe_command("inspect", &linked).status.success());
+    assert!(!recipe_command("validate", &recipe_path).status.success());
     assert_eq!(fs::read(&recipe_path).unwrap(), bytes);
 }

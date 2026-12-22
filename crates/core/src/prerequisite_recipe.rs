@@ -22,7 +22,7 @@ struct Recipe {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum RuntimeProduct {
+pub enum RuntimeProduct {
     #[serde(rename = "dotnet_runtime")]
     DotNetRuntime,
     #[serde(rename = "dotnet_desktop")]
@@ -92,6 +92,18 @@ pub struct RecipeReview {
     declaration_valid: bool,
     artifact_verified: bool,
     target_evaluated: bool,
+}
+
+#[path = "prerequisite_registration.rs"]
+pub mod registration;
+
+impl RecipeReview {
+    pub fn product(&self) -> RuntimeProduct {
+        self.product
+    }
+    pub fn architecture(&self) -> Architecture {
+        self.architecture
+    }
 }
 
 fn invalid(message: &'static str) -> Error {
