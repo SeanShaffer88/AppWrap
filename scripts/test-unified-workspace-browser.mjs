@@ -131,7 +131,10 @@ try {
     assert.equal(await page.locator('#output-build-button').getAttribute('title'),'Select app folder first');
     assert.equal(await page.locator('#include-files').isVisible(),false);
     const dropZone = page.locator('#unified-drop-zone');
+    await dropZone.hover();
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('#unified-drop-zone')).backgroundColor==='rgb(35, 35, 38)');
     await dropZone.dispatchEvent('dragenter');
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('#unified-drop-zone')).backgroundColor==='rgb(48, 48, 54)');
     assert.equal(await page.locator('#unified-drop-heading').textContent(),'Drop here');
     assert.equal(await dropZone.evaluate(node=>getComputedStyle(node).borderTopStyle),'solid');
     await dropZone.dispatchEvent('dragleave');
