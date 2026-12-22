@@ -45,7 +45,7 @@ try {
             case 'choose_directory': return paths.shift();
             case 'inspect_studio_source': {
               const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400},{source:'Fixture.runtimeconfig.json',bytes:200},{source:'WebView2Loader.dll',bytes:600},{source:'vcruntime140_1.dll',bytes:700}],totalBytes:5900},
-                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0',publisher:'Fixture Publisher',description:'Test fixture',applicationIcon:{width:256,height:256,bitDepth:32}}],truncated:false}};
+                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0.17',publisher:'Fixture Publisher',description:'Test fixture',applicationIcon:{width:256,height:256,bitDepth:32}}],truncated:false}};
               if (args.sourceRoot.endsWith('PortableFixtureReady')) answer.metadata.portableApps = {
                 appId:'ExamplePortable', name:'Package name must not replace manual input',
                 displayVersion:'3.0.0', publisher:'Detected publisher', appOnlySelection:false,
@@ -65,6 +65,14 @@ try {
             case 'studio_environment':return {defaultSigningKey:'C:\\Key\\appwrap.key'};
             case 'studio_recovery_status':return {drafts:[],unreadableDrafts:[],interruptedBuilds:[]};
             case 'studio_write_draft':return args.draft;
+            case 'choose_save_file':return 'C:\\Fixtures\\version.awproj';
+            case 'studio_discard_draft':return true;
+            case 'studio_save_project': {
+              const receipt = {path:args.path,kind:args.kind,fingerprint:{},savedAtMs:Date.now()};
+              globalThis.savedVersionFixture = {...receipt,project:structuredClone(args.project)};
+              return receipt;
+            }
+            case 'studio_open_project':return structuredClone(globalThis.savedVersionFixture);
             case 'recommendations':return [];
             case 'create_signing_key':return {path:'C:\\Key\\appwrap.key',created:true};
             case 'studio_project_build_plan': {
@@ -177,7 +185,7 @@ try {
       };
     });
     assert.deepEqual(snapshot,{manifestMatch:true,sourceMatch:true,frozen:true,savedOverwrite:false});
-    assert.equal(await page.locator('#package-version').inputValue(),'2.0.0');
+    assert.equal(await page.locator('#package-version').inputValue(),'2.0.0.17');
     assert.equal(await page.locator('#package-publisher').inputValue(),'Fixture Publisher');
     const manifest = JSON.parse(await page.locator('#manifest-editor').inputValue());
     assert.equal(manifest.package.main_executable,'Fixture.exe');
@@ -231,8 +239,8 @@ try {
     await page.locator('#output-mode-both').click();
     assert.equal(await page.locator('#disclosure-options').getAttribute('hidden'),null);
     await page.locator('#unified-choose-output').click();
-    assert.match(await page.locator('#paf-output').inputValue(),/Fixture-Tool-2\.0\.0\.paf\.exe$/);
-    assert.match(await page.locator('#output-path').inputValue(),/Fixture-Tool-2\.0\.0-Setup\.exe$/);
+    assert.match(await page.locator('#paf-output').inputValue(),/Fixture-Tool-2\.0\.0\.17\.paf\.exe$/);
+    assert.match(await page.locator('#output-path').inputValue(),/Fixture-Tool-2\.0\.0\.17-Setup\.exe$/);
     await page.locator('#output-mode-setup').click();
     assert.equal(await page.locator('#paf-folder').inputValue(),'C:/PortableFixtureReady');
     assert.match(await page.locator('#unified-source-path').textContent(),/Fixtures.Application$/);
@@ -251,6 +259,7 @@ try {
     const captured = await page.evaluate(()=>calls.filter(([command])=>command==='analyze_package'||command==='compile_package').slice(-2));
     assert.deepEqual(captured[0][1].request,captured[1][1].request);
     assert.deepEqual(JSON.parse(captured[1][1].request.manifestText).install.architectures,['arm64']);
+    assert.equal(JSON.parse(captured[1][1].request.manifestText).package.version,'2.0.0.17');
     await page.evaluate(()=>{globalThis.failBuild=true;});
     await button.click();
     await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='failed');
@@ -275,6 +284,20 @@ try {
     await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='idle');
     assert.match(await page.locator('#unified-build-message').textContent(),/Existing outputs were kept/);
     assert.equal(await page.locator('#unified-cancel-build').isVisible(),false);
+    await page.locator('#package-version').fill('1.2.3+build.41');
+    assert.equal(await page.evaluate(()=>AppWrapProject.saveAs()),true);
+    await page.locator('#package-version').fill('3.0.0');
+    assert.equal(await page.evaluate(()=>AppWrapProject.openPath(savedVersionFixture.path)),true);
+    assert.equal(await page.locator('#package-version').inputValue(),'1.2.3+build.41');
+    await page.evaluate(()=>{globalThis.mockWaitForCancel=false;});
+    await button.click();
+    await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='success');
+    assert.equal(await page.evaluate(()=>JSON.parse(calls.findLast(([name])=>name==='compile_package')[1].request.manifestText).package.version),'1.2.3+build.41');
+    await page.locator('#package-version').fill('1.2.3.4.5');
+    const compileCount = await page.evaluate(()=>calls.filter(([name])=>name==='compile_package').length);
+    await button.click();
+    await page.waitForFunction(()=>document.activeElement?.id==='package-version');
+    assert.equal(await page.evaluate(()=>calls.filter(([name])=>name==='compile_package').length),compileCount);
     assert.deepEqual(errors,[]);
     console.log(`PASS unified workspace ${width}×${height} @ ${scale}x`);
     await ctx.close();

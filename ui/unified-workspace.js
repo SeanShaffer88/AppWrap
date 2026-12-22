@@ -169,7 +169,21 @@
   const filename = (path) => String(path).split(/[\\/]/).filter(Boolean).at(-1) || '';
   const isHelper = (path) => /^(?:unins\d*|uninstall(?:er)?|setup|installer|update(?:r)?|crashpad_handler|helper)\.exe$/i.test(filename(path));
   const cleanToken = (text) => text.replace(/[^a-z0-9.-]+/gi, '-').replace(/^[.-]+|[.-]+$/g, '').slice(0, 90);
-  const isVersion = (text) => /^\d+\.\d+\.\d+(?:-[0-9a-z.-]+)?$/i.test(text);
+  // Mirror the Windows manifest's Version::parse. PortableApps checks
+  // its own package metadata separately in the portable build path.
+  function isVersion(text) {
+    if (!text || text.length > 128 || /[^\x00-\x7f]/.test(text)) return false;
+    const [withoutBuild] = text.split('+', 1);
+    const separator = withoutBuild.indexOf('-');
+    const core = separator < 0 ? withoutBuild : withoutBuild.slice(0, separator);
+    if (separator >= 0) {
+      const prerelease = withoutBuild.slice(separator + 1);
+      if (!prerelease || /[^0-9A-Za-z.-]/.test(prerelease)) return false;
+    }
+    const parts = core.split('.');
+    return parts.length <= 4 && parts.every(part =>
+      part && !/[^0-9]/.test(part) && BigInt(part) <= 18446744073709551615n);
+  }
   const labels = {name: 120, version: 120, publisher: 120, description: 200};
   const originLabels = {
     manual:'Set manually', detected:'Detected from the selected source',
