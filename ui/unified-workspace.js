@@ -109,10 +109,27 @@
     const titleHeader = document.querySelector('.caption-bar');
     titleHeader?.querySelector('.window-controls')?.before($('unified-preferences'));
     const zone = $('unified-drop-zone');
-    zone.addEventListener('dragover', (event) => { event.preventDefault(); zone.classList.add('drop-active'); });
-    zone.addEventListener('dragleave', () => zone.classList.remove('drop-active'));
+    const setDropActive = active => {
+      zone.classList.toggle('drop-active', Boolean(active));
+      $('unified-drop-heading').textContent = active ? 'Drop here' : zone.dataset.restingHeading;
+    };
+    const dragOver = event => {
+      event.preventDefault();
+      if (!scanning && !state.busy) setDropActive(true);
+    };
+    zone.addEventListener('dragenter', dragOver);
+    zone.addEventListener('dragover', dragOver);
+    zone.addEventListener('click', event => {
+      if (!zone.classList.contains('awaiting-folder') || event.target.closest('button') ||
+          scanning || state.busy || window.getSelection()?.toString()) return;
+      void choose();
+    });
+    zone.addEventListener('dragleave', event => {
+      if (!event.relatedTarget || !zone.contains(event.relatedTarget)) setDropActive(false);
+    });
+    zone.addEventListener('dragend', () => setDropActive(false));
     zone.addEventListener('drop', (event) => {
-      event.preventDefault(); zone.classList.remove('drop-active');
+      event.preventDefault(); setDropActive(false);
       // Browsers intentionally hide native filesystem paths. Use Tauri's
       // window event for the path instead of guessing from a File.name.
       if (!globalThis.__TAURI__?.window) toast('Use Choose folder in the app to select a local folder.', true);
@@ -122,7 +139,8 @@
       void nativeWindow.onDragDropEvent((event) => {
         const data = event.payload;
         if (!mounted || document.body.dataset.mode !== 'compiler') return;
-        zone.classList.toggle('drop-active', data.type === 'enter' || data.type === 'over');
+        const inside = data.position && within(zone.getBoundingClientRect(), data.position, window.devicePixelRatio || 1);
+        setDropActive(!state.busy && !scanning && inside && (data.type === 'enter' || data.type === 'over'));
         if (data.type !== 'drop' || !data.paths?.length) return;
         if (data.paths.length !== 1) { toast('Drop one application folder at a time.', true); return; }
         // Tauri positions are physical pixels. Respect the actual drop zone;
@@ -454,6 +472,7 @@
       return false;
     }
     const missing = [
+      [!$(setup ? 'source-root' : 'paf-folder').value.trim(), null, 'unified-choose-source', 'Choose the application folder first.'],
       [!$('package-name').value.trim(), null, 'package-name', 'Enter the application name.'],
       [!isVersion($('package-version').value.trim()), null, 'package-version', 'Enter a version such as 1.0.0.'],
       [!$('package-publisher').value.trim(), 'package', 'package-publisher', 'Enter the publisher in Application Metadata.'],
@@ -508,8 +527,9 @@
     if (!mounted) return;
     if (scanning && scanning.mode !== mode) cancelInspection();
     const {setup,paf} = capabilities(mode);
-    document.querySelector('#unified-drop-zone h2').textContent =
-      setup ? 'Drop your application folder here' : 'Drop your PortableApps folder here';
+    const zone = $('unified-drop-zone');
+    zone.dataset.restingHeading = setup ? 'Drop your application folder here' : 'Drop your PortableApps folder here';
+    if (!zone.classList.contains('drop-active')) $('unified-drop-heading').textContent = zone.dataset.restingHeading;
     for (const group of $('unified-advanced-contents').querySelectorAll('[data-output-kind]')) {
       group.hidden = group.dataset.outputKind === 'setup' ? !setup : group.dataset.outputKind === 'paf' ? !paf : false;
     }
@@ -520,7 +540,12 @@
     for (const id of ['package-name', 'package-version']) $(id).readOnly = raw;
     $('unified-code-notice').hidden = !raw;
     const source = $(setup ? 'source-root' : 'paf-folder').value.trim();
-    $('unified-source-path').textContent = source || 'No folder selected';
+    zone.classList.toggle('awaiting-folder', !source);
+    const build = $('output-build-button');
+    build.toggleAttribute('data-needs-folder', !source);
+    if (source) build.removeAttribute('title');
+    else build.title = 'Select app folder first';
+    $('unified-source-path').textContent = source || 'Drop a folder or click Choose Folder';
     $('unified-source-path').title = source;
     const outputs = [];
     if (setup) outputs.push($('output-path').value.trim() || 'Choose the Windows installer destination');

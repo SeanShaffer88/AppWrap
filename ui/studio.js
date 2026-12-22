@@ -325,7 +325,9 @@
       const buildButton = $(id);
       if (buildButton) {
         buildButton.disabled = state.busy || (id === 'start-build' && (!studio.portableMode || studio.portableMode === 'setup') && !reviewReady());
-        if (buildButton.disabled) buildButton.title = 'Run review and clear the blocking issues first'; else buildButton.removeAttribute('title');
+        if (id === 'output-build-button' && buildButton.hasAttribute('data-needs-folder')) buildButton.title = 'Select app folder first';
+        else if (buildButton.disabled) buildButton.title = 'Run review and clear the blocking issues first';
+        else buildButton.removeAttribute('title');
       }
     }
     const lockedTabs = new Set();
@@ -529,8 +531,9 @@
     const host = $('source-tree');
     if (!host) return;
     const files = studio.sourceScan?.files || [];
+    $('include-files').hidden = !files.length;
     if (!files.length) {
-      host.innerHTML = '<p class="muted empty-note">Add a folder to see the app files here.</p>';
+      host.innerHTML = '<p class="muted empty-note unified-empty-files"><span class="unified-empty-icon" aria-hidden="true"></span><strong>No files yet</strong><span>Choose Add Folder to scan.</span></p>';
       studio.selectedFile = null;
       updateFileOptions();
       return;
@@ -2045,7 +2048,10 @@
     $('save-template').addEventListener('click', saveTemplate);
     $('template-file').addEventListener('change', () => { const file = $('template-file').files?.[0]; if (file) importTemplate(file); });
     document.querySelectorAll('[data-template]').forEach((node) => node.addEventListener('click', () => loadTemplate(node.dataset.template)));
-    $('browse-source').addEventListener('click', browseSource);
+    $('browse-source').addEventListener('click', () => {
+      if (window.AppWrapUnified?.mounted) $('unified-choose-source').click();
+      else void browseSource();
+    });
     $('browse-output').addEventListener('click', browseOutput);
     $('browse-signing-key').addEventListener('click', browseKey);
     $('create-signing-key').addEventListener('click', createKey);

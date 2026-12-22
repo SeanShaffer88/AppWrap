@@ -101,6 +101,7 @@ async function applySystemAppearance() {
 
 function setBusy(busy, label) {
   state.busy = busy;
+  $('output-build-button')?.toggleAttribute('data-building', busy);
   document.querySelectorAll('button, input, select, textarea, .theme-file-button').forEach((node) => { node.disabled = busy; });
   if (busy) { $('compiler-status').textContent = label || 'Working…'; $('compiler-status').classList.remove('good'); }
   else window.AppWrapProject?.renderStatus();

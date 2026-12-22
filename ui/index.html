@@ -114,7 +114,7 @@
         <section id="unified-workspace" class="unified-shell" aria-label="Create packages" hidden>
           <button id="unified-preferences" class="button ghost small" type="button" title="Preferences" aria-label="Preferences">⚙</button>
           <div id="unified-drop-zone" class="unified-drop">
-            <div><h2>Drop your application folder here</h2><p id="unified-source-path" class="help">No folder selected</p></div>
+            <div><svg class="unified-folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3z"/><path d="M3 7V5h7l2 2h9v2"/></svg><h2 id="unified-drop-heading">Drop your application folder here</h2><p id="unified-source-path" class="help">No folder selected</p></div>
             <button id="unified-choose-source" class="button secondary small" type="button">Choose Folder</button>
             <p id="unified-source-status" class="help" role="status">AppWrap reads metadata locally without running the app.</p>
           </div>
@@ -173,8 +173,8 @@
                   </div>
                 </aside>
                 <div class="form-grid visual-form">
-                  <label for="package-name">App name<input id="package-name" type="text" value="Sample App" autocomplete="off" aria-describedby="name-help" /><small id="name-help">Shown on the installer’s Welcome screen.</small></label>
-                  <label for="package-version">Version<input id="package-version" type="text" value="1.0.0" autocomplete="off" aria-describedby="version-help" /><small id="version-help">Example: 1.0.0. Increase it for each release.</small></label>
+                  <label for="package-name">App name<input id="package-name" type="text" placeholder="e.g. MyApp" value="Sample App" autocomplete="off" aria-describedby="name-help" /><small id="name-help">Shown on the installer’s Welcome screen.</small></label>
+                  <label for="package-version">Version<input id="package-version" type="text" placeholder="e.g. 1.0.0" value="1.0.0" autocomplete="off" aria-describedby="version-help" /><small id="version-help">Example: 1.0.0. Increase it for each release.</small></label>
                   <label class="span-2" for="package-description">Short description<textarea id="package-description" rows="3" maxlength="200">A modern desktop application</textarea><small id="description-count">27/200</small></label>
                   <label class="span-2" for="package-publisher">Publisher<input id="package-publisher" type="text" value="AppWrap Tests" autocomplete="off" /><small>The person or organization responsible for this app.</small></label>
                   <label for="package-copyright">Copyright (optional)<input id="package-copyright" type="text" placeholder="© 2026 Example Corp" autocomplete="off" /></label>
@@ -239,9 +239,9 @@
                 <div class="panel-heading"><h2 id="source-heading">Source files</h2>
                   <div class="inline-actions"><button id="browse-source" class="button secondary small" type="button"><span aria-hidden="true">+</span> Add folder</button></div>
                 </div>
-                <div id="source-tree" class="source-tree" role="tree" aria-label="Source files" aria-multiselectable="false"><p class="muted empty-note">Add a folder to see the app files here.</p></div>
+                <div id="source-tree" class="source-tree" role="tree" aria-label="Source files" aria-multiselectable="false"><p class="muted empty-note">No files yet. Choose Add Folder to scan.</p></div>
                 <div class="source-panel-footer">
-                  <button id="include-files" class="button secondary small" type="button" disabled>Include all files</button>
+                  <button id="include-files" class="button secondary small" type="button" hidden disabled>Include all files</button>
                   <span id="source-summary" class="help" role="status">Choose a folder to scan it locally.</span>
                 </div>
                 <div id="configure-issues" class="issue-list" aria-live="polite"></div>
@@ -252,8 +252,8 @@
                     <label class="span-2" for="output-path">Output installer — on this build machine<input id="output-path" type="text" placeholder="C:\Dist\Sample-App-Setup.exe" autocomplete="off" /><small>AppWrap creates the parent folder if needed.</small></label>
                     <div class="span-2 field-actions"><button id="browse-output" class="button ghost small" type="button">Choose output location…</button><button id="copy-output-path" class="button ghost small" type="button">Copy path</button></div>
                     <label class="span-2" for="runtime-template">Runtime template — on this build machine <span class="optional">(advanced)</span><input id="runtime-template" type="text" placeholder="Leave blank to use the running AppWrap.exe" autocomplete="off" /></label>
-                    <label class="span-2" for="signing-key">Signing key file — on this build machine<input id="signing-key" type="text" placeholder="Choose or create a local key" autocomplete="off" /><small>The private key is never placed in the installer. Keep a secure backup.</small></label>
-                    <div class="span-2 field-actions"><button id="browse-signing-key" class="button secondary small" type="button">Browse key…</button><button id="create-signing-key" class="button ghost small" type="button">Create signing key</button></div>
+                    <label class="span-2" for="signing-key">Local signing key — on this build machine<input id="signing-key" type="text" placeholder="Choose or create a local key" autocomplete="off" /><small>Generate a local key or choose an existing one. The private key stays on this computer; keep a secure backup.</small></label>
+                    <div class="span-2 field-actions"><button id="browse-signing-key" class="button secondary small" type="button">Browse key…</button><button id="create-signing-key" class="button ghost small" type="button">Generate Key</button></div>
                     <label for="key-id">Key ID<input id="key-id" type="text" value="release" maxlength="32" autocomplete="off" /><small>A public label, not a password.</small></label>
                     <label for="hardware-id">Hardware ID <span class="optional">(only for hardware binding)</span><input id="hardware-id" type="text" autocomplete="off" /><small>Requires hardware binding in the manifest.</small></label>
                     <label class="check-row span-2"><input id="overwrite-output" type="checkbox" aria-label="Allow replacement of the existing output package" /> Allow replacement after reviewing the existing output</label>

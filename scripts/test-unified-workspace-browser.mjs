@@ -125,8 +125,17 @@ try {
     assert.equal(theme.backdrop,'#0b0b0d');
     assert.equal(theme.drop,'rgb(24, 24, 27)');
     assert.equal(theme.selected,'rgb(82, 82, 91)');
-    assert.equal(theme.button,'rgb(82, 82, 91)');
+    assert.equal(theme.button,'rgb(54, 54, 58)');
     assert.ok(theme.buttonContrast >= 4.5 && theme.hintContrast >= 4.5);
+    assert.equal(await page.locator('#package-name').getAttribute('placeholder'),'e.g. MyApp');
+    assert.equal(await page.locator('#output-build-button').getAttribute('title'),'Select app folder first');
+    assert.equal(await page.locator('#include-files').isVisible(),false);
+    const dropZone = page.locator('#unified-drop-zone');
+    await dropZone.dispatchEvent('dragenter');
+    assert.equal(await page.locator('#unified-drop-heading').textContent(),'Drop here');
+    assert.equal(await dropZone.evaluate(node=>getComputedStyle(node).borderTopStyle),'solid');
+    await dropZone.dispatchEvent('dragleave');
+    assert.equal(await page.locator('#unified-drop-heading').textContent(),'Drop your application folder here');
     await page.waitForFunction(() => typeof dropFixture === 'function');
     await page.evaluate(() => dropFixture({ payload:{ type:'drop', paths:['C:/Outside'], position:{ x:0, y:0 } } }));
     assert.equal(await page.evaluate(() => calls.some(([command]) => command === 'inspect_studio_source')),false);
@@ -138,7 +147,7 @@ try {
     assert.match(await page.locator('#unified-source-status').textContent(),/canceled/);
     await page.evaluate(()=>releaseCanceledInspection());
     await page.waitForFunction(()=>document.querySelector('#unified-choose-source').textContent==='Choose Folder');
-    assert.equal(await page.locator('#unified-source-path').textContent(),'No folder selected');
+    assert.equal(await page.locator('#unified-source-path').textContent(),'Drop a folder or click Choose Folder');
     const scanIds = await page.evaluate(()=>calls.filter(([name])=>name==='inspect_studio_source'||name==='cancel_studio_source').map(([,args])=>args.scanId));
     assert.equal(scanIds.length,2);
     assert.equal(scanIds[0],scanIds[1]);
@@ -227,7 +236,8 @@ try {
     await page.locator('#output-build-button').click();
     await page.waitForFunction(()=>document.activeElement?.id==='signing-key');
     assert.equal(await page.evaluate(()=>calls.some(([c])=>c==='compile_package')),false);
-    await page.locator('#signing-key').fill('C:\\Key\\appwrap.key');
+    await page.getByRole('button',{name:'Generate Key',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#signing-key').value.endsWith('appwrap.key'));
     await page.locator('#unified-advanced > summary').click();
     const button=page.locator('#output-build-button');
     const initial=await button.boundingBox();
@@ -249,6 +259,7 @@ try {
     await button.click();
     const cancel = page.locator('#unified-cancel-build');
     await cancel.waitFor();
+    assert.equal(await button.getAttribute('data-building'),'');
     const cancelBounds = await cancel.boundingBox();
     assert.ok(cancelBounds && cancelBounds.x >= 0 && cancelBounds.x + cancelBounds.width <= width &&
       cancelBounds.y >= 0 && cancelBounds.y + cancelBounds.height <= height, 'Cancel remains in the viewport when Advanced opens');
