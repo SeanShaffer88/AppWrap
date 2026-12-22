@@ -13,6 +13,7 @@ pub mod paths;
 pub mod planner;
 pub mod plugin;
 pub mod portability_analysis;
+pub mod prerequisite_recipe;
 pub mod preview;
 pub mod profiler;
 pub mod recommend;

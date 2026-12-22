@@ -139,6 +139,43 @@ pub fn extract_application_icon(
     }))
 }
 
+/// Open only the selected ordinary local recipe under its held parent chain.
+/// The optional bundle named in the recipe is not opened or followed.
+pub fn review_prerequisite_recipe(
+    path: &Path,
+) -> appwrap_core::Result<appwrap_core::prerequisite_recipe::RecipeReview> {
+    use appwrap_core::prerequisite_recipe::{validate_recipe, MAX_RECIPE_BYTES};
+    use std::io::Read;
+    let invalid = || {
+        appwrap_core::Error::Validation(
+            "Select an ordinary local prerequisite recipe JSON file.".into(),
+        )
+    };
+    let name = path
+        .file_name()
+        .filter(|name| ordinary_name(name))
+        .ok_or_else(invalid)?;
+    let parent = path.parent().and_then(Path::to_str).ok_or_else(invalid)?;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        || path.as_os_str().to_str().is_none_or(|s| {
+            s.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS
+                || s.split(['/', '\\']).any(|part| matches!(part, "." | ".."))
+        })
+    {
+        return Err(invalid());
+    }
+    let root = Path::new(parent);
+    let _held = retain_root(root, parent).map_err(|_| invalid())?;
+    let file = open_ordinary(&root.join(name), false).map_err(|_| invalid())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RECIPE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid())?;
+    validate_recipe(&bytes)
+}
+
 pub fn discover(source_dir: &str) -> Result<SourceMetadataReport, String> {
     let root = Path::new(source_dir);
     // Hold each directory open without write or delete sharing. Subsequent

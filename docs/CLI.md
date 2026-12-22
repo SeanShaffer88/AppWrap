@@ -11,7 +11,7 @@ Run `appwrap.exe --cli --help` for the built-in command list. Commands share the
 The complete public command set is:
 
 ```text
-keygen validate analyze scan source-hints environment compile inspect verify preview sandbox
+keygen validate analyze scan source-hints recipe environment compile inspect verify preview sandbox
 install uninstall installed-status check-update update self-update rollback delta sign recommend
 plugins receipt template open-output log telemetry finish paf-review project
 ```
@@ -28,6 +28,12 @@ see [MCP server reference](MCP.md).
 Available in the development build. Reads a selected fixed-drive folder using
 the Studio metadata guard. It reports evidence, not prerequisites or target
 state. See [source metadata](SOURCE-FOLDER-METADATA.md#offline-runtime-evidence-in-development-builds).
+
+## Validate a prerequisite recipe
+
+    appwrap.exe --cli recipe validate "E:\Projects\runtime.json" --json
+
+In development builds, this validates the selected declaration without opening its optional bundle or checking the target. See [local prerequisite recipes](PREREQUISITE-RECIPES.md).
 
 ## Review a saved project
 

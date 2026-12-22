@@ -32,3 +32,7 @@ No other install engine is adopted. Each added execution capability needs scoped
 - Windows 11: 137 core, service and CLI library tests passed with a lab-only temporary directory and one test thread. An initial parallel run hit a Windows sharing violation in the existing atomic-output test; it passed in the isolated run. No production locking behavior was changed.
 - The Windows CLI executable produced matching text and JSON from a synthetic project, preserved project bytes, did not resolve the referenced paths and wrote no output there.
 - Strict library Clippy and formatting passed. No new native installation, signing, or system-mutation behavior was added or qualified.
+
+## Declaration-only prerequisite recipes
+
+The next slice adds [schema-v1 local recipe validation](PREREQUISITE-RECIPES.md) for .NET and WebView2 Evergreen. It does not extend the install engine or grant authority to run an offline bundle.
