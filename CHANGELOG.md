@@ -4,6 +4,8 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-21
+
 ### Changed
 - Replace the separate authoring modes with one workspace for Windows Setup, PortableApps, and Both.
 - Suggest application and PortableApps metadata from a selected folder without launching its executables.
