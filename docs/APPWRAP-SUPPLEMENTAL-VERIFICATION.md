@@ -68,3 +68,15 @@ Neither the source folder nor a saved project is modified. In Both mode this
 affects only the Setup wizard, not PortableApps artwork. The EXE's Explorer icon
 is separate and unchanged. This does not certify decoding on every platform or
 layout.
+
+## Combined source and low-space checks
+
+Both packages use one captured source tree. If Studio supplies distinct authored
+Setup and PortableApps roots, the build refuses before touching outputs. Use the
+same root for both or build the packages separately. Older callers that omit an
+explicit Setup root still request the single shared root.
+
+The paired publication test injects the platform's filesystem-full error during
+the last journal write and checks exact previous output bytes. This does not
+exercise actual low free space on a mounted volume, storage quotas, or reboot
+recovery.

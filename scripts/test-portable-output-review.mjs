@@ -19,7 +19,7 @@ async function scenario(options = {}) {
     toolPins: options.noPins ? '' : JSON.stringify({ installerToolchain: { root: 'C:/owned/local-tools' } }),
     launcherIni: options.needsLauncher ? '[Launch]' : '',
   };
-  const setupDraft = { manifestText: 'definition', format: 'toml', output: 'C:/owned/Setup.exe', runtimeTemplate: '', signingKey: 'C:/owned/key', keyId: 'release', hardwareId: null };
+  const setupDraft = { sourceRoot: options.mismatchedRoots ? 'C:/owned/other' : config.sourceRoot, manifestText: 'definition', format: 'toml', output: 'C:/owned/Setup.exe', runtimeTemplate: '', signingKey: 'C:/owned/key', keyId: 'release', hardwareId: null };
   const paths = [config.output, `${config.output}.build.json`, setupDraft.output, `${setupDraft.output}.build.json`];
   const identities = paths.map((path) => ({ path, bytes: 42, sha256: hash }));
   const state = { busy: false, manifest: { package: { id: 'fixture', version: '1.0.0' } } };
@@ -46,6 +46,7 @@ async function scenario(options = {}) {
       assert.equal(command, 'build_portable');
       assert.equal(JSON.stringify(request.request.expectedOutputs), JSON.stringify(identities));
       assert.equal(request.request.setup.manifestText, 'definition');
+      assert.equal(request.request.setup.sourceRoot, config.sourceRoot);
       if (options.cancelledInCompiler) throw {schemaVersion:1,code:'cancelled'};
       if (options.buildFailure) throw new Error('recoveryRequired: retained backup');
       if (options.typedFailure) throw {schemaVersion:1,severity:'error',code:'io',component:'combined',
@@ -79,10 +80,13 @@ for (const options of [{ noPins: true }, { needsLauncher: true }]) {
   assert.equal(result.calls.length, 0);
   assert.match(result.text, /trusted local Installer pins/);
 }
+const mismatched = await scenario({mismatchedRoots:true});
+assert.equal(mismatched.calls.length, 0);
+assert.match(mismatched.text, /Both packages must use the same source folder/);
 const typed = await scenario({typedFailure:true});
 assert.match(typed.text, /Portable output is locked[.] Close the program and retry[.]/);
 assert.ok(!typed.text.includes('Private vendor log detail'));
 const cancelledInCompiler = await scenario({cancelledInCompiler:true});
 assert.match(cancelledInCompiler.text, /Build cancelled before publication[.] Existing outputs were kept[.]/);
 assert.ok(!cancelledInCompiler.notices.some((text) => text.includes('failed')));
-console.log('Portable output review: 11 scenarios passed (no native execution).');
+console.log('Portable output review: 12 scenarios passed (no native execution).');

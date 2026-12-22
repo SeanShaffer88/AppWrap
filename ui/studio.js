@@ -773,6 +773,10 @@
     try {
       await validateManifest(true);
       if (!unchanged() || !state.manifest) throw new Error('Project settings changed or validation failed. Review the build again.');
+      const pathKey = path => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (mode === 'both' && (!pathKey(setupDraft.sourceRoot) || pathKey(setupDraft.sourceRoot) !== pathKey(config.sourceRoot))) {
+        throw new Error('Both packages must use the same source folder. Select that folder for both or build the packages separately.');
+      }
       if (config.toolPins.length > 1024 * 1024 || config.pngIcons.length > 1024 * 1024) throw new Error('Build JSON exceeds the 1 MiB editor limit.');
       const pins = config.toolPins.trim() ? JSON.parse(config.toolPins) : {};
       if (!pins?.installerToolchain?.root || (config.launcherIni && !pins.launcherToolchain?.root)) {
@@ -782,7 +786,6 @@
       const outputs = [config.output, ...(mode === 'both' ? [setupDraft.output] : [])];
       if (outputs.some((path) => typeof path !== 'string' || !path.trim())) throw new Error('Choose every output destination first.');
       const paths = outputs.flatMap((path) => [path, `${path}.build.json`]);
-      const pathKey = (path) => path.replace(/\\/g, '/').toLowerCase();
       if (new Set(paths.map(pathKey)).size !== paths.length) throw new Error('Output and receipt destinations must be distinct.');
       node.textContent = 'Reading exact output and receipt identities before replacement review…';
       studio.workspace?.stage('review', 'Checking output identities');
@@ -805,7 +808,7 @@
       studio.workspace?.stage('compile', 'Building in a private workspace');
       const result = await runStudioCompiler('build_portable', {
         portable: { appId: state.manifest.package.id, version: state.manifest.package.version, sourceRoot: config.sourceRoot, output: config.output, appIcon: config.appIcon || null, installerIcon: config.installerIcon || null, pngIcons, leftPane: config.leftPane || null, launcherIni: config.launcherIni || null, installerIni: config.installerIni || null, toolchainDirectory: config.toolchainRoot || null, installerToolchain: pins.installerToolchain || null, launcherToolchain: pins.launcherToolchain || null },
-        setup: mode === 'both' ? { manifestText: setupDraft.manifestText, format: setupDraft.format, output: setupDraft.output, runtimeTemplate: setupDraft.runtimeTemplate, signingKey: setupDraft.signingKey, keyId: setupDraft.keyId, hardwareId: setupDraft.hardwareId } : null,
+        setup: mode === 'both' ? { sourceRoot: setupDraft.sourceRoot, manifestText: setupDraft.manifestText, format: setupDraft.format, output: setupDraft.output, runtimeTemplate: setupDraft.runtimeTemplate, signingKey: setupDraft.signingKey, keyId: setupDraft.keyId, hardwareId: setupDraft.hardwareId } : null,
         expectedOutputs, timeoutSeconds: 900
       }, mode === 'both' && setupDraft.detectWizardIcon === true);
       studio.workspace?.stage('results', 'Checking returned outputs');

@@ -15,6 +15,10 @@ mod windows_runner;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetupInput {
+    /// Combined jobs compile from one captured root. An explicit authored
+    /// Setup root is checked; older API calls omit it to request the shared root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_root: Option<PathBuf>,
     pub manifest_text: String,
     pub format: String,
     pub output: PathBuf,
@@ -489,6 +493,13 @@ pub fn compile_controlled_with_wizard_icon(
 ) -> Result<BuildResult> {
     control.checkpoint()?;
     if let Some(setup) = &request.setup {
+        if let Some(root) = &setup.source_root {
+            checked(root, true)?;
+            checked(&request.portable.source_root, true)?;
+            if !crate::same_path(root, &request.portable.source_root) {
+                return Err(invalid("Both packages must use the same source folder. Select that folder for both or build them separately."));
+            }
+        }
         check_key_location(&request.portable.source_root, &setup.signing_key)?;
     }
     let plan = plan_portable(&request.portable);
@@ -1237,6 +1248,38 @@ fn run_tool(
 mod tests {
     use super::*;
     #[test]
+    fn both_refuses_distinct_authored_source_roots_before_touching_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        let setup_source = root.path().join("setup-source");
+        let paf_source = root.path().join("paf-source");
+        fs::create_dir(&setup_source).unwrap();
+        fs::create_dir(&paf_source).unwrap();
+        let setup = root.path().join("Fixture-Setup.exe");
+        let paf = root.path().join("Fixture.paf.exe");
+        fs::write(&setup, b"prior Setup").unwrap();
+        fs::write(&paf, b"prior PAF").unwrap();
+        let request: BuildRequest = serde_json::from_value(serde_json::json!({
+            "portable": {
+                "appId": "FixturePortable", "version": "1.0.0",
+                "sourceRoot": paf_source, "output": paf
+            },
+            "setup": {
+                "sourceRoot": setup_source,
+                "manifestText": "not read", "format": "toml", "output": setup,
+                "runtimeTemplate": "not opened", "signingKey": "not opened",
+                "keyId": "fixture"
+            },
+            "timeoutSeconds": 1
+        }))
+        .unwrap();
+        let error = compile(request).unwrap_err().to_string();
+        assert!(error.contains("Both packages must use the same source folder"));
+        assert_eq!(fs::read(&setup).unwrap(), b"prior Setup");
+        assert_eq!(fs::read(&paf).unwrap(), b"prior PAF");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 4);
+    }
+
+    #[test]
     fn cancelled_portable_or_both_build_keeps_inputs_and_outputs_untouched() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("source");
@@ -1733,7 +1776,12 @@ mod tests {
 
     #[test]
     fn final_journal_failure_restores_both_outputs_and_receipts() {
-        for (change_output, fail_recovery_write) in [(false, false), (true, false), (false, true)] {
+        for (change_output, fail_recovery_write, no_space) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, true, true),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let journal = root.path().join("publication.json");
             let mut pairs = Vec::new();
@@ -1763,6 +1811,13 @@ mod tests {
                     if change_output {
                         fs::write(&pairs[2].1, b"foreign change").unwrap();
                     }
+                    if no_space {
+                        // Same OS error category as a real ENOSPC, without filling the host disk.
+                        let code = if cfg!(windows) { 112 } else { 28 };
+                        let error = std::io::Error::from_raw_os_error(code);
+                        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                        return Err(io(path, error));
+                    }
                     return Err(invalid("Injected completion journal write failure"));
                 }
                 if fail_recovery_write && map.phase == "rolledBack" {
@@ -1772,7 +1827,11 @@ mod tests {
             })
             .unwrap_err()
             .to_string();
-            assert!(error.contains("Injected completion journal write failure"));
+            if no_space {
+                assert!(error.contains("Publication stopped: I/O error"));
+            } else {
+                assert!(error.contains("Injected completion journal write failure"));
+            }
             let map: RecoveryMap = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
             let summary = summarize_publication_journal(&fs::read(&journal).unwrap()).unwrap();
             assert_eq!(summary.recorded_phase, map.phase);
