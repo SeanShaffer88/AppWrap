@@ -560,6 +560,7 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
         "excludedComponents": plan.excluded.iter().map(|item| serde_json::json!({
             "id": item.id, "reason": item.reason
         })).collect::<Vec<_>>(),
+        "declaredSetupImpact": appwrap_core::planner::declared_install_impact(&manifest),
         "changes": changes,
         "prerequisites": plan.prerequisites,
         "uninstallPlan": [
@@ -758,6 +759,35 @@ pub fn import_template(template_text: &str) -> Result<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn package_analysis_and_saved_project_use_the_same_declared_setup_impact() {
+        let text = include_str!("../../../tests/minimal.toml");
+        let project = serde_json::from_value(serde_json::json!({
+            "appwrapProject": 1,
+            "manifest": {"format": "toml", "text": text}
+        }))
+        .unwrap();
+        let authored = super::project_build::plan(&project).unwrap();
+        let analysis = super::analyze_package(super::StudioAnalysisRequest {
+            manifest_text: text.into(),
+            format: "toml".into(),
+            source_root: String::new(),
+            output: String::new(),
+            runtime_template: String::new(),
+            signing_key: String::new(),
+            hardware_id: None,
+            overwrite: false,
+        })
+        .unwrap();
+        let impact = serde_json::to_value(authored.setup_impact.unwrap()).unwrap();
+        assert_eq!(analysis["declaredSetupImpact"], impact);
+        assert_eq!(
+            impact["declaredEffects"],
+            serde_json::json!([{"kind":"file_rules", "count":2}])
+        );
+        assert_eq!(impact["elevationReview"], serde_json::json!([]));
+    }
+
     use super::*;
 
     #[test]

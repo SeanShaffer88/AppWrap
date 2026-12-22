@@ -13,13 +13,27 @@ The complete public command set is:
 ```text
 keygen validate analyze scan environment compile inspect verify preview sandbox
 install uninstall installed-status check-update update self-update rollback delta sign recommend
-plugins receipt template open-output log telemetry finish paf-review
+plugins receipt template open-output log telemetry finish paf-review project
 ```
 
 All operations default to offline/local behavior. `analyze`, `scan`,
 `environment`, `receipt`, `template`, `log`, and `open-output` expose the same
 services used by Studio Review and automation. For AI-client access through MCP,
 see [MCP server reference](MCP.md).
+
+## Review a saved project
+
+```powershell
+appwrap.exe --cli --json project plan ".\Example.awproj"
+```
+
+This reads the selected project but does not open files it references or
+authorize a build. In development builds after 1.16.0, Setup and Both reports
+include `setupImpact`: declared effect categories, elevation review reasons, and
+a flag for opaque external effects. These counts include optional entries;
+they are not a forecast of target behavior. PortableApps-only plans omit this
+Setup-specific summary. Existing analysis exposes the same summary under
+`declaredSetupImpact`.
 
 ## Review a PortableApps folder
 

@@ -274,6 +274,25 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
             ));
         }
         let plan = appwrap_service::project_build::load_plan(Path::new(&parsed.positionals[1]))?;
+        let setup_summary = plan
+            .setup_impact
+            .as_ref()
+            .map_or_else(String::new, |impact| {
+                let mut summary = format!(
+                    "Declared Setup impact: {} default scope, {} effect categories.\n",
+                    impact.default_scope.label(),
+                    impact.declared_effects.len()
+                );
+                if !impact.elevation_review.is_empty() {
+                    summary.push_str("Some declarations need elevation review.\n");
+                }
+                if impact.has_uninspected_external_effects {
+                    summary.push_str(
+                        "Review external actions separately; their effects were not inspected.\n",
+                    );
+                }
+                summary
+            });
         use appwrap_service::project_build::ProjectBuildMode;
         let mode = match plan.mode {
             ProjectBuildMode::Setup => "Windows Setup",
@@ -284,7 +303,7 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
             &parsed,
             &plan,
             &format!(
-                "{} {}: {mode}\nReview is required before building. No referenced files were opened and nothing was changed.\nUse --json to see the review requirements.\n",
+                "{} {}: {mode}\n{setup_summary}Review is required before building. No referenced files were opened and nothing was changed.\nUse --json to see the declaration summary and review requirements.\n",
                 plan.package_id, plan.package_version
             ),
         );

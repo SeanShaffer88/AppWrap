@@ -2,6 +2,8 @@
 
 This roadmap describes where AppWrap Studio is going. Planned items are not included in a release unless its release notes say so. The checked-in code and [verification notes](docs/VERIFICATION.md) are the source of truth for what is implemented and qualified.
 
+Current development: [advanced installation and self-validation](#post-116-roadmap-advanced-installation-and-self-validation).
+
 ## Guiding principles
 
 1. **First successful build first.** Basic mode uses plain language, working templates, local file discovery, safe defaults, and explicit next steps.
@@ -15,8 +17,8 @@ This roadmap describes where AppWrap Studio is going. Planned items are not incl
 
 | Area | Current behavior |
 | --- | --- |
-| Guided workflow | Classic setup stages with a persistent step indicator and Back, Next, and Build controls |
-| Modes | First-run Basic or Expert choice, saved locally and changeable later |
+| Studio workspace | One workspace for Windows Setup, PortableApps, or Both, with output and build controls in context |
+| Advanced settings | Collapsed, optional disclosures in Studio; direct TOML/JSON editing remains available |
 | Package authoring | Visual form, complete TOML/JSON toggle, plain-language generation, and four working starter templates |
 | Defaults | Per-user install, x64 desktop template, offline update defaults, examples, and inline explanations |
 | Local file discovery | Native folder picker, recursive scan, and an explicit “Include all files” action that generates editable file entries |
@@ -44,7 +46,7 @@ This roadmap describes where AppWrap Studio is going. Planned items are not incl
 
 ## In progress / next
 
-### Classic wizard, modular tools
+### Modular tools: historical design notes and follow-up ideas
 
 Keep the familiar left-hand steps and **Back**, **Next**, and **Build** controls. Keep AppWrap’s own design and artwork. A simple project should never need the Workflow Library or an extra settings page.
 
@@ -249,3 +251,20 @@ First pilot: use the existing Setup format to demonstrate that a quiet install r
 - The existing `v1.1.0` tag and its two release assets are historical release artifacts. Do not move or recreate that tag for incremental studio work.
 - Native installer claims must be updated only after the corresponding Windows qualification passes.
 - Keep `README.md`, `docs/MANIFEST.md`, `docs/CLI.md`, `docs/MCP.md`, and this roadmap aligned with the supported version.
+
+## Post-1.16 roadmap: advanced installation and self-validation
+
+The Rust runtime, approved Zinc workspace, and offline standard build stay. Inspect, Logic, Rehearsal, Insight, Diagnose, and Composer are capabilities inside AppWrap, not separate products or mandatory screens. Work starts in a development branch; none of the additions below are part of 1.16.0.
+
+| Batch | Work and acceptance gate |
+| --- | --- |
+| A. Shared foundation and audit | Start from the v1 manifest, runtime planner, build plan, receipts and journals already in the repository. Add typed, versioned operation/evidence/diagnostic contracts and explicit support/rollback metadata. First slice: a read-only, redacted declaration summary shared by project planning and existing analysis; no host mutations. Next: reconcile preview/runtime operations, add ownership coverage, and measure a baseline before claiming resource gains. |
+| B. Inspect and common integration | Extend bounded PE/import and delay-load inspection, manifests and .NET/Java/Python metadata. Construct an evidence graph, compare bundled/external files and architecture, and keep unknown dependencies visible. Add versioned offline recipes for VC++, .NET (Desktop, Runtime, Framework), WebView2, Windows App Runtime, DirectX, Java, Python, optional Windows features, MSI and EXE. Verify version bounds, architecture, source/publisher, timeout/reboot, post-checks and redistribution rights. Add safe registry views/value ownership, user/machine environment and PATH merge, TTF/OTF/TTC ownership, and shell registrations without forcing default apps. |
+| C. Logic and system integration | Validate ordering, dependencies, privilege, conditions, failure paths and incompatible deployment profiles (Portable, Standard, System-integrated). Improve SCM service lifecycle, scheduled tasks, firewall, COM/registration-free COM and ACLs with explicit approval, protected user choices and conservative removal. Keep optional natural-language input downstream of typed validation. |
+| D. Rehearsal and recovery | Extend deterministic no-write simulation and fault injection around reserved operations, ownership conflicts and journal boundaries. Qualify install, upgrade, repair, uninstall, interruption, rollback and resource retention in disposable Windows VMs. Add signed driver staging, reboot/resume and authorized custom-action hardening only after recovery and elevation gates. Label partial or unavailable rollback. |
+| E. Insight, Diagnose, Composer | Compare plans, manifests, installers and receipts by behavior and provenance; report regression severity/confidence and policy gates. Correlate bounded local logs/receipts/Windows errors and recommend safe recovery. Recommend package composition, preserve reviewer choices, surface suspected secrets, and never silently drop uncertain dependencies. |
+| F. Integration and release | Add optional contextual Studio controls for inspect, review, plan, rehearse, compare and diagnose; no new mandatory pages. Verify Studio/CLI/MCP parity and accessibility. Use DevWorkbench for evidence and GroundControl for approved VM qualification; publish generic validators and synthetic fixtures separately. Qualify Unicode, long paths, signatures, offline behavior, ACLs, locking, cancellation, reboot, upgrades, shared resources and exact installer bytes before shipping. |
+
+**Non-negotiable:** No prerequisite auto-downloads, plaintext credentials, automatic reboots, protected-default changes, credential uploads, or removal of independently owned/shared resources. Advanced and opaque effects are not Portability or rollback claims. Essential workflows do not depend on AI or a background daemon.
+
+See the [capability audit and first slice](docs/INSTALLATION-INTELLIGENCE-FOUNDATION.md).
