@@ -66,6 +66,29 @@ required = true
 
 The runtime validates local roots and rejects UNC/network destinations. `install.default_dir` may contain `{localappdata}`, `{programfiles}`, `{programdata}`, `{app.id}`, and `{version}`; these are expanded by the runtime (never by string-splitting through a shell) before the installation begins, and unknown tokens are rejected rather than created literally on disk. Per-machine installation requires an elevated process. WebView2 can use an installed runtime, an embedded standalone installer, or an embedded fixed runtime.
 
+For an application whose main window can be hidden in the notification area, an
+application author may explicitly opt into a narrow automatic-upgrade close
+contract in the signed incoming manifest:
+
+```toml
+[install]
+upgrade_close_window_class = "TrayPadWindow"
+```
+
+Use the exact literal ASCII Win32 main-window class (letters, numbers, `_`, `-`,
+`.`; up to 128 characters), not a title or wildcard. Requires a declared main
+executable, signed payload and per-user default scope. The app must synchronously
+save or veto closure when this window receives `WM_CLOSE`, also while hidden.
+An admitted automatic upgrade still verifies the same signed owned predecessor,
+main executable path, current Windows user/session and held process identity.
+Only a unique unowned top-level window of the exact class can receive `WM_CLOSE`;
+owned helper windows and other processes are excluded. Ambiguity or refusal to
+exit stops the update before payload writes. Nothing is force-terminated. An
+older compatible predecessor may lack this field; the incoming signed app can
+opt into its own established close contract. Without the field, only the normal
+visible-window graceful close policy applies. This does not preserve unsaved
+memory or hidden tray/window state, and requires AppWrap 1.16.4 or later to build.
+
 ## Compression
 
 ```toml
@@ -196,13 +219,14 @@ banner = "assets/banner.png"
 logo = "assets/logo.png"
 
 [theme]
-mode = "system"
+name = "minimal"
+mode = "dark"
 use_system_accent = true
 ```
 
-Classic Desktop is the built-in look. Setup follows Windows with `mode = "system"`. Set `mode = "light"` or `mode = "dark"` to use that mode instead. The Windows accent is optional. It does not set the text, button, or focus colors. Windows contrast themes keep their system colors and controls.
+New packages default to the minimal neutral generated Setup look in dark mode. Set `mode = "system"` to follow Windows, or `mode = "light"` for the light variant. A legacy explicit theme name such as `nord` keeps the previous Classic Desktop presentation. The Windows accent is optional; it does not set the text, button, or focus colors. Windows contrast themes keep their system colors and controls. Package branding images remain independent of the style.
 
-Studio accepts local JSON themes and session-only Custom CSS. These files change Studio, not a generated Setup or Uninstaller. Legacy `name`, `custom_json`, and `custom_css` fields still parse. They do not load themes or assets in Setup.
+Studio accepts local JSON themes and session-only Custom CSS. These files change Studio, not a generated Setup or Uninstaller. Legacy `custom_json` and `custom_css` fields still parse as metadata; they do not load arbitrary theme files or assets in Setup.
 
 ## Migration
 
