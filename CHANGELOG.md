@@ -17,9 +17,11 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ### Fixed
 - A compatible, explicitly opted-in hidden main window can now receive a graceful close request instead of timing out solely because the window is not visible. Existing visible-window policy is unchanged for packages without the declaration.
+- Keep the native window hidden until the selected Studio, Setup welcome or compact upgrade-progress view is prepared. Start an automatic installation only after progress is presented; do not show the Studio authoring workspace while loading a generated installer.
 
 ### Security
 - Require the verified signed predecessor, exact main executable and current user/session, held process identity, unique unowned root window of the exact declared class, and observed exit before payload changes. Refuse uncertain or vetoed closure; never force termination.
+- Fail closed on malformed executable layout, unexplained appended data or an identifiable damaged embedded package. Native startup failures report an error instead of switching to Studio. Structural PE/certificate checks do not authenticate a signer; embedded package signature and trust checks remain independent. A completely removed overlay that leaves the identical standalone runtime cannot be distinguished from Studio.
 
 ## [1.16.3] - 2026-12-23
 

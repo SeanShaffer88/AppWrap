@@ -42,6 +42,7 @@ try {
           calls.push([command,args]);
           switch(command) {
             case 'app_mode': return 'compiler';
+            case 'reveal_startup_window': globalThis.firstPresented = { route: args.route, mode: document.body.dataset.mode, unified: window.AppWrapUnified.mounted, visible: !document.querySelector('#unified-workspace').hidden }; return {};
             case 'choose_directory': return paths.shift();
             case 'inspect_studio_source': {
               const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400},{source:'Fixture.runtimeconfig.json',bytes:200},{source:'WebView2Loader.dll',bytes:600},{source:'vcruntime140_1.dll',bytes:700}],totalBytes:5900},
@@ -107,6 +108,9 @@ try {
     const page = await ctx.newPage();
     const errors=[]; page.on('pageerror',(e)=>errors.push(e.message));
     await page.goto(origin+'/index.html');
+    await page.waitForFunction(() => globalThis.firstPresented);
+    assert.deepEqual(await page.evaluate(() => firstPresented), { route: 'studio', mode: 'compiler', unified: true, visible: true });
+    assert.equal(await page.evaluate(() => calls.filter(([cmd]) => cmd === 'reveal_startup_window').length), 1);
     await page.locator('#unified-workspace').waitFor();
     assert.equal(await page.locator('.wizard-nav').isVisible(),false);
     assert.equal(await page.locator('.ide-view').isVisible(),false);

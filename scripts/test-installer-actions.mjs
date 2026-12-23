@@ -27,6 +27,7 @@ class Control {
 
 function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
   const calls = [];
+  const startupCalls = [];
   const nodes = new Map();
   const transient = ['install-directory', 'launch-after', 'verbose-install', 'installer-publisher-key', 'check-publisher-key', 'publisher-key-result'];
   const stepHeaders = stages.map((step) => new Control({ dataset: { step } }));
@@ -55,8 +56,15 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
         : selector === '[data-approve-action]:checked' ? approved : [],
     },
     window: {},
+    setTimeout, clearTimeout,
+    requestAnimationFrame: callback => setImmediate(callback),
+    cancelAnimationFrame: clearImmediate,
     __TAURI__: { core: { invoke: async (command,args) => {
       if (command === 'system_appearance') return {};
+      if (command === 'prepare_startup_window' || command === 'reveal_startup_window') {
+        startupCalls.push([command, JSON.parse(JSON.stringify(args))]);
+        return {};
+      }
       calls.push([command, JSON.parse(JSON.stringify(args))]);
       if (command === 'start_install' && installError) throw new Error(installError);
       if (command === 'start_install' && pendingInstall) return pendingInstall;
@@ -84,12 +92,16 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
   });
   vm.runInContext(ribbonSource, context);
   vm.runInContext(installer + '\nrenderStep = () => { draw(state.step, state.request, state.verbose); wireStep(); };', context);
-  const show = (install = {}) => {
+  const show = async (install = {}) => {
     context.input = {
       manifest: { package: { id: 'demo', name: 'Demo', version: '1.0.0' }, install, components: [{ id: 'core', required: true }], files: [] },
       branding: { icon: { mime: 'image/png', dataBase64: '' }, banner: { mime: 'image/png', dataBase64: '' } },
     };
-    return vm.runInContext('showInstaller(input)', context);
+    await vm.runInContext('showInstaller(input)', context);
+    assert.deepEqual(startupCalls, [
+      ['prepare_startup_window', { route: 'welcome' }],
+      ['reveal_startup_window', { route: 'welcome' }],
+    ], 'welcome must be prepared before being presented');
   };
   const click = (action) => buttons.find((button) => button.dataset.action === action).click();
   return {
