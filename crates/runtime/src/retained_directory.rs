@@ -133,25 +133,66 @@ pub(crate) struct DefaultRootCaseProof {
 
 impl DefaultRootCaseProof {
     pub(crate) fn hold(installed: &Path, expected: &Path) -> Result<Self> {
-        fn plain_drive_path(path: &Path) -> bool {
-            let mut parts = path.components();
-            matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
-                && matches!(parts.next(), Some(Component::RootDir))
-                && parts.all(|part| matches!(part, Component::Normal(_)))
-                && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
+        // Windows accepts both separators in an ordinary drive path. Older
+        // manifests can retain forward slashes in receipt/ARP strings. Only
+        // normalize those separator code units; do not canonicalize away
+        // duplicate separators, dot components, device prefixes or aliases.
+        fn ordinary_drive_spelling(path: &Path) -> Option<PathBuf> {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            let spelling = OsString::from_wide(
+                &path
+                    .as_os_str()
+                    .encode_wide()
+                    .map(|unit| {
+                        if unit == u16::from(b'/') {
+                            u16::from(b'\\')
+                        } else {
+                            unit
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            let normalized = PathBuf::from(spelling);
+            let mut parts = normalized.components();
+            if !matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+                || !matches!(parts.next(), Some(Component::RootDir))
+                || !parts.all(|part| match part {
+                    Component::Normal(name) => {
+                        let units: Vec<_> = name.encode_wide().collect();
+                        !units.contains(&u16::from(b':'))
+                            && !units.contains(&0)
+                            && !matches!(units.last().copied(), Some(32 | 46))
+                    }
+                    _ => false,
+                })
+                || normalized.components().collect::<PathBuf>().as_os_str()
+                    != normalized.as_os_str()
+            {
+                return None;
+            }
+            Some(normalized)
         }
-        let names_match = installed
+        let installed_spelling = ordinary_drive_spelling(installed)
+            .ok_or_else(|| refuse("the recorded uninstall folder is not a plain drive path"))?;
+        let expected_spelling = ordinary_drive_spelling(expected)
+            .ok_or_else(|| refuse("the default uninstall folder is not a plain drive path"))?;
+        let names_match = installed_spelling
             .file_name()
             .and_then(|leaf| leaf.to_str())
-            .zip(expected.file_name().and_then(|leaf| leaf.to_str()))
+            .zip(expected_spelling.file_name().and_then(|leaf| leaf.to_str()))
             .is_some_and(|(left, right)| {
                 left.is_ascii() && right.is_ascii() && left.eq_ignore_ascii_case(right)
             });
-        let parent = expected
+        let parent = expected_spelling
             .parent()
-            .filter(|parent| installed.parent() == Some(*parent))
+            .filter(|parent| {
+                installed_spelling
+                    .parent()
+                    .is_some_and(|installed| installed.as_os_str() == parent.as_os_str())
+            })
             .ok_or_else(|| refuse("the uninstall folders do not have the same parent"))?;
-        if !names_match || !plain_drive_path(installed) || !plain_drive_path(expected) {
+        if !names_match {
             return Err(refuse("the uninstall folder is not the default location"));
         }
         let paths: Vec<_> = parent.ancestors().filter(|path| path.has_root()).collect();
@@ -1056,6 +1097,68 @@ mod tests {
         assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
     }
 
+    #[test]
+    fn default_root_case_proof_accepts_only_literal_separator_variation() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let parent = fixture.0.to_str().unwrap();
+        // Mirrors the literal {localappdata}/Programs/TrayPad receipt: an
+        // ordinary drive prefix, mixed separators, and final ASCII case.
+        let installed = PathBuf::from(format!("{parent}/App"));
+        assert_ne!(installed.as_os_str(), fixture.0.join("App").as_os_str());
+        let proof = DefaultRootCaseProof::hold(&installed, &app).unwrap();
+        proof.recheck().unwrap();
+        for suffix in [
+            "//App",
+            "/./App",
+            "/data/../App",
+            "/App/",
+            "/App.",
+            "/App ",
+            "/App:stream",
+            "/other",
+        ] {
+            let alias = PathBuf::from(format!("{parent}{suffix}"));
+            assert!(
+                DefaultRootCaseProof::hold(&alias, &app).is_err(),
+                "accepted {alias:?}"
+            );
+        }
+        assert!(DefaultRootCaseProof::hold(Path::new(r"\\?\C:\App"), &app).is_err());
+        assert!(DefaultRootCaseProof::hold(Path::new(r"\\server\share\App"), &app).is_err());
+        assert!(DefaultRootCaseProof::hold(Path::new(r"C:App"), &app).is_err());
+        drop(proof);
+        assert_eq!(fs::read(app.join("install.json")).unwrap(), b"old marker");
+    }
+    #[test]
+    fn default_root_case_proof_refuses_mixed_separator_reparse_entries() {
+        let fixture = Fixture::new();
+        let app = fixture.root();
+        let link = fixture.0.join("junction");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let parent = fixture.0.to_str().unwrap();
+        let installed = PathBuf::from(format!("{parent}/Junction"));
+        let leaf_rejected = DefaultRootCaseProof::hold(&installed, &link).is_err();
+        let installed = PathBuf::from(format!("{parent}/junction/Data"));
+        let parent_rejected = DefaultRootCaseProof::hold(&installed, &link.join("data")).is_err();
+        // Remove only the junction object; do not recursively traverse it.
+        fs::remove_dir(&link).unwrap();
+        assert!(leaf_rejected && parent_rejected);
+        assert_eq!(
+            fs::read(app.join("data/custom/untouched")).unwrap(),
+            b"user"
+        );
+    }
     /// Run on a disposable Windows test volume where the account can enable
     /// directory case sensitivity; an unavailable prerequisite is not a pass.
     #[test]
@@ -1090,10 +1193,12 @@ mod tests {
             );
         }
         let rejected = DefaultRootCaseProof::hold(&upper, &lower).is_err();
+        let mixed = PathBuf::from(format!("{}/CaseApp", parent.display()));
+        let mixed_rejected = DefaultRootCaseProof::hold(&mixed, &lower).is_err();
         fs::remove_dir(&upper).unwrap();
         fs::remove_dir(&lower).unwrap();
         fs::remove_dir(&parent).unwrap();
-        assert!(rejected);
+        assert!(rejected && mixed_rejected);
     }
 
     fn approved() -> BTreeMap<String, EntryKind> {
