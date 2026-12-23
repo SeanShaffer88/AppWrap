@@ -21,6 +21,7 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 ### Fixed
 - Remove a previously selected shortcut explicitly unchecked during a reviewed current-user upgrade only when the previous signed definition and exact link object still match. Keep foreign and customized same-name shortcuts intact.
 - Ignore already terminated Windows process objects while checking whether the app restarted during an upgrade.
+- Keep the compact progress-only status and progress indicator visible when the normal Setup sidebar is hidden.
 
 ### Security
 - Re-prove the exact incoming package and previous owned installation before automatic updates. Unsafe signer, scope, version, inventory or integration changes require review; decline downgrade in favor of explicit rollback.

@@ -165,7 +165,7 @@ try {
     console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (tall ? 'long package' : 'TrayPad'));
   }
   for (const scenario of ['ready', 'refused', 'reviewRequired']) {
-    const context = await browser.newContext({ viewport: { width: 500, height: 300 } });
+    const context = await browser.newContext({ viewport: { width: 500, height: 281 } });
     await context.route('**/*', async (route) => {
       try {
         const url = new URL(route.request().url());
@@ -216,6 +216,20 @@ try {
       assert.equal(manual.shortcuts['startup:Shared'], false);
     } else {
       await page.getByRole('heading', { name: 'Updating application' }).waitFor();
+      // Native 500×281 window caught a clipped auto-row after the sidebar
+      // was hidden. Require the actual heading, status and progress content
+      // to fit visibly inside the real scroll viewport, not merely exist.
+      const compact = await page.locator('.installer-step-scroll').evaluate(el => {
+        const viewport = el.getBoundingClientRect();
+        const inside = selector => {
+          const node = el.querySelector(selector);
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.top >= viewport.top && r.bottom <= viewport.bottom && r.left >= viewport.left && r.right <= viewport.right;
+        };
+        return { height: viewport.height, heading: inside('h1'), status: inside('.progress-label'), hero: inside('.progress-hero') };
+      });
+      assert.deepEqual({ heading: compact.heading, status: compact.status, hero: compact.hero }, { heading: true, status: true, hero: true }, `clipped compact progress at ${compact.height}px`);
+      assert.ok(compact.height > 145, 'compact progress scroll area must fill its single grid row');
       assert.equal(await page.locator('[data-action=next]').count(), 0);
       assert.equal(await page.locator('.installer-sidebar').isVisible(), false);
       assert.equal(await page.locator('#installer-exit').isDisabled(), true);
