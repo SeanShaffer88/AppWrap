@@ -1,31 +1,48 @@
 # AppWrap
 
-Build Windows and PortableApps installers in one desktop workspace. Use the command line to automate Windows Setup builds.
+Build Windows Setup (`.exe`) and PortableApps packages in one offline-first desktop workspace. Use the command line to automate Windows Setup builds.
 
-**On this page:** [Start here](#start-here) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
+**On this page:** [Downloads](#start-here) · [Generated installer behavior](#generated-windows-setup) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
 
 ## Start here
 
-[Download the latest verified AppWrap release](https://github.com/SeanShaffer88/AppWrap/releases/latest). Stable releases may still show the legacy workspace.
+**Current stable release: [AppWrap 1.16.3](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.3).** The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
+
+- [AppWrap-v1.16.3-x64-Setup.msi](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Setup.msi) — install AppWrap Studio for the current user.
+- [AppWrap-v1.16.3-x64-Portable.paf.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Portable.paf.exe) — install the PortableApps package and run `AppWrapPortable.exe`.
+- [AppWrap-v1.16.3-x64-Sample-Setup.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Sample-Setup.exe) — inert example of AppWrap's generated Windows Setup, not the Studio installer.
+
+[Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.3) · [All releases](https://github.com/SeanShaffer88/AppWrap/releases) · [Verification status](docs/VERIFICATION.md)
 
 **First package:** Drop or choose the application folder, review the detected fields, select the package type and choose an output location. Expand **Advanced Options** for signing, PortableApps configuration, the manifest, or installation behavior. Test the resulting package before distributing it.
 
 **Studio needs Microsoft Edge WebView2 Runtime.** If Studio cannot open, install or repair the runtime, then open AppWrap again. For an offline PC, get the x64 [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) on a PC with internet access. The AppWrap CLI and MCP server do not need WebView2.
 
+## Generated Windows Setup
+
+These behaviors apply to Windows `.exe` installers generated with the current AppWrap runtime, not to AppWrap Studio's own `.msi` or PortableApps package.
+
+- **Remember setup choices.** The installer records Desktop shortcut and Start at login selections separately for each installed application. On compatible owned upgrades, it preserves them. An explicitly deselected old shortcut is removed only when its ownership is verified.
+- **Progress-only upgrades.** Ordinary Setup launch skips repeated setup questions only for a strictly newer, compatible signed package matching a verified owned current-user installation. First installs keep the wizard. Ambiguous paths, signer changes, machine-wide scope and complex integrations require review. Downgrades are refused; use explicit rollback instead. Version 1.16.3 also accepts ordinary mixed slash spelling and final-folder capitalization of a verified default root, not arbitrary aliases.
+- **Graceful restart.** For admitted automatic upgrades, Setup requests graceful closure of the exact current-user app. It does not force-close an unresponsive application. Setup reopens the verified new entry point only if that app was running; the app is responsible for restoring its own saved data. Unsaved memory, window and tray state are not restored by Setup.
+- **Hidden background helpers.** AppWrap-owned console and PowerShell helpers run without terminal windows while retaining output, errors and timeout handling. Actual app launches, UAC consent, interactive prerequisites, and third-party programs that deliberately open windows are outside this behavior.
+
+Already generated or registered installers retain the runtime embedded in them. A new compatible, verified update can replace that installer; releasing AppWrap alone does not modify previously published packages.
+
 ## Screenshots
 
 ![AppWrap unified workspace on a synthetic application fixture](docs/screenshots/appwrap-unified-workspace.png)
 
-The new workspace shown here is under qualification. Older released versions open the legacy authoring interface.
+Illustrative unified Studio workspace with a synthetic application fixture. This screenshot is representative of the released composer, not an exact capture of every 1.16.3 state.
 
 ## Help and reference
 
 <details>
 <summary>Usage and troubleshooting</summary>
 
-AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. No account, network service, .NET runtime, MSBuild, Inno Setup, NSIS, or PortableApps backend is required at install time.
+AppWrap is an offline-first Windows installer compiler and generated-installer runtime. Package authors write a declarative TOML or JSON manifest, review a virtual install preview, sign the payload with an Ed25519 key, and produce a self-contained `.exe`. Standard Setup does not need an AppWrap account, server, MSBuild, Inno Setup, NSIS, or a PortableApps backend. Its graphical wizard uses WebView2; applications and configured prerequisite actions may have their own requirements.
 
-> Build and release qualification is tracked in [verification](docs/VERIFICATION.md). The authoring redesign does not change the generated installer's runtime or its normal installation prompts.
+> Build and release qualification is tracked in [verification](docs/VERIFICATION.md). Studio authoring and the generated Setup wizard are separate interfaces; see the [current generated installer behavior](#generated-windows-setup).
 
 ## One workspace
 
@@ -84,13 +101,13 @@ rollback, signing, templates, receipts, and diagnostics. Compiler and installer
 logic is shared with Studio rather than reimplemented. See [AGENTS.md](AGENTS.md)
 for the agent-oriented quickstart and safety contract.
 
-Example client configuration:
+Example client configuration (replace `YourName` with your Windows account name, or provide the actual path to `AppWrap.exe`):
 
 ```json
 {
   "mcpServers": {
     "appwrap": {
-      "command": "C:\\Program Files\\AppWrap\\AppWrap.exe",
+      "command": "C:\\Users\\YourName\\AppData\\Local\\AppWrap Studio\\AppWrap.exe",
       "args": ["--mcp"]
     }
   }
@@ -108,11 +125,7 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The standard AppWrap release contains three assets. File names below show the format used for v1.15.0:
-
-- `AppWrap-v1.15.0-x64-Setup.msi` — per-user Windows installer.
-- `AppWrap-v1.15.0-x64-Portable.paf.exe` — install the PortableApps.com package and run `AppWrapPortable.exe`.
-- `AppWrap-v1.15.0-x64-Sample-Setup.exe` — inert demonstration of the generated installer UI.
+The standard AppWrap release publishes its own per-user MSI, a PortableApps.com package, and an inert generated Setup demonstration. The [current 1.16.3 downloads](#start-here) are listed above. AppWrap Studio creates separate Windows Setup `.exe` and PortableApps output packages from your own application files.
 
 The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
 and `Data` directories and includes a custom AppWrap left-pane banner. Its
@@ -125,8 +138,8 @@ See [release packaging](packaging/README.md) for reproducible commands.
 
 - Every payload chunk is authenticated and every file hash is checked during extraction.
 - The overlay signature binds the runtime-template hash, archive hash, and manifest hash.
-- Paths are validated against traversal, absolute paths, drive/UNC paths, and unsupported destination tokens.
-- Host mutations are journaled; failures restore the previous installation.
+- Manifest payload destinations are validated against traversal, absolute paths, drive/UNC paths, and unsupported destination tokens.
+- Host mutations are journaled. Supported recovery and rollback paths are qualified; unsafe or uncertain states require review rather than a blanket recovery guarantee.
 - Per-machine installation requires elevation. Elevated, PowerShell, service, firewall, and plugin actions require explicit approval.
 - Plugins are opt-in, pinned by SHA-256, and isolated behind a versioned C ABI.
 - Telemetry is local-only, off by default, and opt-in.

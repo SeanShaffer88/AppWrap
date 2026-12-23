@@ -1,6 +1,28 @@
 # Verification status
 
-## v1.15.0 release readiness (unpublished)
+## Current stable: AppWrap 1.16.3 (2026-12-23)
+
+[Published release, downloads and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.3). The unified Studio composer is released. AppWrap Studio's MSI, PortableApps package and generated Sample are separate assets; the generated runtime introduced upgrade continuity in 1.16.2 and corrected verified mixed-separator default-root recognition in 1.16.3.
+
+### Exact release and native qualification
+
+- Exact staged source: [1a829b4](https://github.com/SeanShaffer88/AppWrap/commit/1a829b4521e4b9b339dc95b167ed3cc642e5dfa1), [CI 51266880298](https://github.com/SeanShaffer88/AppWrap/actions/runs/51266880298) and [stage 51266871196](https://github.com/SeanShaffer88/AppWrap/actions/runs/51266871196) passed. The release uses the exact tested staged binaries, not rebuilt files. All three independently downloaded public assets matched staged SHA-256 hashes and sizes. The MSI payload readback matched all 36 managed files; generated Windows runtime SHA-256: `634a31e17249079c3ee61fc71246bff4140d78b9f142e90f5b9cf0b90101012a`.
+- Native offline Windows 11 x64 (build 26200), unelevated, disposable VM: exact 1.16.2 predecessor reproduced registered uninstall refusal for a mixed-separator default path with final-component capitalization. Existing signed payload, receipt, journal and retained synthetic data remained unchanged. The exact 1.16.3 runtime upgraded the running app, retained the literal path, Desktop=false and Start at login=true, and restored app-owned persisted state. The newly registered uninstall command succeeded, removed owned payload/registration/shortcuts and preserved three retained synthetic data files byte-for-byte.
+- Exact AppWrap MSI: clean install/removal, real 1.16.2→1.16.3 upgrade, 36 managed file checks, two shortcuts verified and removed, both test-data files retained. Exact PortableApps: upgrade, relocation, retained marker, logs under `Data`, unchanged Installed Apps registrations, visible Studio start/close and temporary-state cleanup. Exact Sample: wrong key refused, correct independent key trusted, four-file no-write simulation, actual install, case-only uninstall dry run unchanged, then actual managed removal.
+- Focused native path checks passed for mixed separator spelling, unsafe aliases, junctions at leaf and ancestor, and explicit opt-in distinct case-sensitive siblings. Runtime Clippy passed.
+- Calibrated desktop observer: deliberately visible cmd detected, hidden PowerShell not observed. Three actual mixed-path, MSI and PAF/Sample sessions had zero newly visible console windows or console show signals, with valid hooks and no callback failures. This bounded observation does not establish a universal guarantee against arbitrary third-party windows or unsupported window classes.
+
+### Prior 1.16.2 release evidence (unchanged behavior)
+
+[Release 1.16.2](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.2), [CI 51256704563](https://github.com/SeanShaffer88/AppWrap/actions/runs/51256704563), [stage 51256693403](https://github.com/SeanShaffer88/AppWrap/actions/runs/51256693403). Native exact generated-runtime tests passed independent prior shortcut preferences and explicit ownership-safe deselection; existing foreign same-name link unchanged; running app graceful exit/restart, unchanged closed-app state despite incoming launch default, same-named portable process exclusion, wrong signer/downgrade review with unchanged prior app, and safe pre-write failure recovery/reopen of the prior public runtime. The complete 500×281 progress-only status/bar was visible. Exact MSI, PAF and Sample native checks passed; Sample first-install wizard independently confirmed its publisher key. Five calibrated native observer sessions showed zero new visible console windows or show signals. The 1.16.3 path-only correction reran affected path and exact package gates; the unchanged first-install visual layout was not redundantly requalified.
+
+**Scope and limits:** automatic progress-only behavior is restricted to a compatible strictly newer signed package matching a verified owned current-user install. It is not a general custom-root, machine-scope or complex-package upgrade feature; unsafe/uncertain paths require review or explicit rollback. Setup can request graceful close and reopen a verified entry point only if the app was running; the application itself must persist its state. No arbitrary unsaved memory, window or tray-state restoration. Already embedded prior runtimes are not modified by a Studio release. The separate retained-only reinstall observation remains more restrictive and is not qualified for mixed/case aliases. The guest already contained WebView2, so a missing-WebView bootstrapper install was not exercised; its console-free launch is backed by the shared helper/source change. No Windows 10, physical mixed-DPI, Narrator, generalized UAC, or every custom prerequisite/script/action qualification is asserted. Ed25519 verifies the exact signed overlay against an independent public key; it is not Authenticode or ongoing publisher identity. Exact public hashes cover MSI and PAF.
+
+## Historical verification records
+
+The following entries describe older versions and candidate assessments at their original scope and dates. They do not supersede current stable verification above.
+
+### Historical v1.15.0 release-readiness assessment (unpublished at time of assessment)
 
 The reviewed source is the merged 1.15.0 line. The release workflow stages exactly
 three public assets: the standard MSI, PortableApps.com installer, and inert Sample
