@@ -2122,10 +2122,30 @@ fn collect_upgrade_close_windows(pids: &[u32], class: &str) -> Result<UpgradeWin
     Ok(context)
 }
 
-fn request_declared_upgrade_close(processes: &[UpgradeProcess], class: &str) -> Result<()> {
+fn all_upgrade_roots_hidden(states: impl IntoIterator<Item = bool>) -> Result<bool> {
+    let mut states = states.into_iter();
+    let Some(first) = states.next() else { return Ok(false); };
+    if states.any(|hidden| hidden != first) {
+        return Err(Error::message("The application has both visible and hidden main windows. Close it before updating. No installation files were changed."));
+    }
+    Ok(first)
+}
+
+#[test]
+fn upgrade_hidden_roots_require_uniform_observed_visibility() {
+    assert!(!all_upgrade_roots_hidden([]).unwrap());
+    assert!(!all_upgrade_roots_hidden([false, false]).unwrap());
+    assert!(all_upgrade_roots_hidden([true, true]).unwrap());
+    assert!(all_upgrade_roots_hidden([false, true]).is_err());
+    assert!(all_upgrade_roots_hidden([true, false]).is_err());
+}
+
+fn request_declared_upgrade_close(
+    processes: &[UpgradeProcess], class: &str, track_visibility: bool,
+) -> Result<UpgradeAppState> {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, WM_CLOSE};
     let pids = processes
         .iter()
         .map(|process| process.pid)
@@ -2148,23 +2168,62 @@ fn request_declared_upgrade_close(processes: &[UpgradeProcess], class: &str) -> 
         if matching.next().is_some() {
             return Err(Error::message("The application's declared main window is ambiguous. Save and close it before updating. No installation files were changed."));
         }
-        selected.push((process, *hwnd));
+        selected.push((process, *hwnd, track_visibility && unsafe { IsWindowVisible(*hwnd) == 0 }));
     }
+    let hidden = if track_visibility {
+        all_upgrade_roots_hidden(selected.iter().map(|(_, _, hidden)| *hidden))?
+    } else {
+        false
+    };
     // Only after every still-live process has an unambiguous candidate, post
     // WM_CLOSE. Re-prove each root, class and held process directly at posting.
-    for (process, hwnd) in selected {
+    let mut close_requested = false;
+    for (process, hwnd, prior_hidden) in selected {
         match unsafe { WaitForSingleObject(process.handle, 0) } {
             WAIT_OBJECT_0 => continue,
             WAIT_TIMEOUT => {},
             _ => return Err(Error::message("Could not confirm application identity before closing. No installation files were changed.")),
         }
         if !matches_upgrade_close_window(hwnd, process.pid, &candidates.class)
+            || (track_visibility && unsafe { (IsWindowVisible(hwnd) == 0) != prior_hidden })
             || unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0
         {
             return Err(Error::message("Could not request graceful closure of the declared main window. Some windows may have closed; save and close the application before updating. No installation files were changed."));
         }
+        close_requested = true;
     }
-    Ok(())
+    // If the user closed every selected root before a message was posted,
+    // do not reopen a naturally closed app. Legacy callers keep prior behavior.
+    Ok(upgrade_close_state(track_visibility, close_requested, hidden))
+}
+
+fn upgrade_close_state(track_visibility: bool, close_requested: bool, hidden: bool) -> UpgradeAppState {
+    if !track_visibility {
+        UpgradeAppState::VisibleOrLegacy
+    } else if !close_requested {
+        UpgradeAppState::NotRunning
+    } else if hidden {
+        UpgradeAppState::Hidden
+    } else {
+        UpgradeAppState::VisibleOrLegacy
+    }
+}
+
+#[test]
+fn upgrade_close_state_does_not_reopen_naturally_exited_opt_in() {
+    use UpgradeAppState::*;
+    assert_eq!(upgrade_close_state(true, false, true), NotRunning);
+    assert_eq!(upgrade_close_state(true, false, false), NotRunning);
+    assert_eq!(upgrade_close_state(true, true, true), Hidden);
+    assert_eq!(upgrade_close_state(true, true, false), VisibleOrLegacy);
+    assert_eq!(upgrade_close_state(false, false, false), VisibleOrLegacy);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpgradeAppState {
+    NotRunning,
+    VisibleOrLegacy,
+    Hidden,
 }
 
 /// Stop only the previously signed main entry point, exact image, current
@@ -2172,22 +2231,27 @@ fn request_declared_upgrade_close(processes: &[UpgradeProcess], class: &str) -> 
 pub(crate) fn stop_current_user_for_upgrade(
     target: &Path,
     declared_window_class: Option<&str>,
-) -> Result<bool> {
+    track_visibility: bool,
+) -> Result<UpgradeAppState> {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    if track_visibility && declared_window_class.is_none() {
+        return Err(Error::message("Hidden restart requires a declared main window. No installation files were changed."));
+    }
     let processes = scan_upgrade_processes(target)?;
     if processes.is_empty() {
-        return Ok(false);
+        return Ok(UpgradeAppState::NotRunning);
     }
     let pids = processes
         .iter()
         .map(|process| process.pid)
         .collect::<Vec<_>>();
-    if let Some(class) = declared_window_class {
-        request_declared_upgrade_close(&processes, class)?;
+    let restart_state = if let Some(class) = declared_window_class {
+        request_declared_upgrade_close(&processes, class, track_visibility)?
     } else {
         request_graceful_close(&pids);
-    }
+        UpgradeAppState::VisibleOrLegacy
+    };
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let mut all_exited = true;
@@ -2204,7 +2268,7 @@ pub(crate) fn stop_current_user_for_upgrade(
         }
         if all_exited {
             if scan_upgrade_processes(target)?.is_empty() {
-                return Ok(true);
+                return Ok(restart_state);
             }
             return Err(Error::message(
                 "The application restarted before the update; close it and try again",

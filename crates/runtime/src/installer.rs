@@ -16,7 +16,7 @@ use appwrap_core::health::{HealthLevel, HealthMonitor};
 use appwrap_core::journal::{InstallJournal, InstallReceipt, JournalStage};
 use appwrap_core::manifest::{
     ActionPhase, ActionRunAs, CustomAction, CustomActionKind, EnvironmentOperation, FinishAction,
-    InstallScope, PackageManifest, RollbackAction, ShortcutDefinition,
+    InstallScope, PackageManifest, RollbackAction, ShortcutDefinition, ShortcutLocation,
 };
 use appwrap_core::paths::InstallPaths;
 use appwrap_core::planner::{create_plan, InstallPlan};
@@ -172,6 +172,81 @@ struct ProgressUpgrade {
     previous_version: Version,
     previous_main: Option<String>,
     close_window_class: Option<String>,
+    hidden_restart_flag: Option<String>,
+}
+
+fn previous_supports_hidden_restart(old: &PackageManifest, flag: &str) -> bool {
+    old.install.upgrade_hidden_restart_flag.as_deref() == Some(flag)
+        || old.package.main_executable.as_deref().is_some_and(|entry| {
+            old.install.shortcuts.iter().any(|shortcut| {
+                shortcut.location == ShortcutLocation::Startup
+                    && shortcut.target == format!("{{app}}/{entry}")
+                    && shortcut.arguments == flag
+            })
+        })
+}
+
+#[test]
+fn hidden_restart_predecessor_requires_exact_signed_launch_shape() {
+    use appwrap_core::manifest::ManifestFormat;
+    let source = r#"
+schema_version = 1
+[package]
+id = "demo"
+name = "Demo"
+version = "1.0.0"
+publisher = "Example"
+main_executable = "Demo.exe"
+[package.license]
+name = "MIT"
+[[components]]
+id = "core"
+name = "Core"
+[[files]]
+source = "bin/Demo.exe"
+destination = "{app}/Demo.exe"
+component = "core"
+executable = true
+[[install.shortcuts]]
+name = "Start Demo"
+target = "{app}/Demo.exe"
+location = "startup"
+arguments = "--tray"
+"#;
+    let mut prior = PackageManifest::parse(source, ManifestFormat::Toml).unwrap();
+    assert!(previous_supports_hidden_restart(&prior, "--tray"));
+    assert!(!previous_supports_hidden_restart(&prior, "--other"));
+    prior.install.shortcuts[0].arguments = "--tray --verbose".into();
+    assert!(!previous_supports_hidden_restart(&prior, "--tray"));
+    prior.install.shortcuts[0].arguments = "--tray".into();
+    prior.install.shortcuts[0].target = "{app}/Other.exe".into();
+    assert!(!previous_supports_hidden_restart(&prior, "--tray"));
+    prior.install.shortcuts[0].target = "{app}/Demo.exe".into();
+    prior.install.shortcuts[0].location = ShortcutLocation::Desktop;
+    assert!(!previous_supports_hidden_restart(&prior, "--tray"));
+    prior.install.shortcuts.clear();
+    assert!(!previous_supports_hidden_restart(&prior, "--tray"));
+    prior.install.upgrade_hidden_restart_flag = Some("--tray".into());
+    assert!(previous_supports_hidden_restart(&prior, "--tray"));
+}
+
+fn upgrade_restart_args(state: platform::UpgradeAppState, flag: Option<&str>) -> Result<Vec<String>> {
+    if state == platform::UpgradeAppState::Hidden {
+        flag.map(|flag| vec![flag.to_owned()])
+            .ok_or_else(|| preparation_error("hidden restart state has no signed launch flag"))
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn upgrade_restart_args_only_for_hidden_declared_contract() {
+    use platform::UpgradeAppState::*;
+    assert_eq!(upgrade_restart_args(Hidden, Some("--tray")).unwrap(), vec!["--tray".to_owned()]);
+    assert!(upgrade_restart_args(Hidden, None).is_err());
+    assert!(upgrade_restart_args(VisibleOrLegacy, Some("--tray")).unwrap().is_empty());
+    assert!(upgrade_restart_args(NotRunning, Some("--tray")).unwrap().is_empty());
+    assert!(upgrade_restart_args(VisibleOrLegacy, None).unwrap().is_empty());
 }
 
 fn update_error_after_close(error: Error, was_running: bool) -> Error {
@@ -440,6 +515,16 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         ));
     }
     let previous_main = old.package.main_executable.clone();
+    let hidden_restart_flag = manifest.install.upgrade_hidden_restart_flag.clone();
+    if let Some(flag) = hidden_restart_flag.as_deref() {
+        // The incoming signed contract also needs a verified previous launch form
+        // for recovery before the payload is touched. An exact signed startup
+        // target/flag is sufficient for older compatible packages, not a registry
+        // shortcut or an observed command line.
+        if !previous_supports_hidden_restart(old, flag) {
+            return Err(preparation_error("the predecessor has no matching signed hidden-start contract"));
+        }
+    }
     if let Some(executable) = &previous_main {
         let target = platform::resolve_target(
             &paths.root,
@@ -487,6 +572,7 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         previous_version: receipt.version,
         previous_main,
         close_window_class: manifest.install.upgrade_close_window_class.clone(),
+        hidden_restart_flag,
     }))
 }
 
@@ -880,6 +966,7 @@ fn install_inner(
             || current.request.trusted_keys != request.trusted_keys
             || current.previous_main != expected.previous_main
             || current.close_window_class != expected.close_window_class
+            || current.hidden_restart_flag != expected.hidden_restart_flag
         {
             return Err(preparation_error(
                 "the previous installation changed after discovery",
@@ -1147,7 +1234,7 @@ fn install_inner(
     } else {
         None
     };
-    let was_running = if let Some(expected) = progress {
+    let previous_state = if let Some(expected) = progress {
         if backup_version.is_none() || dry_run {
             return Err(preparation_error(
                 "the verified predecessor is no longer available",
@@ -1163,13 +1250,19 @@ fn install_inner(
             platform::stop_current_user_for_upgrade(
                 &target,
                 expected.close_window_class.as_deref(),
+                expected.hidden_restart_flag.is_some(),
             )?
         } else {
-            false
+            platform::UpgradeAppState::NotRunning
         }
     } else {
-        false
+        platform::UpgradeAppState::NotRunning
     };
+    let was_running = previous_state != platform::UpgradeAppState::NotRunning;
+    let restart_args = upgrade_restart_args(
+        previous_state,
+        progress.and_then(|contract| contract.hidden_restart_flag.as_deref()),
+    ).map_err(|error| update_error_after_close(error, was_running))?;
     let initial_transaction = (|| -> Result<()> {
         if (root_backup.is_some() || backup_version.is_some()) && progress.is_none() {
             if desktop_manual && !dry_run {
@@ -1226,6 +1319,7 @@ fn install_inner(
                     || verified.incoming_identity != expected.incoming_identity
                     || verified.previous_main != expected.previous_main
                     || verified.close_window_class != expected.close_window_class
+                    || verified.hidden_restart_flag != expected.hidden_restart_flag
                 {
                     return Err(preparation_error(
                         "the previous installation changed during the failed preparation",
@@ -1244,7 +1338,7 @@ fn install_inner(
                     executor.launch_application(
                         &paths.root,
                         executable,
-                        &[],
+                        &restart_args,
                         &expected.previous_version,
                         runtime_context.evaluation.architecture,
                     )?;
@@ -1655,8 +1749,9 @@ fn install_inner(
     if was_running {
         // The install is durably complete. A restart error does not report an
         // installation rollback or undo a valid update. Verify the new entry
-        // point from the signed inventory before launching it with no copied
-        // process arguments, in the same non-elevated user's session only.
+        // point from the signed inventory before launching in the same
+        // non-elevated user's session only. Never copy process arguments:
+        // only the signed, validated single hidden-start flag is permitted.
         let restart = (|| -> Result<()> {
             let executable = loaded
                 .manifest
@@ -1687,7 +1782,7 @@ fn install_inner(
                 executor.launch_application(
                     &paths.root,
                     executable,
-                    &[],
+                    &restart_args,
                     &loaded.manifest.package.version,
                     runtime_context.evaluation.architecture,
                 )?;
