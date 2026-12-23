@@ -6,19 +6,21 @@ Build Windows Setup (`.exe`) and PortableApps packages in one offline-first desk
 
 ## Start here
 
-**Current stable release: [AppWrap 1.16.3](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.3).** The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
+**Current stable release: [AppWrap 1.16.4](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4).** The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
 
-- [AppWrap-v1.16.3-x64-Setup.msi](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Setup.msi) — install AppWrap Studio for the current user.
-- [AppWrap-v1.16.3-x64-Portable.paf.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Portable.paf.exe) — install the PortableApps package and run `AppWrapPortable.exe`.
-- [AppWrap-v1.16.3-x64-Sample-Setup.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Sample-Setup.exe) — inert example of AppWrap's generated Windows Setup, not the Studio installer.
+- [AppWrap-v1.16.4-x64-Setup.msi](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi) — install AppWrap Studio for the current user.
+- [AppWrap-v1.16.4-x64-Portable.paf.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe) — install the PortableApps package and run `AppWrapPortable.exe`.
+- [AppWrap-v1.16.4-x64-Sample-Setup.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe) — inert example of AppWrap's generated Windows Setup, not the Studio installer.
 
-[Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.3) · [All releases](https://github.com/SeanShaffer88/AppWrap/releases) · [Verification status](docs/VERIFICATION.md)
+[Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4) · [All releases](https://github.com/SeanShaffer88/AppWrap/releases) · [Verification status](docs/VERIFICATION.md)
 
 **First package:** Drop or choose the application folder, review the detected fields, select the package type and choose an output location. Expand **Advanced Options** for signing, PortableApps configuration, the manifest, or installation behavior. Test the resulting package before distributing it.
 
 **Studio needs Microsoft Edge WebView2 Runtime.** If Studio cannot open, install or repair the runtime, then open AppWrap again. For an offline PC, get the x64 [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) on a PC with internet access. The AppWrap CLI and MCP server do not need WebView2.
 
 ## Generated Windows Setup
+
+AppWrap 1.16.4 is a maintenance update for signed per-user applications with a proven hidden-window graceful-close contract. Package authors may opt in through [`upgrade_close_window_class`](docs/MANIFEST.md#installation); the application must save and exit or veto `WM_CLOSE`. The installer does not force termination or preserve unsaved memory, and refuses ambiguous or non-exiting applications before payload changes. Existing packages keep the visible-window policy.
 
 These behaviors apply to Windows `.exe` installers generated with the current AppWrap runtime, not to AppWrap Studio's own `.msi` or PortableApps package.
 
@@ -125,7 +127,7 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The standard AppWrap release publishes its own per-user MSI, a PortableApps.com package, and an inert generated Setup demonstration. The [current 1.16.3 downloads](#start-here) are listed above. AppWrap Studio creates separate Windows Setup `.exe` and PortableApps output packages from your own application files.
+The standard AppWrap release publishes its own per-user MSI, a PortableApps.com package, and an inert generated Setup demonstration. The [current 1.16.4 downloads](#start-here) are listed above. AppWrap Studio creates separate Windows Setup `.exe` and PortableApps output packages from your own application files.
 
 The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
 and `Data` directories and includes a custom AppWrap left-pane banner. Its

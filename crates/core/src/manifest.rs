@@ -171,6 +171,10 @@ pub struct InstallOptions {
     /// Top-level user directories the native uninstaller must not traverse.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retain_on_uninstall: Vec<String>,
+    /// Explicit app contract for an existing main window that saves/exits on
+    /// WM_CLOSE even when hidden. Used only for verified automatic upgrades.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_close_window_class: Option<String>,
 }
 
 impl Default for InstallOptions {
@@ -188,6 +192,7 @@ impl Default for InstallOptions {
             webview2: None,
             keep_previous_versions: 3,
             retain_on_uninstall: Vec::new(),
+            upgrade_close_window_class: None,
         }
     }
 }
@@ -870,6 +875,23 @@ impl PackageManifest {
                         component.id
                     )));
                 }
+            }
+        }
+        if let Some(class) = self.install.upgrade_close_window_class.as_deref() {
+            if class.is_empty()
+                || class.len() > 128
+                || !class
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+                || self.install.default_scope != InstallScope::PerUser
+                || !self.security.require_payload_signature
+                || self
+                    .package
+                    .main_executable
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+            {
+                return Err(Error::Validation("upgrade_close_window_class requires one literal ASCII window class, per-user default scope, a signed payload and a declared main executable".into()));
             }
         }
         let retained = validate_retained_directories(&self.install.retain_on_uninstall)?;
@@ -1631,6 +1653,39 @@ component = "core"
         assert_eq!(manifest.package.id, "demo");
         assert_eq!(manifest.components.len(), 1);
         assert!(PackageManifest::parse(&manifest.to_json().unwrap(), ManifestFormat::Json).is_ok());
+    }
+
+    #[test]
+    fn hidden_upgrade_window_contract_is_explicit_and_narrow() {
+        let mut manifest = PackageManifest::parse(SAMPLE, ManifestFormat::Toml).unwrap();
+        assert!(manifest.install.upgrade_close_window_class.is_none());
+        assert!(!manifest
+            .to_json()
+            .unwrap()
+            .contains("upgrade_close_window_class"));
+        manifest.install.upgrade_close_window_class = Some("TrayPadWindow".into());
+        assert!(manifest.validate().is_err(), "missing main executable");
+        manifest.package.main_executable = Some("Demo.exe".into());
+        assert!(manifest.validate().is_ok());
+        let encoded = manifest.to_json().unwrap();
+        assert_eq!(
+            PackageManifest::parse(&encoded, ManifestFormat::Json)
+                .unwrap()
+                .install
+                .upgrade_close_window_class
+                .as_deref(),
+            Some("TrayPadWindow")
+        );
+        for name in ["", "*", "Tray Pad", "Tray?", "Tray\nWindow", "Tray/Window"] {
+            manifest.install.upgrade_close_window_class = Some(name.into());
+            assert!(manifest.validate().is_err(), "{name:?}");
+        }
+        manifest.install.upgrade_close_window_class = Some("TrayPadWindow".into());
+        manifest.install.default_scope = InstallScope::PerMachine;
+        assert!(manifest.validate().is_err());
+        manifest.install.default_scope = InstallScope::PerUser;
+        manifest.security.require_payload_signature = false;
+        assert!(manifest.validate().is_err());
     }
 
     #[test]

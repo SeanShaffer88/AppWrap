@@ -171,6 +171,7 @@ struct ProgressUpgrade {
     incoming_identity: [u8; 32],
     previous_version: Version,
     previous_main: Option<String>,
+    close_window_class: Option<String>,
 }
 
 fn update_error_after_close(error: Error, was_running: bool) -> Error {
@@ -485,6 +486,7 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         incoming_identity: appwrap_core::integrity::sha256(&incoming_overlay.signature_message()),
         previous_version: receipt.version,
         previous_main,
+        close_window_class: manifest.install.upgrade_close_window_class.clone(),
     }))
 }
 
@@ -877,6 +879,7 @@ fn install_inner(
             || current.request.shortcuts != request.shortcuts
             || current.request.trusted_keys != request.trusted_keys
             || current.previous_main != expected.previous_main
+            || current.close_window_class != expected.close_window_class
         {
             return Err(preparation_error(
                 "the previous installation changed after discovery",
@@ -1157,7 +1160,10 @@ fn install_inner(
                 &expected.previous_version,
                 runtime_context.evaluation.architecture,
             )?;
-            platform::stop_current_user_for_upgrade(&target)?
+            platform::stop_current_user_for_upgrade(
+                &target,
+                expected.close_window_class.as_deref(),
+            )?
         } else {
             false
         }
@@ -1219,6 +1225,7 @@ fn install_inner(
                 if verified.receipt_hash != expected.receipt_hash
                     || verified.incoming_identity != expected.incoming_identity
                     || verified.previous_main != expected.previous_main
+                    || verified.close_window_class != expected.close_window_class
                 {
                     return Err(preparation_error(
                         "the previous installation changed during the failed preparation",
