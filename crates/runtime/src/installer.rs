@@ -1026,6 +1026,7 @@ fn install_inner(
     };
     let root_existed = root_backup.is_some() || paths.root.exists();
     let mut manual_previous_entry: Option<(String, Version)> = None;
+    let mut manual_removals = Vec::new();
     let backup_version = if root_existed && !request.resume {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
             Error::Validation(
@@ -1076,6 +1077,37 @@ fn install_inner(
                 && !request.trusted_keys.contains(overlay.public_key.as_bytes())
             {
                 return Err(Error::Validation("The package signer changed. Obtain the new public key independently and verify it before explicitly installing the update.".into()));
+            }
+            // Only an explicitly unchecked prior signed definition may be
+            // removed. Never infer removal from a new package's defaults.
+            for shortcut in &previous_loaded.manifest.install.shortcuts {
+                let choice = shortcut.choice_key();
+                if request
+                    .shortcuts
+                    .get(&choice)
+                    .or_else(|| request.shortcuts.get(&shortcut.name))
+                    .copied()
+                    != Some(false)
+                {
+                    continue;
+                }
+                // The previous registered package and install root—not the
+                // incoming publisher's requested link name—prove ownership.
+                platform::verify_owned_user_arp(receipt)?;
+                if previous_loaded.manifest.package.name != receipt.name
+                    || previous_loaded.manifest.package.publisher != receipt.publisher
+                {
+                    return Err(preparation_error(
+                        "the previous shortcut owner identity changed",
+                    ));
+                }
+                if let Some(removal) =
+                    platform::plan_owned_shortcut_removal(&paths.root, shortcut, &receipt.version)?
+                {
+                    manual_removals.push(removal);
+                } else if platform::shortcut_path(shortcut, scope)?.exists() {
+                    sink.emit(InstallEvent::Log { level: "warning".into(), message: format!("The unchecked shortcut '{}' is customized or belongs to another app and was left untouched.", shortcut.name) });
+                }
             }
         }
         if receipt.version > loaded.manifest.package.version {
@@ -1271,7 +1303,10 @@ fn install_inner(
             &loaded.manifest,
             &plan,
             scope,
-            &shortcuts,
+            transaction::ShortcutChanges {
+                create: &shortcuts,
+                remove: &manual_removals,
+            },
             &paths.state.join("ShortcutBackup"),
             if legacy_registration.is_some() {
                 None
@@ -1356,6 +1391,7 @@ fn install_inner(
             step: "integration".into(),
             label: "Applying integrations".into(),
         });
+        snapshot.apply_owned_shortcut_removals(executor.as_ref())?;
         apply_integrations(
             executor.as_ref(),
             &loaded.manifest,

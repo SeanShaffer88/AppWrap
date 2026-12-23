@@ -799,6 +799,231 @@ pub(crate) fn installed_shortcut_choice(
     Ok(true)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ShortcutIdentity {
+    volume: u32,
+    index: u64,
+    sha256: String,
+}
+
+pub struct OwnedShortcutRemoval {
+    pub definition: ShortcutDefinition,
+    pub path: PathBuf,
+    pub identity: ShortcutIdentity,
+    pub bytes: Vec<u8>,
+}
+
+/// Open a regular, non-linked shell link with write/delete sharing denied.
+/// Read from the held object, not from a second pathname open.
+fn locked_shortcut(path: &Path, delete: bool) -> Result<(fs::File, ShortcutIdentity, Vec<u8>)> {
+    use std::io::Read;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_READ_DATA, FILE_SHARE_READ,
+    };
+    shortcut_metadata(path)?
+        .ok_or_else(|| Error::Validation("The shortcut disappeared before verification".into()))?;
+    let mut file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA | if delete { DELETE } else { 0 })
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .context(path)?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error()).context(path);
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0
+        || info.nNumberOfLinks != 1
+        || index == 0
+        || file.metadata().context(path)?.len() > 1024 * 1024
+    {
+        return Err(Error::Validation(
+            "The shortcut is linked, oversized or not a regular file".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).context(path)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(Error::Validation(
+            "The shortcut exceeds the verification limit".into(),
+        ));
+    }
+    let identity = ShortcutIdentity {
+        volume: info.dwVolumeSerialNumber,
+        index,
+        sha256: appwrap_core::integrity::sha256_hex(&bytes),
+    };
+    Ok((file, identity, bytes))
+}
+
+/// Plan removal only of a link matching a signed predecessor's complete
+/// command. Foreign/customized links are deliberately left untouched.
+pub(crate) fn plan_owned_shortcut_removal(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    version: &Version,
+) -> Result<Option<OwnedShortcutRemoval>> {
+    let path = shortcut_path(shortcut, InstallScope::PerUser)?;
+    plan_owned_shortcut_at(root, shortcut, version, path)
+}
+
+fn plan_owned_shortcut_at(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    version: &Version,
+    path: PathBuf,
+) -> Result<Option<OwnedShortcutRemoval>> {
+    if shortcut_metadata(&path)?.is_none() {
+        return Ok(None);
+    }
+    let (held, identity, bytes) = locked_shortcut(&path, false)?;
+    let target = resolve_target(root, &shortcut.target, version, architecture())?;
+    let working = shortcut
+        .working_dir
+        .as_ref()
+        .map(|value| resolve_target(root, value, version, architecture()))
+        .transpose()?
+        .unwrap_or_else(|| target.parent().unwrap_or(root).to_path_buf());
+    let icon = shortcut
+        .icon
+        .as_ref()
+        .and_then(|value| resolve_target(root, value, version, architecture()).ok())
+        .filter(|value| value.is_file())
+        .unwrap_or_else(|| target.clone());
+    let request = hex::encode(serde_json::to_vec(&serde_json::json!({
+        "path": &path, "target": shortcut_local_path(&target)?, "arguments": &shortcut.arguments,
+        "icon": shortcut_local_path(&icon)?,
+        "working_dir": shortcut_local_path(&working)?, "strict": true,
+    }))?);
+    let result = run_powershell_text(
+        include_str!("read-shortcut-choice.ps1"),
+        &[request],
+        Duration::from_secs(30),
+    )?;
+    // Retain the original read handle through COM inspection. The mutation
+    // will separately acquire the same file object by identity and digest.
+    drop(held);
+    if !result.status.success() {
+        return Err(Error::Validation(format!(
+            "The prior shortcut '{}' could not be verified and was not changed",
+            shortcut.name
+        )));
+    }
+    let observed: serde_json::Value = serde_json::from_str(result.stdout.trim())?;
+    let observed_path = |key| {
+        observed
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    };
+    let actual_icon = observed_path("icon").rsplit_once(',');
+    if observed_path("arguments") != shortcut.arguments
+        || !canonical_shortcut_path_matches(observed_path("target"), &target)
+        || !canonical_shortcut_path_matches(observed_path("working_dir"), &working)
+        || !actual_icon.is_some_and(|(path, index)| {
+            index.trim() == "0" && canonical_shortcut_path_matches(path, &icon)
+        })
+    {
+        return Ok(None);
+    }
+    Ok(Some(OwnedShortcutRemoval {
+        definition: shortcut.clone(),
+        path,
+        identity,
+        bytes,
+    }))
+}
+
+fn canonical_shortcut_path_matches(actual: &str, expected: &Path) -> bool {
+    let Ok(actual) = shortcut_local_path(Path::new(actual)) else {
+        return false;
+    };
+    let Ok(expected) = shortcut_local_path(expected) else {
+        return false;
+    };
+    // Don't touch an unrelated drive or follow a foreign reparse point.
+    if !actual
+        .components()
+        .next()
+        .zip(expected.components().next())
+        .is_some_and(|(left, right)| {
+            left.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+        })
+        || crate::install_journal::reject_linked_path(&actual).is_err()
+    {
+        return false;
+    }
+    // The canonical comparison disambiguates case-sensitive sibling names and
+    // legitimate 8.3 aliases. No string-only ownership proof is sufficient.
+    match (fs::canonicalize(&actual), fs::canonicalize(&expected)) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => false,
+    }
+}
+pub(crate) fn remove_verified_shortcut(path: &Path, expected: &ShortcutIdentity) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+    };
+    let (file, actual, _) = locked_shortcut(path, true)?;
+    if &actual != expected {
+        return Err(Error::Validation(
+            "The shortcut changed after verification; it was not removed".into(),
+        ));
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error()).context(path);
+    }
+    drop(file);
+    Ok(())
+}
+
+/// Rollback may recreate the prior bytes but must never overwrite a new link
+/// occupying that name. Restoration uses create_new rather than copy/replace.
+pub(crate) fn restore_verified_shortcut(
+    path: &Path,
+    backup: &Path,
+    expected: &ShortcutIdentity,
+) -> Result<()> {
+    let (_, backup_identity, bytes) = locked_shortcut(backup, false)?;
+    if backup_identity.sha256 != expected.sha256 {
+        return Err(Error::Integrity(
+            "The saved shortcut backup failed its digest check".into(),
+        ));
+    }
+    if shortcut_metadata(path)?.is_some() {
+        let (_, existing, _) = locked_shortcut(path, false)?;
+        if existing.sha256 == expected.sha256 {
+            return Ok(());
+        }
+        return Err(Error::Validation(
+            "A different shortcut now occupies the previous name; rollback preserved it".into(),
+        ));
+    }
+    let mut restored = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .context(path)?;
+    restored.write_all(&bytes).context(path)?;
+    restored.sync_all().context(path)?;
+    Ok(())
+}
 pub(crate) fn shortcut_path(shortcut: &ShortcutDefinition, scope: InstallScope) -> Result<PathBuf> {
     if !valid_shortcut_name(&shortcut.name) {
         return Err(Error::Validation("invalid Windows shortcut name".into()));
@@ -2290,6 +2515,86 @@ mod tests {
         assert!(observed.unwrap().is_empty());
     }
 
+    #[test]
+    fn explicit_uncheck_removes_only_the_verified_shortcut_object() {
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-shortcut-removal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let app = directory.join("Fixture.exe");
+        let other = directory.join("Foreign.exe");
+        let link = directory.join("fixture.lnk");
+        let backup = directory.join("saved.lnk");
+        fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+        fs::copy(&app, &other).unwrap();
+        let create = |path: &Path, target: &Path, arguments: &str| {
+            let request = hex::encode(
+                serde_json::to_vec(&serde_json::json!({
+                    "pending": path, "target": target, "arguments": arguments,
+                    "working_dir": &directory, "icon": target,
+                }))
+                .unwrap(),
+            );
+            let outcome = run_powershell_text(
+                include_str!("write-shortcut.ps1"),
+                &[request],
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            assert!(outcome.status.success(), "{}", outcome.stderr);
+        };
+        let definition: ShortcutDefinition = serde_json::from_value(serde_json::json!({
+            "name": "fixture", "target": "{app}/Fixture.exe", "location": "startup", "arguments": "--tray",
+        })).unwrap();
+        let version = Version::parse("1.0.0").unwrap();
+        create(&link, &app, "--tray");
+        let plan = plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
+            .unwrap()
+            .expect("exact owned link");
+        fs::write(&backup, &plan.bytes).unwrap();
+        // Replace the verified file with a genuine same-name foreign link.
+        fs::remove_file(&link).unwrap();
+        create(&link, &other, "--tray");
+        let foreign_bytes = fs::read(&link).unwrap();
+        assert!(remove_verified_shortcut(&link, &plan.identity).is_err());
+        assert!(
+            plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
+                .unwrap()
+                .is_none()
+        );
+        assert!(restore_verified_shortcut(&link, &backup, &plan.identity).is_err());
+        assert_eq!(fs::read(&link).unwrap(), foreign_bytes);
+        // Same target but customized arguments are not the original command.
+        fs::remove_file(&link).unwrap();
+        create(&link, &app, "--customized");
+        let customized_bytes = fs::read(&link).unwrap();
+        assert!(
+            plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(&link).unwrap(), customized_bytes);
+        // Recreate the matching link and prove a fresh identity before removal.
+        fs::remove_file(&link).unwrap();
+        create(&link, &app, "--tray");
+        let plan = plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
+            .unwrap()
+            .expect("reverified owned link");
+        fs::write(&backup, &plan.bytes).unwrap();
+        remove_verified_shortcut(&link, &plan.identity).unwrap();
+        assert!(!link.exists());
+        restore_verified_shortcut(&link, &backup, &plan.identity).unwrap();
+        assert_eq!(fs::read(&link).unwrap(), plan.bytes);
+        for path in [&link, &backup, &app, &other] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(&directory).unwrap();
+    }
     #[test]
     fn automation_powershell_has_no_console_and_retains_output() {
         let result = run_process(
