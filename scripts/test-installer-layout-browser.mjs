@@ -155,7 +155,7 @@ try {
     await check('progress', false);
     assert.equal(await page.locator(exit).isDisabled(), true);
     const call = await page.evaluate(() => testCalls.find(([command]) => command === 'start_install')[1]);
-    assert.equal(call.request.shortcuts['Start TrayPad at login'], true);
+    assert.equal(call.request.shortcuts['startup:Start TrayPad at login'], true);
     await page.evaluate(() => finishStub({ success: true, installedFiles: 1, installedBytes: 1 }));
     await page.getByRole('button', { name: 'Finish', exact: true }).waitFor();
     await check('finish');

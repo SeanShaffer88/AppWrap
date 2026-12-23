@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+use std::os::windows::{ffi::OsStrExt, fs::MetadataExt, process::CommandExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1669,6 +1669,7 @@ pub fn run_process(
     let mut child = Command::new(executable)
         .args(arguments)
         .current_dir(working_dir)
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1718,6 +1719,7 @@ fn kill_process_tree(child: &mut std::process::Child) {
     let killed_tree = if taskkill.is_file() {
         Command::new(taskkill)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1940,6 +1942,26 @@ mod tests {
         ] {
             assert!(shortcut_local_path(Path::new(value)).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn automation_powershell_has_no_console_and_retains_output() {
+        let result = run_process(
+            system_exe("powershell.exe"),
+            &[
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                r#"Add-Type -Namespace AppWrapTest -Name ConsoleProbe -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'; if ([AppWrapTest.ConsoleProbe]::GetConsoleWindow() -ne [IntPtr]::Zero) { exit 7 }; Write-Output 'no-console'; [Console]::Error.WriteLine('captured-stderr')"#.into(),
+            ],
+            std::env::temp_dir().as_path(),
+            Duration::from_secs(30),
+        )
+        .expect("run inert PowerShell probe");
+        assert!(result.status.success(), "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), "no-console");
+        assert_eq!(result.stderr.trim(), "captured-stderr");
     }
 
     #[cfg(windows)]

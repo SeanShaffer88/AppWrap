@@ -769,6 +769,18 @@ pub enum ShortcutLocation {
     Startup,
 }
 
+impl ShortcutDefinition {
+    /// Two shortcuts may share a name but live in different Windows folders.
+    pub fn choice_key(&self) -> String {
+        let location = match self.location {
+            ShortcutLocation::Desktop => "desktop",
+            ShortcutLocation::StartMenu => "start_menu",
+            ShortcutLocation::Startup => "startup",
+        };
+        format!("{location}:{}", self.name)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FinishAction {

@@ -549,10 +549,17 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             },
         );
     }
+    let shortcut_choices = effective_shortcut_choices(
+        &loaded.manifest,
+        &request.shortcuts,
+        previous_receipt
+            .as_ref()
+            .and_then(|receipt| receipt.shortcut_choices.as_ref()),
+    );
     let shortcuts = selected_shortcuts(
         &loaded.manifest,
         &runtime_context.evaluation,
-        &request.shortcuts,
+        &shortcut_choices,
     );
     executor.set_step("integration");
     // Snapshot the Windows integrations before any of them are touched.
@@ -707,6 +714,7 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             rollback_available: root_backup.is_some(),
             license_accepted: request.license_accepted
                 || !loaded.manifest.package.license.require_acceptance,
+            shortcut_choices: Some(shortcut_choices.clone()),
         };
         if legacy_registration.is_some() {
             migration_receipt_bytes =
@@ -1091,6 +1099,32 @@ fn apply_integrations(
     Ok(())
 }
 
+/// Preserve the last explicitly saved integration choices. New optional
+/// shortcuts on a known upgrade are opt-in: a new startup entry must not be
+/// silently enabled by a publisher's changed default. Old callers using name
+/// keys still work; the location-qualified key takes precedence.
+fn effective_shortcut_choices(
+    manifest: &PackageManifest,
+    requested: &BTreeMap<String, bool>,
+    previous: Option<&BTreeMap<String, bool>>,
+) -> BTreeMap<String, bool> {
+    manifest
+        .install
+        .shortcuts
+        .iter()
+        .map(|shortcut| {
+            let key = shortcut.choice_key();
+            let enabled = requested
+                .get(&key)
+                .or_else(|| requested.get(&shortcut.name))
+                .copied()
+                .or_else(|| previous.map(|choices| choices.get(&key).copied().unwrap_or(false)))
+                .unwrap_or(shortcut.default_enabled);
+            (key, enabled)
+        })
+        .collect()
+}
+
 fn selected_shortcuts(
     manifest: &PackageManifest,
     context: &appwrap_core::EvaluationContext,
@@ -1103,7 +1137,8 @@ fn selected_shortcuts(
         .filter(|shortcut| shortcut.condition.evaluate(context))
         .filter(|shortcut| {
             choices
-                .get(&shortcut.name)
+                .get(&shortcut.choice_key())
+                .or_else(|| choices.get(&shortcut.name))
                 .copied()
                 .unwrap_or(shortcut.default_enabled)
         })
@@ -2717,6 +2752,43 @@ mod recovery_eligibility_tests {
         fs::create_dir(&path).unwrap();
         path
     }
+    #[test]
+    fn shortcut_choices_keep_independent_desktop_and_login_preferences() {
+        use appwrap_core::manifest::{ManifestFormat, ShortcutLocation};
+        let mut manifest = PackageManifest::parse(
+            include_str!("../../../ui/examples/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        let mut desktop: ShortcutDefinition = serde_json::from_value(serde_json::json!({"name": "Same App", "target": "{app}/App.exe", "location": "desktop"})).unwrap();
+        desktop.name = "Same App".into();
+        desktop.location = ShortcutLocation::Desktop;
+        desktop.default_enabled = true;
+        let mut login = desktop.clone();
+        login.location = ShortcutLocation::Startup;
+        let mut new_menu = desktop.clone();
+        new_menu.location = ShortcutLocation::StartMenu;
+        manifest.install.shortcuts = vec![desktop, login, new_menu];
+        let previous = BTreeMap::from([
+            ("desktop:Same App".into(), true),
+            ("startup:Same App".into(), false),
+        ]);
+        let choices = effective_shortcut_choices(&manifest, &BTreeMap::new(), Some(&previous));
+        assert!(choices["desktop:Same App"]);
+        assert!(!choices["startup:Same App"]);
+        assert!(!choices["start_menu:Same App"]);
+        let chosen = BTreeMap::from([
+            ("Same App".into(), false),
+            ("startup:Same App".into(), true),
+        ]);
+        let choices = effective_shortcut_choices(&manifest, &chosen, Some(&previous));
+        assert!(!choices["desktop:Same App"]);
+        assert!(choices["startup:Same App"]);
+        assert!(!choices["start_menu:Same App"]);
+        let fresh = effective_shortcut_choices(&manifest, &BTreeMap::new(), None);
+        assert!(fresh.values().all(|enabled| *enabled));
+    }
+
     #[test]
     fn state_cleanup_refuses_modified_bytes_and_leaves_unknown_content() {
         let root = owned_fixture_directory("state-cleanup");

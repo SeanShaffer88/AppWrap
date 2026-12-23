@@ -134,6 +134,10 @@ pub struct InstallReceipt {
     /// Whether the user accepted the package license during installation.
     #[serde(default)]
     pub license_accepted: bool,
+    /// Explicit effective choices captured for the completed installation. Older
+    /// receipts have no reliable choice history and must not invent one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut_choices: Option<BTreeMap<String, bool>>,
 }
 
 fn is_false(value: &bool) -> bool {
