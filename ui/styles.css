@@ -1,4 +1,7 @@
 /* AppWrap desktop layout; colors and material tokens live in house-theme.css. */
+/* Keep the authoring scaffold hidden during asynchronous mode discovery. */
+body[data-mode="boot"] .app-shell { visibility: hidden; }
+
 :root { --ui-font: "Segoe UI Semibold", "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif; }
 
 /* Base reset — the classic shell assumes no browser defaults */

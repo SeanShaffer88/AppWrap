@@ -77,6 +77,7 @@ try {
       globalThis.testCalls = [];
       globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
         testCalls.push([command, args]);
+        if (command === 'reveal_startup_window') globalThis.firstPresented = { route: args.route, mode: document.body.dataset.mode, compilerHidden: document.querySelector('#compiler-view').hidden, heading: document.querySelector('#installer-step h1')?.textContent };
         if (command === 'start_install') {
           return new Promise((resolve) => { globalThis.finishStub = resolve; });
         }
@@ -98,6 +99,9 @@ try {
     const footer = '#installer-step .step-actions';
     const scroller = '.installer-step-scroll';
     const exit = '#installer-exit';
+    await page.waitForFunction(() => globalThis.firstPresented);
+    assert.deepEqual(await page.evaluate(() => firstPresented), { route: 'welcome', mode: 'installer', compilerHidden: true, heading: await page.locator('#installer-step h1').textContent() });
+    assert.equal(await page.evaluate(() => testCalls.filter(([cmd]) => cmd === 'reveal_startup_window').length), 1);
     await page.locator('[data-action=next]').waitFor();
     const startBox = await geometry(page, box);
     const startFooter = await geometry(page, footer);
@@ -164,7 +168,7 @@ try {
     await context.close();
     console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (tall ? 'long package' : 'TrayPad'));
   }
-  for (const scenario of ['ready', 'refused', 'reviewRequired']) {
+  for (const scenario of ['ready', 'refused', 'reviewRequired', 'loadFailed', 'modeFailed']) {
     const context = await browser.newContext({ viewport: { width: 500, height: 281 } });
     await context.route('**/*', async (route) => {
       try {
@@ -189,6 +193,9 @@ try {
         : { status: 'ready', previousVersion: '1.0.0', directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': true, 'startup:Shared': false } };
       globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
         testCalls.push([command, args]);
+        if (command === 'app_mode' && scenario === 'modeFailed') return new Promise((resolve, reject) => { globalThis.rejectMode = reject; });
+        if (command === 'load_package' && scenario === 'loadFailed') return new Promise((resolve, reject) => { globalThis.rejectLoad = reject; });
+        if (command === 'reveal_startup_window') globalThis.firstPresented = { route: args.route, mode: document.body.dataset.mode, compilerHidden: document.querySelector('#compiler-view').hidden, heading: document.querySelector('#installer-step h1')?.textContent, progress: document.body.dataset.progressUpgrade === 'true' };
         if (command === 'start_progress_upgrade') return new Promise((resolve, reject) => { globalThis.finishUpdate = resolve; globalThis.rejectUpdate = reject; });
         if (command === 'start_install') return { success: true, installedFiles: 1, installedBytes: 1 };
         return ({ app_mode: 'installer', system_appearance: {}, load_package: { manifest, trusted: true, trust_source: 'manifest', branding: {}, upgradeReview }, close_installer_window: {} })[command];
@@ -196,6 +203,28 @@ try {
     }, scenario);
     const page = await context.newPage();
     await page.goto(origin + '/index.html');
+    if (scenario === 'loadFailed' || scenario === 'modeFailed') {
+      await page.waitForFunction(() => globalThis.rejectLoad || globalThis.rejectMode);
+      assert.equal(await page.locator('body').getAttribute('data-mode'), 'boot');
+      assert.equal(await page.locator('.app-shell').isVisible(), false);
+      assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'reveal_startup_window' || cmd === 'start_progress_upgrade')), false);
+      await page.evaluate(() => (globalThis.rejectLoad || globalThis.rejectMode)(new Error('Fixture startup could not be classified or loaded')));
+      await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'startup_failed'));
+      assert.equal(await page.locator('body').getAttribute('data-mode'), 'boot');
+      assert.equal(await page.locator('.app-shell').isVisible(), false);
+      assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => ['reveal_startup_window', 'start_progress_upgrade', 'start_install', 'studio_environment'].includes(cmd))), false);
+      await context.close();
+      console.log('PASS: invalid package startup remains hidden and reports native error');
+      continue;
+    }
+    await page.waitForFunction(() => globalThis.firstPresented);
+    const first = await page.evaluate(() => firstPresented);
+    assert.equal(first.route, scenario === 'reviewRequired' ? 'welcome' : 'progress');
+    assert.equal(first.mode, 'installer');
+    assert.equal(first.compilerHidden, true);
+    assert.equal(first.progress, scenario !== 'reviewRequired');
+    assert.ok(first.heading);
+    assert.equal(await page.evaluate(() => testCalls.filter(([cmd]) => cmd === 'reveal_startup_window').length), 1);
     if (scenario === 'reviewRequired') {
       await page.getByText('Signer changed; review before installation.').waitFor();
       assert.equal(await page.locator('[data-action=next]').isVisible(), true);
@@ -233,6 +262,8 @@ try {
       assert.equal(await page.locator('[data-action=next]').count(), 0);
       assert.equal(await page.locator('.installer-sidebar').isVisible(), false);
       assert.equal(await page.locator('#installer-exit').isDisabled(), true);
+      await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'start_progress_upgrade'));
+      assert.ok(await page.evaluate(() => testCalls.findIndex(([cmd]) => cmd === 'prepare_startup_window') < testCalls.findIndex(([cmd]) => cmd === 'reveal_startup_window') && testCalls.findIndex(([cmd]) => cmd === 'reveal_startup_window') < testCalls.findIndex(([cmd]) => cmd === 'start_progress_upgrade')));
       const call = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_progress_upgrade'));
       assert.deepEqual(call[1], {}, 'DOM must not supply trust or install arguments');
       if (scenario === 'ready') {

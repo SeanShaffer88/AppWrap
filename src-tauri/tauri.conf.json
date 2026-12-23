@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "AppWrap Install Creator",
+        "visible": false,
         "width": 820,
         "height": 600,
         "minWidth": 760,
