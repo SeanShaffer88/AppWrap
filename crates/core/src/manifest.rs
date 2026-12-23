@@ -175,6 +175,10 @@ pub struct InstallOptions {
     /// WM_CLOSE even when hidden. Used only for verified automatic upgrades.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade_close_window_class: Option<String>,
+    /// A single signed application flag that starts the main window hidden.
+    /// Used only when an admitted automatic upgrade finds that exact root hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_hidden_restart_flag: Option<String>,
 }
 
 impl Default for InstallOptions {
@@ -193,6 +197,7 @@ impl Default for InstallOptions {
             keep_previous_versions: 3,
             retain_on_uninstall: Vec::new(),
             upgrade_close_window_class: None,
+            upgrade_hidden_restart_flag: None,
         }
     }
 }
@@ -892,6 +897,19 @@ impl PackageManifest {
                     .is_none_or(str::is_empty)
             {
                 return Err(Error::Validation("upgrade_close_window_class requires one literal ASCII window class, per-user default scope, a signed payload and a declared main executable".into()));
+            }
+        }
+        if let Some(flag) = self.install.upgrade_hidden_restart_flag.as_deref() {
+            let valid = flag.strip_prefix("--").is_some_and(|name| {
+                !name.is_empty()
+                    && name.len() <= 62
+                    && name.as_bytes()[0].is_ascii_alphabetic()
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            });
+            if !valid || self.install.upgrade_close_window_class.is_none() {
+                return Err(Error::Validation("upgrade_hidden_restart_flag requires an explicit upgrade_close_window_class and one literal --flag (ASCII letters, digits, '-' or '_')".into()));
             }
         }
         let retained = validate_retained_directories(&self.install.retain_on_uninstall)?;
@@ -1686,6 +1704,42 @@ component = "core"
         manifest.install.default_scope = InstallScope::PerUser;
         manifest.security.require_payload_signature = false;
         assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn hidden_restart_flag_is_explicit_and_one_literal_argument() {
+        let mut manifest = PackageManifest::parse(SAMPLE, ManifestFormat::Toml).unwrap();
+        assert!(manifest.install.upgrade_hidden_restart_flag.is_none());
+        assert!(!manifest
+            .to_json()
+            .unwrap()
+            .contains("upgrade_hidden_restart_flag"));
+        manifest.package.main_executable = Some("Demo.exe".into());
+        manifest.install.upgrade_hidden_restart_flag = Some("--tray".into());
+        assert!(manifest.validate().is_err());
+        manifest.install.upgrade_close_window_class = Some("TrayPadWindow".into());
+        assert!(manifest.validate().is_ok());
+        let decoded =
+            PackageManifest::parse(&manifest.to_json().unwrap(), ManifestFormat::Json).unwrap();
+        assert_eq!(
+            decoded.install.upgrade_hidden_restart_flag.as_deref(),
+            Some("--tray")
+        );
+        for flag in [
+            "",
+            "--",
+            "-tray",
+            "--1",
+            "--tray --other",
+            "--tray=1",
+            "--tray\\path",
+            "--tray\n",
+            "--tray;whoami",
+            "--{app}",
+        ] {
+            manifest.install.upgrade_hidden_restart_flag = Some(flag.into());
+            assert!(manifest.validate().is_err(), "{flag:?}");
+        }
     }
 
     #[test]

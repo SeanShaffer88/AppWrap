@@ -73,6 +73,8 @@ contract in the signed incoming manifest:
 ```toml
 [install]
 upgrade_close_window_class = "TrayPadWindow"
+# Optional: signed flag for starting the application in its notification area.
+upgrade_hidden_restart_flag = "--tray"
 ```
 
 Use the exact literal ASCII Win32 main-window class (letters, numbers, `_`, `-`,
@@ -86,8 +88,22 @@ owned helper windows and other processes are excluded. Ambiguity or refusal to
 exit stops the update before payload writes. Nothing is force-terminated. An
 older compatible predecessor may lack this field; the incoming signed app can
 opt into its own established close contract. Without the field, only the normal
-visible-window graceful close policy applies. This does not preserve unsaved
-memory or hidden tray/window state, and requires AppWrap 1.16.4 or later to build.
+visible-window graceful close policy applies.
+
+The optional signed `upgrade_hidden_restart_flag` is one literal ASCII
+`--flag` (letters, digits, hyphens or underscores, beginning with a letter after
+the two dashes). It requires the class contract above and a verified prior
+package that declares that same flag or a signed Startup shortcut targeting
+the same main executable with exactly that argument. The exact root's hidden
+state is observed before requesting its graceful close. When all verified
+roots were hidden, the installed app is restarted with the flag. Visible or
+legacy restarts use no arguments; a closed application stays closed. Mixed
+root visibility is refused before payload writes. The same proven flag is
+used for a safe pre-write recovery reopen. No previous process command line is
+copied; no arbitrary flags, scripts, or shell interpolation are allowed.
+This contract does not preserve unsaved memory, minimize state, or any other
+application-specific state; the app remains responsible for saving its data.
+Requires AppWrap 1.16.4 or later to build.
 
 ## Compression
 

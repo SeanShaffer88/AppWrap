@@ -1921,6 +1921,7 @@ impl Converter {
             keep_previous_versions: 3,
             retain_on_uninstall: Vec::new(),
             upgrade_close_window_class: None,
+            upgrade_hidden_restart_flag: None,
         };
         if self.default_dir.is_none() {
             findings.push(Finding::manual(
