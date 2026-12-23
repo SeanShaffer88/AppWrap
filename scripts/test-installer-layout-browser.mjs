@@ -37,12 +37,45 @@ async function reachable(page, sel) {
   }), 'Control is clipped or covered: ' + sel);
 }
 
+async function assertInstallerTheme(page, style, color) {
+  const proof = await page.evaluate(() => {
+    const body = getComputedStyle(document.body);
+    const luminance = rgb => {
+      const values = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(x => x / 255)
+        .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+      return values[0] * .2126 + values[1] * .7152 + values[2] * .0722;
+    };
+    const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
+    const panel = getComputedStyle(document.querySelector('.installer-content'));
+    const heading = getComputedStyle(document.querySelector('.installer-step h1'));
+    const sidebar = getComputedStyle(document.querySelector('.installer-sidebar'));
+    const button = document.querySelector('.installer-step .primary');
+    const primary = button ? getComputedStyle(button) : null;
+    return { style: document.body.dataset.installerStyle, color: document.documentElement.dataset.colorMode,
+      panel: panel.backgroundColor, foreground: heading.color, contrast: contrast(panel.backgroundColor, heading.color),
+      gradient: sidebar.backgroundImage, primaryGradient: primary?.backgroundImage,
+      primaryContrast: primary ? contrast(primary.backgroundColor, primary.color) : null };
+  });
+  assert.equal(proof.style, style);
+  assert.equal(proof.color, color);
+  assert.ok(proof.contrast >= 4.5, JSON.stringify(proof));
+  if (style === 'minimal') {
+    assert.equal(proof.gradient, 'none');
+    assert.equal(proof.panel, color === 'dark' ? 'rgb(24, 24, 27)' : 'rgb(255, 255, 255)');
+    if (color === 'dark') assert.equal(proof.foreground, 'rgb(255, 255, 255)');
+    if (proof.primaryGradient !== undefined) {
+      assert.equal(proof.primaryGradient, 'none');
+      assert.ok(proof.primaryContrast >= 4.5, JSON.stringify(proof));
+    }
+  } else assert.match(proof.gradient, /gradient/);
+}
+
 try {
   for (const [width, height, scale, tall] of [
     [822, 602, 1, false], [760, 560, 1, false],
     [548, 401, 1.5, true], [430, 322, 2, true],
   ]) {
-    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale });
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: 'light' });
     await context.route('**/*', async (route) => {
       try {
         const url = new URL(route.request().url());
@@ -53,7 +86,7 @@ try {
         await route.fulfill({ body: await readFile(file), contentType: mime[path.extname(file)] || 'text/plain' });
       } catch { await route.abort(); }
     });
-    await context.addInitScript(({ tall }) => {
+    await context.addInitScript(({ tall, width }) => {
       const shortcuts = [
         { name: 'TrayPad', location: 'start_menu', default_enabled: true },
         { name: 'TrayPad Desktop', location: 'desktop', default_enabled: true },
@@ -74,9 +107,13 @@ try {
             name: 'Optional component ' + i, description: 'Ordinary test data. '.repeat(12) }))],
         files: [{ size: 300000 }], actions: [],
       };
+      if (width === 760) manifest.theme = { name: 'minimal', mode: 'light' };
+      if (width === 548) manifest.theme = { name: 'nord', mode: 'dark' };
+      if (width === 430) manifest.theme = { name: 'minimal', mode: 'system' };
       globalThis.testCalls = [];
       globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
         testCalls.push([command, args]);
+        if (command === 'reveal_startup_window') globalThis.firstPresented = { route: args.route, mode: document.body.dataset.mode, compilerHidden: document.querySelector('#compiler-view').hidden, heading: document.querySelector('#installer-step h1')?.textContent };
         if (command === 'start_install') {
           return new Promise((resolve) => { globalThis.finishStub = resolve; });
         }
@@ -89,7 +126,7 @@ try {
           close_installer_window: {},
         })[command];
       } } };
-    }, { tall });
+    }, { tall, width });
 
     const page = await context.newPage();
     await page.goto(origin + '/index.html');
@@ -98,6 +135,9 @@ try {
     const footer = '#installer-step .step-actions';
     const scroller = '.installer-step-scroll';
     const exit = '#installer-exit';
+    await page.waitForFunction(() => globalThis.firstPresented);
+    assert.deepEqual(await page.evaluate(() => firstPresented), { route: 'welcome', mode: 'installer', compilerHidden: true, heading: await page.locator('#installer-step h1').textContent() });
+    assert.equal(await page.evaluate(() => testCalls.filter(([cmd]) => cmd === 'reveal_startup_window').length), 1);
     await page.locator('[data-action=next]').waitFor();
     const startBox = await geometry(page, box);
     const startFooter = await geometry(page, footer);
@@ -116,6 +156,7 @@ try {
       }
       assert.ok(await page.locator(scroller).evaluate(el => el.scrollWidth <= el.clientWidth + 1), stage + ': horizontal clipping');
     };
+    await assertInstallerTheme(page, width === 548 ? 'legacy' : 'minimal', width === 760 || width === 430 ? 'light' : 'dark');
     await check('welcome');
     await page.getByRole('button', { name: 'Exit Setup' }).click();
     assert.ok(await page.evaluate(() => testCalls.some(([command]) => command === 'close_installer_window')));
@@ -164,7 +205,7 @@ try {
     await context.close();
     console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (tall ? 'long package' : 'TrayPad'));
   }
-  for (const scenario of ['ready', 'refused', 'reviewRequired']) {
+  for (const scenario of ['ready', 'refused', 'reviewRequired', 'loadFailed']) {
     const context = await browser.newContext({ viewport: { width: 500, height: 281 } });
     await context.route('**/*', async (route) => {
       try {
@@ -189,6 +230,8 @@ try {
         : { status: 'ready', previousVersion: '1.0.0', directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': true, 'startup:Shared': false } };
       globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
         testCalls.push([command, args]);
+        if (command === 'load_package' && scenario === 'loadFailed') return new Promise((resolve, reject) => { globalThis.rejectLoad = reject; });
+        if (command === 'reveal_startup_window') globalThis.firstPresented = { route: args.route, mode: document.body.dataset.mode, compilerHidden: document.querySelector('#compiler-view').hidden, heading: document.querySelector('#installer-step h1')?.textContent, progress: document.body.dataset.progressUpgrade === 'true' };
         if (command === 'start_progress_upgrade') return new Promise((resolve, reject) => { globalThis.finishUpdate = resolve; globalThis.rejectUpdate = reject; });
         if (command === 'start_install') return { success: true, installedFiles: 1, installedBytes: 1 };
         return ({ app_mode: 'installer', system_appearance: {}, load_package: { manifest, trusted: true, trust_source: 'manifest', branding: {}, upgradeReview }, close_installer_window: {} })[command];
@@ -196,6 +239,29 @@ try {
     }, scenario);
     const page = await context.newPage();
     await page.goto(origin + '/index.html');
+    if (scenario === 'loadFailed') {
+      await page.waitForFunction(() => globalThis.rejectLoad);
+      assert.equal(await page.locator('body').getAttribute('data-mode'), 'boot');
+      assert.equal(await page.locator('.app-shell').isVisible(), false);
+      assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'reveal_startup_window' || cmd === 'start_progress_upgrade')), false);
+      await page.evaluate(() => rejectLoad(new Error('Fixture package could not be loaded')));
+      await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'startup_failed'));
+      assert.equal(await page.locator('body').getAttribute('data-mode'), 'boot');
+      assert.equal(await page.locator('.app-shell').isVisible(), false);
+      assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => ['reveal_startup_window', 'start_progress_upgrade', 'start_install', 'studio_environment'].includes(cmd))), false);
+      await context.close();
+      console.log('PASS: invalid package startup remains hidden and reports native error');
+      continue;
+    }
+    await page.waitForFunction(() => globalThis.firstPresented);
+    const first = await page.evaluate(() => firstPresented);
+    assert.equal(first.route, scenario === 'reviewRequired' ? 'welcome' : 'progress');
+    assert.equal(first.mode, 'installer');
+    assert.equal(first.compilerHidden, true);
+    assert.equal(first.progress, scenario !== 'reviewRequired');
+    assert.ok(first.heading);
+    await assertInstallerTheme(page, 'minimal', 'dark');
+    assert.equal(await page.evaluate(() => testCalls.filter(([cmd]) => cmd === 'reveal_startup_window').length), 1);
     if (scenario === 'reviewRequired') {
       await page.getByText('Signer changed; review before installation.').waitFor();
       assert.equal(await page.locator('[data-action=next]').isVisible(), true);
@@ -233,6 +299,8 @@ try {
       assert.equal(await page.locator('[data-action=next]').count(), 0);
       assert.equal(await page.locator('.installer-sidebar').isVisible(), false);
       assert.equal(await page.locator('#installer-exit').isDisabled(), true);
+      await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'start_progress_upgrade'));
+      assert.ok(await page.evaluate(() => testCalls.findIndex(([cmd]) => cmd === 'prepare_startup_window') < testCalls.findIndex(([cmd]) => cmd === 'reveal_startup_window') && testCalls.findIndex(([cmd]) => cmd === 'reveal_startup_window') < testCalls.findIndex(([cmd]) => cmd === 'start_progress_upgrade')));
       const call = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_progress_upgrade'));
       assert.deepEqual(call[1], {}, 'DOM must not supply trust or install arguments');
       if (scenario === 'ready') {

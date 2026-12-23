@@ -25,6 +25,7 @@ use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSum
 use base64::Engine;
 
 mod interactive_uninstall;
+mod startup_window;
 mod studio;
 mod studio_build_diagnostic;
 mod studio_builds;
@@ -262,16 +263,8 @@ fn install_crash_logging() {
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn app_mode() -> &'static str {
-    if std::env::current_exe()
-        .ok()
-        .and_then(|path| has_overlay(&path).ok())
-        .unwrap_or(false)
-    {
-        "installer"
-    } else {
-        "compiler"
-    }
+fn app_mode(startup: State<'_, startup_window::StartupWindow>) -> &'static str {
+    startup.mode.name()
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -422,11 +415,14 @@ async fn load_package(app: AppHandle) -> std::result::Result<Option<serde_json::
         // that distinction to the UI instead of claiming third-party trust.
         let trust_source = if loaded.trusted { "manifest" } else { "none" };
         let upgrade_review = review_progress_upgrade(&executable);
+        let offer = upgrade_review.offer();
+        let has_offer = offer.is_some();
         *state
             .progress_offer
             .lock()
-            .map_err(|_| "Upgrade review state lock poisoned".to_string())? =
-            upgrade_review.offer();
+            .map_err(|_| "Upgrade review state lock poisoned".to_string())? = offer;
+        app.state::<startup_window::StartupWindow>()
+            .record_package_route(has_offer)?;
         Ok(Some(serde_json::json!({
             "manifest": loaded.manifest,
             "trusted": loaded.trusted,
@@ -559,12 +555,15 @@ async fn start_progress_upgrade(
     app: AppHandle,
     state: State<'_, UiState>,
 ) -> std::result::Result<InstallSummary, String> {
-    let window = app.get_webview_window("main");
-    if let Some(window) = &window {
-        let _ = window.set_min_size(Some(tauri::LogicalSize::new(420.0, 230.0)));
-        let _ = window.set_size(tauri::LogicalSize::new(500.0, 280.0));
-        let _ = window.center();
+    // The renderer must first prepare the compact native window, lay out
+    // progress, and present it. Never start a transaction in a hidden view.
+    if !app
+        .state::<startup_window::StartupWindow>()
+        .progress_presented()
+    {
+        return Err("The progress window has not been presented. Reopen Setup.".into());
     }
+    let window = app.get_webview_window("main");
     let result = tauri::async_runtime::spawn_blocking(move || {
         let window_state = app.state::<UiState>();
         let _transaction = window_state
@@ -847,9 +846,21 @@ pub fn run() {
         std::process::exit(interactive_uninstall::run(&arguments));
     }
     install_crash_logging();
-    let generated_installer = std::env::current_exe()
-        .ok()
-        .filter(|executable| has_overlay(executable).unwrap_or(false));
+    let generated_installer = match std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|executable| {
+            has_overlay(&executable)
+                .map(|present| present.then_some(executable))
+                .map_err(|error| error.to_string())
+        }) {
+        Ok(installer) => installer,
+        Err(error) => {
+            let _ = RunLog::default()
+                .write("startup", &appwrap_core::logging::redact_diagnostic(&error));
+            appwrap_runtime::webview::show_native_error("AppWrap could not read its own executable. Re-download the application or installer before trying again.");
+            std::process::exit(1);
+        }
+    };
     let studio_mode = generated_installer.is_none();
     if let Some(executable) = generated_installer {
         if let Some(arguments) = silent_arguments(&arguments, &executable) {
@@ -885,13 +896,22 @@ pub fn run() {
                     }
                 }
             }
+            startup_window::arm_watchdog(app.handle().clone());
             Ok(())
         })
+        .manage(startup_window::StartupWindow::new(if studio_mode {
+            startup_window::Mode::Studio
+        } else {
+            startup_window::Mode::Installer
+        }))
         .manage(UiState::default())
         .manage(studio_source_scans::StudioSourceScans::default())
         .manage(studio_builds::StudioBuilds::default())
         .invoke_handler(tauri::generate_handler![
             app_mode,
+            startup_window::prepare_startup_window,
+            startup_window::reveal_startup_window,
+            startup_window::startup_failed,
             system_appearance,
             studio::analyze_package,
             studio::studio_project_build_plan,

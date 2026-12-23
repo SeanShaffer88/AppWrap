@@ -52,6 +52,7 @@ async function fixture(mode, media = {}, manifestTheme = null) {
       }
       const fixtures = {
         app_mode: mode,
+        prepare_startup_window: {}, reveal_startup_window: {},
         system_appearance: { accent: '#c87523' },
         validate_manifest: manifest,
         load_package: { manifest, trusted: false, branding: {} },
