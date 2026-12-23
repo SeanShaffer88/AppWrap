@@ -6,8 +6,18 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [1.16.3] - 2026-12-23
 
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
 ### Fixed
 - Accept ordinary Windows forward/backslash separator variations in the verified default current-user installation path, including older manifests with mixed separators and final component capitalization. Retain the recorded installation path and require the same held directory identity. Uninstall and compatible update continue to reject alias, linked, distinct, or unsafe roots without making changes.
+
+### Security
 
 ## [1.16.2] - 2026-12-22
 
