@@ -1,22 +1,51 @@
+<div align="center">
+
+<img src="docs/appwrap-icon.png" alt="AppWrap application icon" width="112">
+
 # AppWrap
 
-Build Windows Setup (`.exe`) and PortableApps packages in one offline-first desktop workspace. Use the command line to automate Windows Setup builds.
+**Build your own Windows installers.**
 
-**On this page:** [Downloads](#start-here) · [Generated installer behavior](#generated-windows-setup) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
+Create Windows Setup (`.exe`) and PortableApps packages in one offline-first desktop workspace, or automate Windows Setup builds from the command line.
+
+**Documentation:** **English** · [Español](docs/i18n/README.es.md) · [Français](docs/i18n/README.fr.md) · [Deutsch](docs/i18n/README.de.md) · [Italiano](docs/i18n/README.it.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Polski](docs/i18n/README.pl.md) · [日本語](docs/i18n/README.ja.md) · [简体中文](docs/i18n/README.zh-Hans.md)
+
+[Downloads](#start-here) · [First package](#quick-start) · [Generated Setup behavior](#generated-windows-setup) · [Screenshots](#screenshots) · [Guide](#help-and-reference)
+
+[![Latest stable release](https://img.shields.io/github/v/release/SeanShaffer88/AppWrap?label=Stable)](https://github.com/SeanShaffer88/AppWrap/releases/latest)
+[![Rust checks on main](https://github.com/SeanShaffer88/AppWrap/actions/workflows/rust-checks.yml/badge.svg?branch=main)](https://github.com/SeanShaffer88/AppWrap/actions/workflows/rust-checks.yml?query=branch%3Amain)
+[![Windows 11 x64](https://img.shields.io/badge/Windows-11%20x64-0078d4)](docs/VERIFICATION.md)
+[![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+</div>
 
 ## Start here
 
-**Current stable release: [AppWrap 1.16.4](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4).** The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
+**[Latest stable release](https://github.com/SeanShaffer88/AppWrap/releases/latest) · [All releases](https://github.com/SeanShaffer88/AppWrap/releases)**
 
-- [AppWrap-v1.16.4-x64-Setup.msi](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi) — install AppWrap Studio for the current user.
-- [AppWrap-v1.16.4-x64-Portable.paf.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe) — install the PortableApps package and run `AppWrapPortable.exe`.
-- [AppWrap-v1.16.4-x64-Sample-Setup.exe](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe) — inert example of AppWrap's generated Windows Setup, not the Studio installer.
+Current verified stable release: [AppWrap 1.16.4](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4). The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
 
-[Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4) · [All releases](https://github.com/SeanShaffer88/AppWrap/releases) · [Verification status](docs/VERIFICATION.md)
+| Choose a package | Download 1.16.4 | What you get |
+| --- | --- | --- |
+| Windows Studio installer (.msi) | [Download MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi) | Install AppWrap Studio for the current user |
+| Studio PortableApps (.paf.exe) | [Download PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe) | Extract the PortableApps package, then run `AppWrapPortable.exe` |
+| Sample generated Setup (.exe) | [Download inert sample](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe) | Example of generated Windows Setup, **not** the Studio installer |
+| File integrity and sample signer | [Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4) | Published hashes for all three packages and the exact sample's public key |
 
-**First package:** Drop or choose the application folder, review the detected fields, select the package type and choose an output location. Expand **Advanced Options** for signing, PortableApps configuration, the manifest, or installation behavior. Test the resulting package before distributing it.
+**Download safely:** verify the official release source and SHA-256 before launching any downloaded file. These are not Authenticode-signed release assertions. A matching hash establishes integrity against the published artifact, not independent publisher identity. For the sample Setup, verify its Ed25519 public key from the trusted release notes outside the installer; do not trust a key copied from the file itself. The sample key does not apply to Studio MSI or PortableApps. Stop if the source or file cannot be verified, and do not bypass Windows warnings automatically.
+
+[Verification status](docs/VERIFICATION.md) · [Security policy](docs/SECURITY.md) · [Release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
 
 **Studio needs Microsoft Edge WebView2 Runtime.** If Studio cannot open, install or repair the runtime, then open AppWrap again. For an offline PC, get the x64 [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) on a PC with internet access. The AppWrap CLI and MCP server do not need WebView2.
+
+The localized documentation links are machine-translated quick guides awaiting review. The detailed manual below remains canonical English; the links do not imply localized Studio UI.
+
+## Quick start
+
+1. Drop or choose your application folder; AppWrap reads metadata locally without running the app.
+2. Review detected fields, choose Windows Installer, PortableApps, or both, and select an output location.
+3. Expand **Advanced Options** for signing, PortableApps configuration, the manifest, or installation behavior. Windows Setup needs an explicit local signing key; PortableApps needs a formatted source folder and authorized pinned tools.
+4. Build locally and test the resulting package before distributing it. Review the [generated installer behavior](#generated-windows-setup) and [security policy](docs/SECURITY.md).
 
 ## Generated Windows Setup
 
@@ -26,16 +55,29 @@ These behaviors apply to Windows `.exe` installers generated with the current Ap
 
 - **Remember setup choices.** The installer records Desktop shortcut and Start at login selections separately for each installed application. On compatible owned upgrades, it preserves them. An explicitly deselected old shortcut is removed only when its ownership is verified.
 - **Progress-only upgrades.** Ordinary Setup launch skips repeated setup questions only for a strictly newer, compatible signed package matching a verified owned current-user installation. First installs keep the wizard. Ambiguous paths, signer changes, machine-wide scope and complex integrations require review. Downgrades are refused; use explicit rollback instead. Version 1.16.3 also accepts ordinary mixed slash spelling and final-folder capitalization of a verified default root, not arbitrary aliases.
-- **Graceful restart.** For admitted automatic upgrades, Setup requests graceful closure of the exact current-user app. It does not force-close an unresponsive application. Setup reopens the verified new entry point only if that app was running; the app is responsible for restoring its own saved data. Unsaved memory, window and tray state are not restored by Setup.
+- **Graceful restart.** For admitted automatic upgrades, Setup requests graceful closure of the exact current-user app. It does not force-close an unresponsive application. Setup reopens the verified new entry point only if that app was running; the app is responsible for restoring its own saved data. Unsaved memory and arbitrary window or tray state are not restored by Setup; the explicit signed hidden-start contract above is the scoped exception for a verified hidden main window.
 - **Hidden background helpers.** AppWrap-owned console and PowerShell helpers run without terminal windows while retaining output, errors and timeout handling. Actual app launches, UAC consent, interactive prerequisites, and third-party programs that deliberately open windows are outside this behavior.
 
 Already generated or registered installers retain the runtime embedded in them. A new compatible, verified update can replace that installer; releasing AppWrap alone does not modify previously published packages.
 
 ## Screenshots
 
+![AppWrap 1.16.4 Studio with an empty sample project, folder drop zone, package types, destination and Advanced Options](docs/screenshots/appwrap-1.16.4-studio.png)
+
+*Actual 1.16.4 Studio launch with an empty synthetic project in the qualified PortableApps run; cropped to the application window.*
+
+<details>
+<summary>Earlier workspace and first-launch examples</summary>
+
 ![AppWrap unified workspace on a synthetic application fixture](docs/screenshots/appwrap-unified-workspace.png)
 
-Illustrative unified Studio workspace with a synthetic application fixture. This screenshot is representative of the released composer, not an exact capture of every 1.16.3 state.
+Illustrative unified composer, not an exact capture of every release state.
+
+![AppWrap 1.13.0 first launch](docs/screenshots/appwrap-1.13.0-first-launch.png)
+
+Historical 1.13.0 first-launch view.
+
+</details>
 
 ## Help and reference
 
