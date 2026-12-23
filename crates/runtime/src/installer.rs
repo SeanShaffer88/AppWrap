@@ -137,7 +137,24 @@ pub enum UpgradeReview {
         directory: PathBuf,
         components: BTreeSet<String>,
         shortcuts: BTreeMap<String, bool>,
+        #[serde(skip_serializing)]
+        offer: UpgradeOffer,
     },
+}
+
+/// In-memory one-shot desktop admission, never supplied by the DOM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpgradeOffer {
+    incoming_identity: [u8; 32],
+    receipt_hash: [u8; 32],
+}
+impl UpgradeReview {
+    pub fn offer(&self) -> Option<UpgradeOffer> {
+        match self {
+            Self::Ready { offer, .. } => Some(*offer),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -591,6 +608,10 @@ pub fn review_progress_upgrade(installer: &Path) -> UpgradeReview {
             directory: ready.request.install_root.expect("verified upgrade root"),
             components: ready.request.components.unwrap_or_default(),
             shortcuts: ready.request.shortcuts,
+            offer: UpgradeOffer {
+                incoming_identity: ready.incoming_identity,
+                receipt_hash: ready.receipt_hash,
+            },
         },
         Err(error) => UpgradeReview::ReviewRequired {
             reason: error.to_string(),
@@ -599,9 +620,20 @@ pub fn review_progress_upgrade(installer: &Path) -> UpgradeReview {
     }
 }
 
-pub fn progress_upgrade(installer: &Path, sink: &dyn EventSink) -> Result<InstallSummary> {
+pub fn progress_upgrade(
+    installer: &Path,
+    offer: UpgradeOffer,
+    sink: &dyn EventSink,
+) -> Result<InstallSummary> {
     let prepared = prepare_progress_upgrade(installer)?
         .ok_or_else(|| preparation_error("no existing installation was found"))?;
+    if prepared.incoming_identity != offer.incoming_identity
+        || prepared.receipt_hash != offer.receipt_hash
+    {
+        return Err(preparation_error(
+            "the incoming signed package or previous receipt changed after the desktop review",
+        ));
+    }
     // The same proof is repeated under the transaction mutex before backup or
     // stopping any process. A stale UI result cannot authorize installation.
     install_inner(prepared.request.clone(), sink, Some(&prepared), false)

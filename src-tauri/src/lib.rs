@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use appwrap_runtime::installer::{
     apply_update, check_update, desktop_install, install, list_rollback_versions, load_installer,
     load_installer_with_reader, progress_upgrade, review_progress_upgrade, rollback_to,
-    run_finish_action,
+    run_finish_action, UpgradeOffer,
 };
 use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSummary};
 use base64::Engine;
@@ -35,6 +35,7 @@ mod studio_window;
 struct UiState {
     last_summary: Mutex<Option<InstallSummary>>,
     install_transaction: Mutex<()>,
+    progress_offer: Mutex<Option<UpgradeOffer>>,
     /// Verified overlay reader cached for the process lifetime so repeated
     /// asset reads (branding, license) do not re-authenticate the archive.
     assets: Mutex<Option<ArchiveReader>>,
@@ -421,6 +422,11 @@ async fn load_package(app: AppHandle) -> std::result::Result<Option<serde_json::
         // that distinction to the UI instead of claiming third-party trust.
         let trust_source = if loaded.trusted { "manifest" } else { "none" };
         let upgrade_review = review_progress_upgrade(&executable);
+        *state
+            .progress_offer
+            .lock()
+            .map_err(|_| "Upgrade review state lock poisoned".to_string())? =
+            upgrade_review.offer();
         Ok(Some(serde_json::json!({
             "manifest": loaded.manifest,
             "trusted": loaded.trusted,
@@ -566,7 +572,15 @@ async fn start_progress_upgrade(
             .try_lock()
             .map_err(|_| "An installation is already in progress.".to_string())?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-        progress_upgrade(&executable, &TauriSink::new(app.clone()))
+        let offer = window_state
+            .progress_offer
+            .lock()
+            .map_err(|_| "Upgrade review state lock poisoned".to_string())?
+            .take()
+            .ok_or_else(|| {
+                "No verified progress-only upgrade review is available. Reopen Setup.".to_string()
+            })?;
+        progress_upgrade(&executable, offer, &TauriSink::new(app.clone()))
             .map_err(|error| error.to_string())
     })
     .await
