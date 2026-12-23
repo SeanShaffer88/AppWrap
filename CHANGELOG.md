@@ -12,7 +12,7 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ### Changed
 - Close only the matching current-user app gracefully before admitted automatic upgrades and reopen its verified new entry point only if it was running. Applications remain responsible for their own saved state; window/tray state and unsaved memory are not restored by Setup.
-- Hide captured command and PowerShell helper consoles while retaining output, errors and timeout handling.
+- Hide captured command and PowerShell helper consoles while retaining output, errors and timeout handling, including the pre-UI silent WebView2 bootstrapper launch.
 
 ### Deprecated
 

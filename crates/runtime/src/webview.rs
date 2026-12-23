@@ -5,7 +5,6 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use appwrap_core::archive::{asset_archive_path, ArchiveReader};
@@ -95,7 +94,7 @@ pub fn ensure_webview2(installer: &Path) -> Result<Option<PathBuf>> {
         let temporary = state.join(unique);
         reader.extract(&temporary, None, |path| path == archive_path, None)?;
         let bootstrapper = appwrap_core::archive::safe_join(&temporary, &archive_path)?;
-        let status = Command::new(&bootstrapper)
+        let status = platform::background_command(&bootstrapper)
             .args(["/silent", "/install"])
             .status()
             .map_err(|source| Error::Io {

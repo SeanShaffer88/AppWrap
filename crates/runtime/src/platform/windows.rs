@@ -2180,6 +2180,13 @@ fn read_pipe_capped(
     receiver
 }
 
+/// Console-free constructor for background installer helpers. This does not
+/// suppress genuine GUI applications or Windows elevation consent.
+pub(crate) fn background_command(executable: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(executable);
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    command
+}
 pub fn run_process(
     executable: impl AsRef<OsStr>,
     arguments: &[String],
@@ -2187,10 +2194,9 @@ pub fn run_process(
     timeout: Duration,
 ) -> Result<ProcessResult> {
     let executable = executable.as_ref();
-    let mut child = Command::new(executable)
+    let mut child = background_command(executable)
         .args(arguments)
         .current_dir(working_dir)
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
