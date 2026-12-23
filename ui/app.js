@@ -426,6 +426,7 @@ async function showInstaller(pkg) {
     installer: '', installRoot: directory, directory,
     scope, components: [...(defaultComponentIds(manifest) || [])],
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcutChoiceKey(shortcut), shortcut.default_enabled ?? true])),
+    explicitShortcutChanges: [],
     createDesktop: true, createStartMenu: true, launchAfterInstall: launch,
     licenseAccepted: false, silent: false, quiet: false, update: false, simulate: false, resume: false, launch, noLaunch: !launch,
     arguments: [], approvedActions: [], approvedPlugins: [], overrideDirectory: false,
@@ -857,7 +858,7 @@ function wireStep() {
       if (!state.request.overrideDirectory) { state.request.directory = defaultInstallDirectory(state.manifest, state.request.scope); state.request.installRoot = state.request.directory; }
       renderStep({ preserveView: true });
     }));
-    document.querySelectorAll('[data-shortcut]').forEach((node) => node.addEventListener('change', () => { state.request.shortcuts[node.dataset.shortcut] = node.checked; }));
+    document.querySelectorAll('[data-shortcut]').forEach((node) => node.addEventListener('change', () => { const key = node.dataset.shortcut; state.request.shortcuts[key] = node.checked; if (!state.request.explicitShortcutChanges.includes(key)) state.request.explicitShortcutChanges.push(key); }));
   }
   $('installer-step').querySelectorAll('[data-action]').forEach((node) => node.addEventListener('click', async () => {
     const action = node.dataset.action;

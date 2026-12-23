@@ -574,12 +574,18 @@ fn previous_install_preferences(installer: &Path) -> Result<Option<PreviousInsta
     )?;
     let mut observed = BTreeMap::new();
     for row in &previous.manifest.install.shortcuts {
-        // Respect the actual observed existing choice if the user adjusted it
-        // outside Setup since the recorded installation. An unrelated link is
-        // not interpreted as a preference and causes discovery to fail closed.
+        // Preserve independent known choices even if one link cannot be read
+        // or belongs to another app. Unknown legacy choices remain opt-in.
         observed.insert(
             row.choice_key(),
-            platform::installed_shortcut_choice(&paths.root, row, &receipt.version)?,
+            reviewed_shortcut_choice(
+                platform::installed_shortcut_choice(&paths.root, row, &receipt.version),
+                receipt
+                    .shortcut_choices
+                    .as_ref()
+                    .and_then(|choices| choices.get(&row.choice_key()))
+                    .copied(),
+            ),
         );
     }
     if let Some(proof) = root_case {
@@ -1027,6 +1033,7 @@ fn install_inner(
     let root_existed = root_backup.is_some() || paths.root.exists();
     let mut manual_previous_entry: Option<(String, Version)> = None;
     let mut manual_removals = Vec::new();
+    let mut manual_observed_choices = None;
     let backup_version = if root_existed && !request.resume {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
             Error::Validation(
@@ -1078,28 +1085,42 @@ fn install_inner(
             {
                 return Err(Error::Validation("The package signer changed. Obtain the new public key independently and verify it before explicitly installing the update.".into()));
             }
-            // Only an explicitly unchecked prior signed definition may be
-            // removed. Never infer removal from a new package's defaults.
+            platform::verify_owned_user_arp(receipt)?;
+            if previous_loaded.manifest.package.name != receipt.name
+                || previous_loaded.manifest.package.publisher != receipt.publisher
+            {
+                return Err(preparation_error(
+                    "the previous shortcut owner identity changed",
+                ));
+            }
+            let mut observed = BTreeMap::new();
+            // Prefill actual known or remembered choices independently. The
+            // UI sends every value for review, but only actual interactions
+            // can override these prior choices or authorize removal.
             for shortcut in &previous_loaded.manifest.install.shortcuts {
                 let choice = shortcut.choice_key();
-                if request
-                    .shortcuts
-                    .get(&choice)
-                    .or_else(|| request.shortcuts.get(&shortcut.name))
-                    .copied()
-                    != Some(false)
+                let remembered = receipt
+                    .shortcut_choices
+                    .as_ref()
+                    .and_then(|choices| choices.get(&choice))
+                    .copied();
+                let explicitly_unchecked = request.explicit_shortcut_changes.contains(&choice)
+                    && request.shortcuts.get(&choice) == Some(&false);
+                let inspected =
+                    platform::installed_shortcut_choice(&paths.root, shortcut, &receipt.version);
+                if inspected.is_err()
+                    && !explicitly_unchecked
+                    && (remembered == Some(true)
+                        || (request.explicit_shortcut_changes.contains(&choice)
+                            && request.shortcuts.get(&choice) == Some(&true)))
                 {
-                    continue;
+                    return Err(Error::Validation(format!("The previous shortcut '{}' is customized or could not be verified. Uncheck it or resolve it before Setup continues; it was not changed.", shortcut.name)));
                 }
-                // The previous registered package and install root—not the
-                // incoming publisher's requested link name—prove ownership.
-                platform::verify_owned_user_arp(receipt)?;
-                if previous_loaded.manifest.package.name != receipt.name
-                    || previous_loaded.manifest.package.publisher != receipt.publisher
-                {
-                    return Err(preparation_error(
-                        "the previous shortcut owner identity changed",
-                    ));
+                observed.insert(choice, reviewed_shortcut_choice(inspected, remembered));
+                // A remembered false choice excludes later user-created links;
+                // an unchecked default alone must never authorize deletion.
+                if !explicitly_unchecked || remembered == Some(false) {
+                    continue;
                 }
                 if let Some(removal) =
                     platform::plan_owned_shortcut_removal(&paths.root, shortcut, &receipt.version)?
@@ -1109,6 +1130,7 @@ fn install_inner(
                     sink.emit(InstallEvent::Log { level: "warning".into(), message: format!("The unchecked shortcut '{}' is customized or belongs to another app and was left untouched.", shortcut.name) });
                 }
             }
+            manual_observed_choices = Some(observed);
         }
         if receipt.version > loaded.manifest.package.version {
             return Err(Error::Validation("A newer version is already installed. Use the explicit rollback function instead of downgrading with Setup.".into()));
@@ -1278,13 +1300,18 @@ fn install_inner(
             was_running,
         ));
     }
-    let shortcut_choices = effective_shortcut_choices(
-        &loaded.manifest,
-        &request.shortcuts,
+    let remembered_choices = manual_observed_choices.as_ref().or_else(|| {
         previous_receipt
             .as_ref()
-            .and_then(|receipt| receipt.shortcut_choices.as_ref()),
-    );
+            .and_then(|receipt| receipt.shortcut_choices.as_ref())
+    });
+    let chosen = if desktop_manual && progress.is_none() && remembered_choices.is_some() {
+        explicit_desktop_shortcut_choices(&request)
+    } else {
+        request.shortcuts.clone()
+    };
+    let shortcut_choices =
+        effective_shortcut_choices(&loaded.manifest, &chosen, remembered_choices);
     let shortcuts = selected_shortcuts(
         &loaded.manifest,
         &runtime_context.evaluation,
@@ -1906,6 +1933,18 @@ fn apply_integrations(
 /// shortcuts on a known upgrade are opt-in: a new startup entry must not be
 /// silently enabled by a publisher's changed default. Old callers using name
 /// keys still work; the location-qualified key takes precedence.
+fn reviewed_shortcut_choice(actual: Result<bool>, remembered: Option<bool>) -> bool {
+    actual.unwrap_or_else(|_| remembered.unwrap_or(false))
+}
+
+fn explicit_desktop_shortcut_choices(request: &InstallRequest) -> BTreeMap<String, bool> {
+    request
+        .shortcuts
+        .iter()
+        .filter(|(key, _)| request.explicit_shortcut_changes.contains(*key))
+        .map(|(key, value)| (key.clone(), *value))
+        .collect()
+}
 fn effective_shortcut_choices(
     manifest: &PackageManifest,
     requested: &BTreeMap<String, bool>,
@@ -3554,6 +3593,57 @@ mod recovery_eligibility_tests {
         ));
         fs::create_dir(&path).unwrap();
         path
+    }
+    #[test]
+    fn review_keeps_known_independent_choices_and_only_accepts_touched_overrides() {
+        use appwrap_core::manifest::ManifestFormat;
+        let mut manifest = PackageManifest::parse(
+            include_str!("../../../ui/examples/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        manifest.install.shortcuts = vec![
+            serde_json::from_value(serde_json::json!({"name":"Shared", "target":"{app}/App.exe", "location":"desktop", "default_enabled":true})).unwrap(),
+            serde_json::from_value(serde_json::json!({"name":"Shared", "target":"{app}/App.exe", "location":"startup", "default_enabled":false})).unwrap(),
+        ];
+        let observed = BTreeMap::from([
+            (
+                "desktop:Shared".into(),
+                reviewed_shortcut_choice(Err(Error::message("foreign link")), Some(false)),
+            ),
+            (
+                "startup:Shared".into(),
+                reviewed_shortcut_choice(Ok(true), Some(true)),
+            ),
+        ]);
+        assert!(!reviewed_shortcut_choice(
+            Err(Error::message("legacy unknown")),
+            None
+        ));
+        let mut request = InstallRequest {
+            shortcuts: BTreeMap::from([
+                ("desktop:Shared".into(), true),
+                ("startup:Shared".into(), false),
+            ]),
+            ..Default::default()
+        };
+        let untouched = effective_shortcut_choices(
+            &manifest,
+            &explicit_desktop_shortcut_choices(&request),
+            Some(&observed),
+        );
+        assert!(!untouched["desktop:Shared"]);
+        assert!(untouched["startup:Shared"]);
+        request
+            .explicit_shortcut_changes
+            .insert("startup:Shared".into());
+        let changed = effective_shortcut_choices(
+            &manifest,
+            &explicit_desktop_shortcut_choices(&request),
+            Some(&observed),
+        );
+        assert!(!changed["desktop:Shared"]);
+        assert!(!changed["startup:Shared"]);
     }
     #[test]
     fn shortcut_choices_keep_independent_desktop_and_login_preferences() {

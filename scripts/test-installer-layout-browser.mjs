@@ -156,6 +156,7 @@ try {
     assert.equal(await page.locator(exit).isDisabled(), true);
     const call = await page.evaluate(() => testCalls.find(([command]) => command === 'start_install')[1]);
     assert.equal(call.request.shortcuts['startup:Start TrayPad at login'], true);
+    assert.deepEqual(call.request.explicitShortcutChanges, ['startup:Start TrayPad at login']);
     await page.evaluate(() => finishStub({ success: true, installedFiles: 1, installedBytes: 1 }));
     await page.getByRole('button', { name: 'Finish', exact: true }).waitFor();
     await check('finish');
@@ -184,11 +185,12 @@ try {
         ] }, components: [{ id: 'core', name: 'Core', required: true, default: true }], files: [], actions: [],
       };
       const upgradeReview = scenario === 'reviewRequired'
-        ? { status: 'reviewRequired', reason: 'Signer changed; review before installation.' }
+        ? { status: 'reviewRequired', reason: 'Signer changed; review before installation.', previous: { directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': false, 'startup:Shared': true } } }
         : { status: 'ready', previousVersion: '1.0.0', directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': true, 'startup:Shared': false } };
       globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
         testCalls.push([command, args]);
         if (command === 'start_progress_upgrade') return new Promise((resolve, reject) => { globalThis.finishUpdate = resolve; globalThis.rejectUpdate = reject; });
+        if (command === 'start_install') return { success: true, installedFiles: 1, installedBytes: 1 };
         return ({ app_mode: 'installer', system_appearance: {}, load_package: { manifest, trusted: true, trust_source: 'manifest', branding: {}, upgradeReview }, close_installer_window: {} })[command];
       } } };
     }, scenario);
@@ -198,6 +200,20 @@ try {
       await page.getByText('Signer changed; review before installation.').waitFor();
       assert.equal(await page.locator('[data-action=next]').isVisible(), true);
       assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'start_progress_upgrade')), false);
+      const primary = '#installer-step .step-actions .primary';
+      await page.locator(primary).click();
+      await page.locator(primary).click();
+      await page.locator('#shortcut-0').waitFor();
+      assert.equal(await page.locator('#shortcut-0').isChecked(), false);
+      assert.equal(await page.locator('#shortcut-1').isChecked(), true);
+      await page.locator('#shortcut-1').uncheck();
+      await page.locator(primary).click();
+      await page.locator(primary).click();
+      await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'start_install'));
+      const manual = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_install')[1].request);
+      assert.deepEqual(manual.explicitShortcutChanges, ['startup:Shared']);
+      assert.equal(manual.shortcuts['desktop:Shared'], false);
+      assert.equal(manual.shortcuts['startup:Shared'], false);
     } else {
       await page.getByRole('heading', { name: 'Updating application' }).waitFor();
       assert.equal(await page.locator('[data-action=next]').count(), 0);

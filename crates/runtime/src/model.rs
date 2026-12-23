@@ -16,6 +16,8 @@ pub struct InstallRequest {
     pub scope: Option<InstallScope>,
     pub components: Option<BTreeSet<String>>,
     pub shortcuts: BTreeMap<String, bool>,
+    /// Actual checkbox interactions in the reviewed desktop wizard. Prefilled defaults are not consent to remove a previous shortcut.
+    pub explicit_shortcut_changes: BTreeSet<String>,
     pub silent: bool,
     pub quiet: bool,
     pub update: bool,
@@ -46,6 +48,7 @@ impl Default for InstallRequest {
             scope: None,
             components: None,
             shortcuts: BTreeMap::new(),
+            explicit_shortcut_changes: BTreeSet::new(),
             silent: false,
             quiet: false,
             update: false,
