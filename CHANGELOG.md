@@ -4,6 +4,23 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.16.4] - 2026-12-23
+
+### Added
+- Allow signed per-user packages to declare one exact Win32 main-window class for automatic upgrades of applications that save and exit, or veto closure, even when hidden in the notification area.
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+- A compatible, explicitly opted-in hidden main window can now receive a graceful close request instead of timing out solely because the window is not visible. Existing visible-window policy is unchanged for packages without the declaration.
+
+### Security
+- Require the verified signed predecessor, exact main executable and current user/session, held process identity, unique unowned root window of the exact declared class, and observed exit before payload changes. Refuse uncertain or vetoed closure; never force termination.
+
 ## [1.16.3] - 2026-12-23
 
 ### Added

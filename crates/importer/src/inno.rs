@@ -1920,6 +1920,7 @@ impl Converter {
             webview2: None,
             keep_previous_versions: 3,
             retain_on_uninstall: Vec::new(),
+            upgrade_close_window_class: None,
         };
         if self.default_dir.is_none() {
             findings.push(Finding::manual(
