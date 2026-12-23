@@ -4,8 +4,20 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-22
+
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
 ### Fixed
 - Uninstall a default current-user folder with different capitalization only when Windows confirms both names refer to the same ordinary directory. Custom folders and ambiguous paths still require separate verification.
+
+### Security
 
 ## [1.16.0] - 2026-12-21
 
