@@ -82,7 +82,7 @@ fn image_end<R: Read + Seek>(reader: &mut R, len: u64) -> LayoutResult<u64> {
     let mut records = vec![0; sections * 40];
     at(reader, len, section_start, &mut records)?;
     let mut spans = Vec::with_capacity(sections);
-    for row in records.chunks_exact(40) {
+    for row in records.as_chunks::<40>().0 {
         let size = u32le(row, 16) as u64;
         if size == 0 {
             continue;
@@ -115,7 +115,7 @@ fn image_end<R: Read + Seek>(reader: &mut R, len: u64) -> LayoutResult<u64> {
     }
     if cert_offset == 0
         || cert_size < 8
-        || cert_offset % 8 != 0
+        || !cert_offset.is_multiple_of(8)
         || cert_offset < end
         || cert_offset - end > 7
     {
