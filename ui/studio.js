@@ -437,7 +437,7 @@
     const architectures = readInstall(text, 'architectures');
     $('target-architecture').value = Array.isArray(architectures) ? (architectures[0] || '') : (architectures || '');
     $('minimum-windows').value = readInstall(text, 'min_windows') || '';
-    const themeMode = readSection(text, 'theme', 'mode') || 'system';
+    const themeMode = readSection(text, 'theme', 'mode') || 'dark';
     for (const radio of document.querySelectorAll('input[name="theme-mode"]')) radio.checked = radio.value === themeMode;
     $('use-system-accent').checked = asBool(readSection(text, 'theme', 'use_system_accent'), true);
     $('branding-icon').value = readSection(text, 'branding', 'icon') || '';
@@ -1286,7 +1286,8 @@
     ];
     const selected = screens.find(([id]) => id === initialPage) || screens[0];
     const screenButtons = screens.map(([id, label], index) => `<button type="button" data-journey="${id}" ${id === selected[0] ? 'class="active" aria-current="step"' : ''}>${index + 1}. ${label}</button>`).join('');
-    openModal('Setup preview', `<div class="journey-layout"><nav class="journey-nav" aria-label="Preview screens">${screenButtons}</nav><div id="journey-screen" class="journey-screen" aria-live="polite">${selected[2]}</div></div><p id="journey-note" class="help">Simulated layout. No files or Windows settings are changed. Conditions are evaluated on the target PC.</p>`, 'preview-modal', trigger);
+    const previewTheme = window.AppWrapTheme.installerTheme(manifest.theme);
+    openModal('Setup preview', `<div class="journey-layout" data-installer-style="${previewTheme.style}" data-preview-color="${previewTheme.color}"><nav class="journey-nav" aria-label="Preview screens">${screenButtons}</nav><div id="journey-screen" class="journey-screen" aria-live="polite">${selected[2]}</div></div><p id="journey-note" class="help">Simulated layout. No files or Windows settings are changed. Conditions are evaluated on the target PC.</p>`, 'preview-modal', trigger);
     const buttons = [...$('modal-root').querySelectorAll('[data-journey]')];
     for (const button of buttons) button.addEventListener('click', () => {
       for (const node of buttons) {

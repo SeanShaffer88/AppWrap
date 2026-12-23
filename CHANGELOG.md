@@ -4,6 +4,26 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.16.4] - 2026-12-23
+
+### Added
+- Allow signed per-user packages to explicitly declare one exact Win32 main-window class for graceful automatic upgrades, including apps hidden in the notification area.
+
+### Changed
+- Use a minimal neutral dark generated installer by default. Explicit legacy theme names, light or system mode, and package branding remain supported.
+- Batch read-only verification of previous shortcut selections without changing any shortcut mutation, ownership decision, rollback or individual reviewed choice checks.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+- Keep Setup hidden until its selected installer view is prepared. Do not flash the Studio authoring interface or begin automatic installation before presenting progress.
+- Report startup failure without falling back to the authoring interface.
+
+### Security
+- The optional hidden-window close contract requires the verified same signed owned predecessor, exact current-user executable and held process identity, unique unowned top-level window of the declared class, and proof of graceful exit before writes. Refuse ambiguous windows or failure to exit without force termination.
+
 ## [1.16.3] - 2026-12-23
 
 ### Added

@@ -799,6 +799,71 @@ pub(crate) fn installed_shortcut_choice(
     Ok(true)
 }
 
+/// Collect the same read-only choice proof for existing prior shortcuts in
+/// one helper invocation. Missing links remain false and any malformed or
+/// failed result refuses automatic update, just like the individual check.
+pub(crate) fn installed_shortcut_choices(
+    root: &Path,
+    shortcuts: &[ShortcutDefinition],
+    version: &Version,
+) -> Result<std::collections::BTreeMap<String, bool>> {
+    let mut choices = std::collections::BTreeMap::new();
+    let mut existing = Vec::new();
+    let mut requests = Vec::new();
+    for shortcut in shortcuts {
+        let path = shortcut_path(shortcut, InstallScope::PerUser)?;
+        if shortcut_metadata(&path)?.is_none() {
+            choices.insert(shortcut.choice_key(), false);
+            continue;
+        }
+        let target = shortcut_local_path(&resolve_target(
+            root,
+            &shortcut.target,
+            version,
+            architecture(),
+        )?)?;
+        requests.push(serde_json::json!({
+            "path": &path, "target": &target, "arguments": &shortcut.arguments,
+        }));
+        existing.push(shortcut);
+    }
+    for (shortcut, verified) in existing.into_iter().zip(read_shortcut_choices(&requests)?) {
+        if !verified {
+            return Err(Error::Validation(format!(
+                "The existing shortcut '{}' could not be verified. It was not changed.",
+                shortcut.name
+            )));
+        }
+        choices.insert(shortcut.choice_key(), true);
+    }
+    Ok(choices)
+}
+
+fn read_shortcut_choices(requests: &[serde_json::Value]) -> Result<Vec<bool>> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let request = hex::encode(serde_json::to_vec(
+        &serde_json::json!({"choices": requests}),
+    )?);
+    let result = run_powershell_text(
+        include_str!("read-shortcut-choice.ps1"),
+        &[request],
+        Duration::from_secs(30),
+    )?;
+    let choices: Vec<bool> = serde_json::from_str(result.stdout.trim()).map_err(|_| {
+        Error::Validation(
+            "The existing shortcuts could not be verified. They were not changed.".into(),
+        )
+    })?;
+    if !result.status.success() || choices.len() != requests.len() {
+        return Err(Error::Validation(
+            "The existing shortcuts could not be verified. They were not changed.".into(),
+        ));
+    }
+    Ok(choices)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ShortcutIdentity {
     volume: u32,
@@ -2052,9 +2117,127 @@ fn scan_upgrade_processes(target: &Path) -> Result<Vec<UpgradeProcess>> {
     Ok(result)
 }
 
+/// The signed opt-in is a narrow window-class contract, not a request to
+/// broadcast WM_CLOSE to hidden helper windows. Enumerate first and require
+/// precisely one matching unowned top-level window for each live held process.
+fn matches_upgrade_close_window(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    pid: u32,
+    class: &[u16],
+) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetClassNameW, GetWindow, GetWindowThreadProcessId, IsWindow, GA_ROOT,
+        GW_OWNER,
+    };
+    let mut observed = 0u32;
+    let mut name = [0u16; 256];
+    unsafe {
+        if IsWindow(hwnd) == 0
+            || GetWindowThreadProcessId(hwnd, &mut observed) == 0
+            || observed != pid
+            || GetAncestor(hwnd, GA_ROOT) != hwnd
+            || !GetWindow(hwnd, GW_OWNER).is_null()
+        {
+            return false;
+        }
+        let len = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+        len > 0 && &name[..len as usize] == class
+    }
+}
+
+struct UpgradeWindowCandidates {
+    pids: std::collections::HashSet<u32>,
+    class: Vec<u16>,
+    found: Vec<(u32, windows_sys::Win32::Foundation::HWND)>,
+}
+
+unsafe extern "system" fn collect_upgrade_close_window(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::BOOL {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let context = &mut *(lparam as *mut UpgradeWindowCandidates);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if context.pids.contains(&pid) && matches_upgrade_close_window(hwnd, pid, &context.class) {
+        context.found.push((pid, hwnd));
+    }
+    1
+}
+
+fn collect_upgrade_close_windows(pids: &[u32], class: &str) -> Result<UpgradeWindowCandidates> {
+    use windows_sys::Win32::Foundation::LPARAM;
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
+    let mut context = UpgradeWindowCandidates {
+        pids: pids.iter().copied().collect(),
+        class: class.encode_utf16().collect(),
+        found: Vec::new(),
+    };
+    if unsafe {
+        EnumWindows(
+            Some(collect_upgrade_close_window),
+            &mut context as *mut _ as LPARAM,
+        )
+    } == 0
+    {
+        return Err(Error::message(
+            "Could not inspect the application's declared main window. Close it before updating.",
+        ));
+    }
+    Ok(context)
+}
+
+fn request_declared_upgrade_close(processes: &[UpgradeProcess], class: &str) -> Result<()> {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let pids = processes
+        .iter()
+        .map(|process| process.pid)
+        .collect::<Vec<_>>();
+    let candidates = collect_upgrade_close_windows(&pids, class)?;
+    let mut selected = Vec::new();
+    for process in processes {
+        match unsafe { WaitForSingleObject(process.handle, 0) } {
+            WAIT_OBJECT_0 => continue,
+            WAIT_TIMEOUT => {}
+            _ => return Err(Error::message(
+                "Could not confirm application identity before closing. Close it before updating.",
+            )),
+        }
+        let mut matching = candidates
+            .found
+            .iter()
+            .filter(|(pid, _)| *pid == process.pid);
+        let (_, hwnd) = matching.next().ok_or_else(|| Error::message("The application's declared main window could not be found. Save and close it before updating. No installation files were changed."))?;
+        if matching.next().is_some() {
+            return Err(Error::message("The application's declared main window is ambiguous. Save and close it before updating. No installation files were changed."));
+        }
+        selected.push((process, *hwnd));
+    }
+    // Only after every still-live process has an unambiguous candidate, post
+    // WM_CLOSE. Re-prove each root, class and held process directly at posting.
+    for (process, hwnd) in selected {
+        match unsafe { WaitForSingleObject(process.handle, 0) } {
+            WAIT_OBJECT_0 => continue,
+            WAIT_TIMEOUT => {},
+            _ => return Err(Error::message("Could not confirm application identity before closing. No installation files were changed.")),
+        }
+        if !matches_upgrade_close_window(hwnd, process.pid, &candidates.class)
+            || unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } == 0
+        {
+            return Err(Error::message("Could not request graceful closure of the declared main window. Some windows may have closed; save and close the application before updating. No installation files were changed."));
+        }
+    }
+    Ok(())
+}
+
 /// Stop only the previously signed main entry point, exact image, current
 /// user and session. Refuse on a nonresponsive app; never forcibly terminate.
-pub(crate) fn stop_current_user_for_upgrade(target: &Path) -> Result<bool> {
+pub(crate) fn stop_current_user_for_upgrade(
+    target: &Path,
+    declared_window_class: Option<&str>,
+) -> Result<bool> {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
     let processes = scan_upgrade_processes(target)?;
@@ -2065,7 +2248,11 @@ pub(crate) fn stop_current_user_for_upgrade(target: &Path) -> Result<bool> {
         .iter()
         .map(|process| process.pid)
         .collect::<Vec<_>>();
-    request_graceful_close(&pids);
+    if let Some(class) = declared_window_class {
+        request_declared_upgrade_close(&processes, class)?;
+    } else {
+        request_graceful_close(&pids);
+    }
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let mut all_exited = true;
@@ -2519,6 +2706,142 @@ mod tests {
         fs::remove_file(&target).unwrap();
         fs::remove_dir(&directory).unwrap();
         assert!(observed.unwrap().is_empty());
+    }
+
+    #[test]
+    fn declared_upgrade_close_enumerates_unique_hidden_unowned_class() {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_POPUP,
+        };
+        // Use a built-in Win32 class and only hidden test windows, so no
+        // installed process or actual user's desktop window is signalled.
+        struct FixtureWindow(HWND);
+        impl Drop for FixtureWindow {
+            fn drop(&mut self) {
+                unsafe {
+                    DestroyWindow(self.0);
+                }
+            }
+        }
+        let create = |name: &str, owner: HWND| {
+            let class: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let caption: Vec<u16> = "AppWrap synthetic hidden close test"
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    caption.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    100,
+                    100,
+                    owner,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            FixtureWindow(hwnd)
+        };
+        let root = create("Static", std::ptr::null_mut());
+        let owned = create("Static", root.0);
+        let unrelated = create("Button", std::ptr::null_mut());
+        let pid = std::process::id();
+        let class: Vec<u16> = "Static".encode_utf16().collect();
+        assert!(matches_upgrade_close_window(root.0, pid, &class));
+        assert!(!matches_upgrade_close_window(owned.0, pid, &class));
+        assert!(!matches_upgrade_close_window(unrelated.0, pid, &class));
+        assert!(!matches_upgrade_close_window(root.0, 0, &class));
+        let candidates = collect_upgrade_close_windows(&[pid], "Static").unwrap();
+        assert_eq!(candidates.found, vec![(pid, root.0)]);
+        let ambiguous = create("Static", std::ptr::null_mut());
+        let candidates = collect_upgrade_close_windows(&[pid], "Static").unwrap();
+        assert_eq!(candidates.found.len(), 2);
+        assert!(candidates.found.contains(&(pid, ambiguous.0)));
+        assert!(collect_upgrade_close_windows(&[pid], "StaticWrong")
+            .unwrap()
+            .found
+            .is_empty());
+    }
+
+    #[test]
+    fn batched_shortcut_reads_preserve_individual_choices_and_link_bytes() {
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-choice-batch-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let target = directory.join("Fixture.exe");
+        fs::copy(std::env::current_exe().unwrap(), &target).unwrap();
+        let mut requests = Vec::new();
+        let mut links = Vec::new();
+        for slot in 0..3 {
+            let link = directory.join(format!("{slot}.lnk"));
+            let arguments = format!("literal '{slot}' $(not-run)");
+            let request = hex::encode(
+                serde_json::to_vec(&serde_json::json!({
+                    "pending": &link, "target": &target, "arguments": &arguments,
+                    "working_dir": &directory, "icon": &target,
+                }))
+                .unwrap(),
+            );
+            let created = run_powershell_text(
+                include_str!("write-shortcut.ps1"),
+                &[request],
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            assert!(created.status.success(), "{}", created.stderr);
+            let request =
+                serde_json::json!({"path": &link, "target": &target, "arguments": &arguments});
+            let single = run_powershell_text(
+                include_str!("read-shortcut-choice.ps1"),
+                &[hex::encode(serde_json::to_vec(&request).unwrap())],
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            assert!(single.status.success() && single.stdout.trim() == "verified");
+            requests.push(request);
+            links.push((link.clone(), fs::read(&link).unwrap()));
+        }
+        assert_eq!(
+            read_shortcut_choices(&requests).unwrap(),
+            [true, true, true]
+        );
+        assert_eq!(read_shortcut_choices(&requests[..1]).unwrap(), [true]);
+        assert!(read_shortcut_choices(&[]).unwrap().is_empty());
+        requests[1]["arguments"] = serde_json::json!("different arguments");
+        requests[2]["target"] = serde_json::json!(directory.join("different.exe"));
+        let observed = read_shortcut_choices(&requests).unwrap();
+        assert_eq!(observed, [true, false, false]);
+        for (request, batch) in requests.iter().zip(observed) {
+            let single = run_powershell_text(
+                include_str!("read-shortcut-choice.ps1"),
+                &[hex::encode(serde_json::to_vec(&request).unwrap())],
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            assert_eq!(
+                single.status.success() && single.stdout.trim() == "verified",
+                batch
+            );
+        }
+        for (link, bytes) in links {
+            assert_eq!(fs::read(&link).unwrap(), bytes);
+            fs::remove_file(link).unwrap();
+        }
+        fs::remove_file(target).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]

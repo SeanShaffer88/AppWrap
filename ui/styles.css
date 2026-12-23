@@ -1,4 +1,7 @@
 /* AppWrap desktop layout; colors and material tokens live in house-theme.css. */
+/* Keep the authoring scaffold hidden during asynchronous mode discovery. */
+body[data-mode="boot"] .app-shell { visibility: hidden; }
+
 :root { --ui-font: "Segoe UI Semibold", "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif; }
 
 /* Base reset — the classic shell assumes no browser defaults */
@@ -1089,3 +1092,58 @@ body[data-progress-upgrade="true"] .installer-view { grid-template-columns: minm
 body[data-progress-upgrade="true"] .installer-sidebar { display: none; }
 body[data-progress-upgrade="true"] .installer-banner { display: none; }
 body[data-progress-upgrade="true"] .installer-step .step-actions { display: none; }
+
+/* Generated Setup's minimal theme is intentionally separate from Studio.
+   The preview shares the tokens without switching Studio's own color mode. */
+body[data-mode="installer"][data-installer-style="minimal"],
+.journey-layout[data-installer-style="minimal"] {
+  --bg: #f4f4f5; --bg-2: #e4e4e7; --face: #e4e4e7; --face-2: #f4f4f5;
+  --panel: #ffffff; --panel-2: #f4f4f5; --panel-3: #e4e4e7;
+  --sunken: #ffffff; --sunken-2: #f4f4f5;
+  --border: #a1a1aa; --border-strong: #71717a; --border-input: #71717a;
+  --text: #18181b; --text-muted: #41414a; --text-faint: #52525b;
+  --amber: #34343b; --amber-hover: #24242a; --amber-soft: #e4e4e7;
+  --amber-faint: #f4f4f5; --amber-text: #ffffff;
+  --primary-edge: #52525b; --focus: #18181b;
+  --control-top: var(--panel-2); --primary-top: #34343b;
+  --chrome-gradient: var(--face); --control-gradient: var(--control-top);
+  --primary-gradient: var(--primary-top);
+  --accent: var(--system-accent, var(--amber)); --accent-button: var(--amber);
+  --teal: #166534; --teal-soft: #e7f4e9; --danger: #991b1b; --danger-soft: #fee2e2;
+  --warning: #854d0e; --warning-soft: #fef3c7; --info: #41414a; --info-soft: #e4e4e7;
+  --edge-glint: transparent; --shadow: none; --elevation: none; --recess: none;
+  --terminal: var(--sunken); --terminal-text: var(--text);
+  --row-selected: var(--panel-3); --row-selected-strong: var(--amber);
+  --selection-text: var(--text);
+  background: var(--panel); color: var(--text); color-scheme: light;
+}
+:root[data-color-mode="dark"] body[data-mode="installer"][data-installer-style="minimal"],
+.journey-layout[data-installer-style="minimal"][data-preview-color="dark"] {
+  --bg: #09090b; --bg-2: #18181b; --face: #18181b; --face-2: #27272a;
+  --panel: #18181b; --panel-2: #27272a; --panel-3: #34343a;
+  --sunken: #09090b; --sunken-2: #18181b;
+  --border: #52525b; --border-strong: #a1a1aa; --border-input: #a1a1aa;
+  --text: #ffffff; --text-muted: #e4e4e7; --text-faint: #d4d4d8;
+  --amber: #d4d4d8; --amber-hover: #ffffff; --amber-soft: #34343a;
+  --amber-faint: #27272a; --amber-text: #ffffff;
+  --primary-edge: #a1a1aa; --focus: #ffffff;
+  --control-top: #27272a; --primary-top: #52525b;
+  --teal: #a7e7b7; --teal-soft: #203b2c; --danger: #fecaca; --danger-soft: #482323;
+  --warning: #fde68a; --warning-soft: #40341c; --info: #e4e4e7; --info-soft: #34343a;
+  color-scheme: dark;
+}
+body[data-mode="installer"][data-installer-style="minimal"] .installer-sidebar {
+  background: var(--panel-2); color: var(--text);
+}
+body[data-mode="installer"][data-installer-style="minimal"] #installer-version,
+body[data-mode="installer"][data-installer-style="minimal"] .trust-card {
+  color: var(--text-muted);
+}
+body[data-mode="installer"][data-installer-style="minimal"] .trust-card {
+  background: var(--sunken); border-color: var(--border-strong);
+}
+body[data-mode="installer"][data-installer-style="minimal"] .trust-card.trusted { border-left-color: var(--teal); }
+body[data-mode="installer"][data-installer-style="minimal"] .trust-card.untrusted { border-left-color: var(--danger); }
+body[data-mode="installer"][data-installer-style="minimal"] .installer-brand img,
+body[data-mode="installer"][data-installer-style="minimal"] .installer-view { box-shadow: none; }
+.journey-layout[data-installer-style="minimal"] .journey-screen { background: var(--panel); color: var(--text); }

@@ -1,7 +1,7 @@
 /* AppWrap house palette: painted metal, clear edges, and recessed fields.
    Studio and generated Setup use the existing token API. The opt-in
    Uninstaller takes the same tokens without importing the Studio layout. */
-:root {
+:root, .journey-layout[data-installer-style="legacy"][data-preview-color="light"] {
   color-scheme: light;
   --bg: #e8eef4;
   --bg-2: #d5e1eb;
@@ -80,7 +80,7 @@
   --shadow-legacy: #24384d40;
 }
 
-:root[data-color-mode="dark"] {
+:root[data-color-mode="dark"], .journey-layout[data-installer-style="legacy"][data-preview-color="dark"] {
   color-scheme: dark;
   --bg: #18232d;
   --bg-2: #293b4a;

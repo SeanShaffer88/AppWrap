@@ -374,9 +374,26 @@ async function loadFile(id) {
   return { name: file.name, text: await file.text() };
 }
 
+// Native startup begins hidden. Prepare the correct native bounds, let DOM
+// style/layout reflect the selected mode, then reveal once. A hidden WebView
+// may throttle animation frames, so use a bounded timer as the alternative.
+let startupPresented = false;
+async function presentStartup(route) {
+  if (!globalThis.__TAURI__?.core?.invoke) { startupPresented = true; return; }
+  await invoke('prepare_startup_window', { route });
+  await new Promise(resolve => {
+    let frame;
+    const timer = setTimeout(() => { if (frame != null) cancelAnimationFrame(frame); resolve(); }, 80);
+    frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+  });
+  void document.body.offsetHeight;
+  await invoke('reveal_startup_window', { route });
+  startupPresented = true;
+}
+
 async function showCompiler() {
   restoreTheme();
-  void applySystemAppearance();
+  await applySystemAppearance();
   document.body.dataset.mode = 'compiler';
   $('compiler-view').hidden = false;
   $('installer-view').hidden = true;
@@ -391,6 +408,8 @@ async function showCompiler() {
   }
   syncVisualFromEditor();
   window.AppWrapStudio?.init();
+  if (!window.AppWrapUnified?.mounted || $('unified-workspace').hidden) throw new Error('Studio workspace did not initialize.');
+  await presentStartup('studio');
   void validateManifest(true).catch(() => {});
   void window.AppWrapProject?.checkRecovery();
 }
@@ -405,10 +424,11 @@ async function showInstaller(pkg) {
   $('installer-view').hidden = false;
   const manifest = pkg.manifest;
   // Local Studio overrides do not travel into a generated package window.
-  // Keep legacy theme names and asset settings as metadata.
   resetBuiltInAppearance();
-  window.AppWrapTheme?.setMode(manifest.theme?.mode);
-  if (manifest.theme?.use_system_accent !== false) void applySystemAppearance();
+  const theme = window.AppWrapTheme.installerTheme(manifest.theme);
+  document.body.dataset.installerStyle = theme.style;
+  window.AppWrapTheme?.setMode(theme.mode);
+  if (manifest.theme?.use_system_accent !== false) await applySystemAppearance();
   $('installer-name').textContent = manifest.package.name;
   $('installer-version').textContent = manifest.package.version;
   $('installer-title').textContent = manifest.package.name;
@@ -444,6 +464,7 @@ async function showInstaller(pkg) {
   setStep('welcome');
   await loadBranding(pkg.branding);
   if (pkg.upgradeReview?.status === 'ready') await beginProgressUpgrade(pkg.upgradeReview);
+  else await presentStartup('welcome');
 }
 
 function updateInstallerTrustCard() {
@@ -503,9 +524,17 @@ async function loadBranding(preloaded = {}) {
   for (const [key, id] of [['icon', 'installer-icon'], ['banner', 'installer-banner']]) {
     try {
       const asset = preloaded[key] || await invoke('read_asset', { name: key });
-      if (key === 'icon') $(id).src = `data:${asset.mime};base64,${asset.dataBase64}`;
-      else if (asset.dataBase64) {
-        $(id).style.backgroundImage = `linear-gradient(90deg, rgb(0 0 0 / 35%), transparent), url("data:${asset.mime};base64,${asset.dataBase64}")`;
+      if (!asset?.dataBase64) continue;
+      const source = `data:${asset.mime};base64,${asset.dataBase64}`;
+      // Decode optional art before adding it to the startup presentation. If it
+      // is invalid, keep the existing built-in icon/banner rather than flash it.
+      const image = new Image();
+      image.src = source;
+      await image.decode();
+      if (key === 'icon') $(id).src = source;
+      else {
+        $(id).style.backgroundImage = document.body.dataset.installerStyle === "minimal"
+          ? `url("${source}")` : `linear-gradient(90deg, rgb(0 0 0 / 35%), transparent), url("${source}")`;
         $(id).classList.add('has-art');
       }
     } catch { /* branding is optional */ }
@@ -714,6 +743,9 @@ async function beginProgressUpgrade(review) {
   state.request.noLaunch = true;
   setStep('progress');
   setBusy(true, 'Updating.');
+  // Present the fully rendered compact progress screen before the transaction.
+  // Startup reveal failure goes to the native startup error, never an install.
+  await presentStartup('progress');
   let success = false;
   try {
     // No request, trust key, scope or path from the DOM authorizes this action.
@@ -1169,16 +1201,25 @@ async function boot() {
   $('verbose-log').addEventListener('change', () => { state.verbose = $('verbose-log').checked; if (state.verbose && !$('log-output').textContent) $('log-output').textContent = 'Verbose logging enabled.\n'; });
   const listen = globalThis.__TAURI__?.event?.listen;
   if (listen) await listen('install://event', (event) => updateHealth(event.payload));
-  try {
-    const mode = await invoke('app_mode');
-    if (mode === 'installer') await showInstaller(await invoke('load_package'));
-    else await showCompiler();
-  } catch (error) {
-    state.manifest = { files: [], components: [], actions: [] };
-    await showCompiler();
-    toast(errorMessage(error), true);
-  }
+  // A browser-only development preview has no native executable to classify.
+  if (!globalThis.__TAURI__?.core?.invoke) { await showCompiler(); return; }
+  const mode = await invoke('app_mode');
+  if (mode === 'installer') await showInstaller(await invoke('load_package'));
+  else if (mode === 'compiler') await showCompiler();
+  else throw new Error('Unknown AppWrap executable mode.');
 }
 
 initWindowChrome();
-boot().catch((error) => { console.error(error); toast(errorMessage(error), true); });
+boot().catch(async (error) => {
+  console.error(error);
+  if (startupPresented) { toast(errorMessage(error), true); return; }
+  // Classifying/loading a package is not permission to show Studio. A failed
+  // startup stays hidden and the native error closes it without any writes.
+  document.body.dataset.mode = 'boot';
+  if (globalThis.__TAURI__?.core?.invoke) {
+    try { await invoke('startup_failed', { reason: errorMessage(error) }); }
+    catch (failure) { console.error(failure); } // Native watchdog is the fallback.
+  } else {
+    toast(errorMessage(error), true);
+  }
+});

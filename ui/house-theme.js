@@ -15,5 +15,10 @@
 
   dark.addEventListener('change', apply);
   apply();
-  window.AppWrapTheme = Object.freeze({ setMode });
+  function installerTheme(theme) {
+    const style = !theme?.name || theme.name === 'minimal' ? 'minimal' : 'legacy';
+    const mode = ['dark', 'light', 'system'].includes(theme?.mode) ? theme.mode : (style === 'minimal' ? 'dark' : 'system');
+    return { style, mode, color: mode === 'system' ? (dark.matches ? 'dark' : 'light') : mode };
+  }
+  window.AppWrapTheme = Object.freeze({ setMode, installerTheme });
 })();
