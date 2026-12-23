@@ -230,7 +230,10 @@ arguments = "--tray"
     assert!(previous_supports_hidden_restart(&prior, "--tray"));
 }
 
-fn upgrade_restart_args(state: platform::UpgradeAppState, flag: Option<&str>) -> Result<Vec<String>> {
+fn upgrade_restart_args(
+    state: platform::UpgradeAppState,
+    flag: Option<&str>,
+) -> Result<Vec<String>> {
     if state == platform::UpgradeAppState::Hidden {
         flag.map(|flag| vec![flag.to_owned()])
             .ok_or_else(|| preparation_error("hidden restart state has no signed launch flag"))
@@ -242,11 +245,20 @@ fn upgrade_restart_args(state: platform::UpgradeAppState, flag: Option<&str>) ->
 #[test]
 fn upgrade_restart_args_only_for_hidden_declared_contract() {
     use platform::UpgradeAppState::*;
-    assert_eq!(upgrade_restart_args(Hidden, Some("--tray")).unwrap(), vec!["--tray".to_owned()]);
+    assert_eq!(
+        upgrade_restart_args(Hidden, Some("--tray")).unwrap(),
+        vec!["--tray".to_owned()]
+    );
     assert!(upgrade_restart_args(Hidden, None).is_err());
-    assert!(upgrade_restart_args(VisibleOrLegacy, Some("--tray")).unwrap().is_empty());
-    assert!(upgrade_restart_args(NotRunning, Some("--tray")).unwrap().is_empty());
-    assert!(upgrade_restart_args(VisibleOrLegacy, None).unwrap().is_empty());
+    assert!(upgrade_restart_args(VisibleOrLegacy, Some("--tray"))
+        .unwrap()
+        .is_empty());
+    assert!(upgrade_restart_args(NotRunning, Some("--tray"))
+        .unwrap()
+        .is_empty());
+    assert!(upgrade_restart_args(VisibleOrLegacy, None)
+        .unwrap()
+        .is_empty());
 }
 
 fn update_error_after_close(error: Error, was_running: bool) -> Error {
@@ -522,7 +534,9 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         // target/flag is sufficient for older compatible packages, not a registry
         // shortcut or an observed command line.
         if !previous_supports_hidden_restart(old, flag) {
-            return Err(preparation_error("the predecessor has no matching signed hidden-start contract"));
+            return Err(preparation_error(
+                "the predecessor has no matching signed hidden-start contract",
+            ));
         }
     }
     if let Some(executable) = &previous_main {
@@ -1262,7 +1276,8 @@ fn install_inner(
     let restart_args = upgrade_restart_args(
         previous_state,
         progress.and_then(|contract| contract.hidden_restart_flag.as_deref()),
-    ).map_err(|error| update_error_after_close(error, was_running))?;
+    )
+    .map_err(|error| update_error_after_close(error, was_running))?;
     let initial_transaction = (|| -> Result<()> {
         if (root_backup.is_some() || backup_version.is_some()) && progress.is_none() {
             if desktop_manual && !dry_run {

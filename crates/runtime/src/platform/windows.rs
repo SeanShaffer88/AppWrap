@@ -2124,7 +2124,9 @@ fn collect_upgrade_close_windows(pids: &[u32], class: &str) -> Result<UpgradeWin
 
 fn all_upgrade_roots_hidden(states: impl IntoIterator<Item = bool>) -> Result<bool> {
     let mut states = states.into_iter();
-    let Some(first) = states.next() else { return Ok(false); };
+    let Some(first) = states.next() else {
+        return Ok(false);
+    };
     if states.any(|hidden| hidden != first) {
         return Err(Error::message("The application has both visible and hidden main windows. Close it before updating. No installation files were changed."));
     }
@@ -2141,7 +2143,9 @@ fn upgrade_hidden_roots_require_uniform_observed_visibility() {
 }
 
 fn request_declared_upgrade_close(
-    processes: &[UpgradeProcess], class: &str, track_visibility: bool,
+    processes: &[UpgradeProcess],
+    class: &str,
+    track_visibility: bool,
 ) -> Result<UpgradeAppState> {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
@@ -2168,7 +2172,11 @@ fn request_declared_upgrade_close(
         if matching.next().is_some() {
             return Err(Error::message("The application's declared main window is ambiguous. Save and close it before updating. No installation files were changed."));
         }
-        selected.push((process, *hwnd, track_visibility && unsafe { IsWindowVisible(*hwnd) == 0 }));
+        selected.push((
+            process,
+            *hwnd,
+            track_visibility && unsafe { IsWindowVisible(*hwnd) == 0 },
+        ));
     }
     let hidden = if track_visibility {
         all_upgrade_roots_hidden(selected.iter().map(|(_, _, hidden)| *hidden))?
@@ -2194,10 +2202,18 @@ fn request_declared_upgrade_close(
     }
     // If the user closed every selected root before a message was posted,
     // do not reopen a naturally closed app. Legacy callers keep prior behavior.
-    Ok(upgrade_close_state(track_visibility, close_requested, hidden))
+    Ok(upgrade_close_state(
+        track_visibility,
+        close_requested,
+        hidden,
+    ))
 }
 
-fn upgrade_close_state(track_visibility: bool, close_requested: bool, hidden: bool) -> UpgradeAppState {
+fn upgrade_close_state(
+    track_visibility: bool,
+    close_requested: bool,
+    hidden: bool,
+) -> UpgradeAppState {
     if !track_visibility {
         UpgradeAppState::VisibleOrLegacy
     } else if !close_requested {
@@ -2236,7 +2252,9 @@ pub(crate) fn stop_current_user_for_upgrade(
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
     if track_visibility && declared_window_class.is_none() {
-        return Err(Error::message("Hidden restart requires a declared main window. No installation files were changed."));
+        return Err(Error::message(
+            "Hidden restart requires a declared main window. No installation files were changed.",
+        ));
     }
     let processes = scan_upgrade_processes(target)?;
     if processes.is_empty() {
