@@ -16,6 +16,8 @@ pub struct InstallRequest {
     pub scope: Option<InstallScope>,
     pub components: Option<BTreeSet<String>>,
     pub shortcuts: BTreeMap<String, bool>,
+    /// Actual checkbox interactions in the reviewed desktop wizard. Prefilled defaults are not consent to remove a previous shortcut.
+    pub explicit_shortcut_changes: BTreeSet<String>,
     pub silent: bool,
     pub quiet: bool,
     pub update: bool,
@@ -46,6 +48,7 @@ impl Default for InstallRequest {
             scope: None,
             components: None,
             shortcuts: BTreeMap::new(),
+            explicit_shortcut_changes: BTreeSet::new(),
             silent: false,
             quiet: false,
             update: false,
@@ -122,6 +125,12 @@ pub struct InstallSummary {
     pub profile: ProfileReport,
     pub preview: Option<PreviewResult>,
     pub health: HealthSnapshot,
+    /// A successful progress-only update restores the previously running app,
+    /// never a generic unsaved memory or command-line snapshot.
+    #[serde(default)]
+    pub restarted_previous_instance: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

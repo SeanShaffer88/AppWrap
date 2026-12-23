@@ -155,12 +155,97 @@ try {
     await check('progress', false);
     assert.equal(await page.locator(exit).isDisabled(), true);
     const call = await page.evaluate(() => testCalls.find(([command]) => command === 'start_install')[1]);
-    assert.equal(call.request.shortcuts['Start TrayPad at login'], true);
+    assert.equal(call.request.shortcuts['startup:Start TrayPad at login'], true);
+    assert.deepEqual(call.request.explicitShortcutChanges, ['startup:Start TrayPad at login']);
     await page.evaluate(() => finishStub({ success: true, installedFiles: 1, installedBytes: 1 }));
     await page.getByRole('button', { name: 'Finish', exact: true }).waitFor();
     await check('finish');
     assert.equal(await page.locator(exit).isEnabled(), true);
     await context.close();
     console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (tall ? 'long package' : 'TrayPad'));
+  }
+  for (const scenario of ['ready', 'refused', 'reviewRequired']) {
+    const context = await browser.newContext({ viewport: { width: 500, height: 281 } });
+    await context.route('**/*', async (route) => {
+      try {
+        const url = new URL(route.request().url());
+        assert.equal(url.origin, origin);
+        const file = path.resolve(ui, '.' + decodeURIComponent(url.pathname));
+        const relative = path.relative(ui, file);
+        assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+        await route.fulfill({ body: await readFile(file), contentType: mime[path.extname(file)] || 'text/plain' });
+      } catch { await route.abort(); }
+    });
+    await context.addInitScript((scenario) => {
+      globalThis.testCalls = [];
+      const manifest = {
+        package: { id: 'upgrade-fixture', name: 'Synthetic fixture', version: '2.0.0', publisher: 'Fixture', license: { require_acceptance: false } },
+        install: { default_scope: 'per_user', default_dir: '{localappdata}/Programs/upgrade-fixture', shortcuts: [
+          { name: 'Shared', location: 'desktop', default_enabled: true }, { name: 'Shared', location: 'startup', default_enabled: true },
+        ] }, components: [{ id: 'core', name: 'Core', required: true, default: true }], files: [], actions: [],
+      };
+      const upgradeReview = scenario === 'reviewRequired'
+        ? { status: 'reviewRequired', reason: 'Signer changed; review before installation.', previous: { directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': false, 'startup:Shared': true } } }
+        : { status: 'ready', previousVersion: '1.0.0', directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': true, 'startup:Shared': false } };
+      globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
+        testCalls.push([command, args]);
+        if (command === 'start_progress_upgrade') return new Promise((resolve, reject) => { globalThis.finishUpdate = resolve; globalThis.rejectUpdate = reject; });
+        if (command === 'start_install') return { success: true, installedFiles: 1, installedBytes: 1 };
+        return ({ app_mode: 'installer', system_appearance: {}, load_package: { manifest, trusted: true, trust_source: 'manifest', branding: {}, upgradeReview }, close_installer_window: {} })[command];
+      } } };
+    }, scenario);
+    const page = await context.newPage();
+    await page.goto(origin + '/index.html');
+    if (scenario === 'reviewRequired') {
+      await page.getByText('Signer changed; review before installation.').waitFor();
+      assert.equal(await page.locator('[data-action=next]').isVisible(), true);
+      assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'start_progress_upgrade')), false);
+      const primary = '#installer-step .step-actions .primary';
+      await page.locator(primary).click();
+      await page.locator(primary).click();
+      await page.locator('#shortcut-0').waitFor();
+      assert.equal(await page.locator('#shortcut-0').isChecked(), false);
+      assert.equal(await page.locator('#shortcut-1').isChecked(), true);
+      await page.locator('#shortcut-1').uncheck();
+      await page.locator(primary).click();
+      await page.locator(primary).click();
+      await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'start_install'));
+      const manual = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_install')[1].request);
+      assert.deepEqual(manual.explicitShortcutChanges, ['startup:Shared']);
+      assert.equal(manual.shortcuts['desktop:Shared'], false);
+      assert.equal(manual.shortcuts['startup:Shared'], false);
+    } else {
+      await page.getByRole('heading', { name: 'Updating application' }).waitFor();
+      // Native 500×281 window caught a clipped auto-row after the sidebar
+      // was hidden. Require the actual heading, status and progress content
+      // to fit visibly inside the real scroll viewport, not merely exist.
+      const compact = await page.locator('.installer-step-scroll').evaluate(el => {
+        const viewport = el.getBoundingClientRect();
+        const inside = selector => {
+          const node = el.querySelector(selector);
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.top >= viewport.top && r.bottom <= viewport.bottom && r.left >= viewport.left && r.right <= viewport.right;
+        };
+        return { height: viewport.height, heading: inside('h1'), status: inside('.progress-label'), hero: inside('.progress-hero') };
+      });
+      assert.deepEqual({ heading: compact.heading, status: compact.status, hero: compact.hero }, { heading: true, status: true, hero: true }, `clipped compact progress at ${compact.height}px`);
+      assert.ok(compact.height > 145, 'compact progress scroll area must fill its single grid row');
+      assert.equal(await page.locator('[data-action=next]').count(), 0);
+      assert.equal(await page.locator('.installer-sidebar').isVisible(), false);
+      assert.equal(await page.locator('#installer-exit').isDisabled(), true);
+      const call = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_progress_upgrade'));
+      assert.deepEqual(call[1], {}, 'DOM must not supply trust or install arguments');
+      if (scenario === 'ready') {
+        await page.evaluate(() => finishUpdate({ success: true }));
+        await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'close_installer_window'), null, { timeout: 5000 }).catch(async (error) => { console.error(await page.evaluate(() => ({ calls: testCalls, status: document.querySelector('#installer-step')?.innerText, toast: document.querySelector('#toast')?.innerText }))); throw error; });
+      } else {
+        await page.evaluate(() => rejectUpdate(new Error('The application is still running. Close it and try again.')));
+        await page.getByText(/The application is still running/).first().waitFor();
+        assert.equal(await page.locator('[data-action=finish]').isVisible(), true);
+        assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'start_install')), false);
+      }
+    }
+    await context.close();
+    console.log('PASS: progress-only route ' + scenario);
   }
 } finally { await browser.close(); }

@@ -4,6 +4,27 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.16.2] - 2026-12-22
+
+### Added
+- Preserve the prior per-application shortcut selections in completed installation receipts, including separate Desktop and Start at login choices. Recover older choices by inspecting the existing links when their ownership is verifiable.
+- Show a progress-only ordinary Setup for strictly newer, compatible signed packages matching a verified owned current-user installation. Keep the normal wizard for first installs and cases requiring review.
+
+### Changed
+- Close only the matching current-user app gracefully before admitted automatic upgrades and reopen its verified new entry point only if it was running. Applications remain responsible for their own saved state; window/tray state and unsaved memory are not restored by Setup.
+- Hide captured command and PowerShell helper consoles while retaining output, errors and timeout handling, including the pre-UI silent WebView2 bootstrapper launch.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+- Remove a previously selected shortcut explicitly unchecked during a reviewed current-user upgrade only when the previous signed definition and exact link object still match. Keep foreign and customized same-name shortcuts intact.
+- Ignore already terminated Windows process objects while checking whether the app restarted during an upgrade.
+- Keep the compact progress-only status and progress indicator visible when the normal Setup sidebar is hidden.
+
+### Security
+- Re-prove the exact incoming package and previous owned installation before automatic updates. Unsafe signer, scope, version, inventory or integration changes require review; decline downgrade in favor of explicit rollback.
 ## [1.16.1] - 2026-12-22
 
 ### Added

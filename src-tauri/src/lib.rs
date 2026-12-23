@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use appwrap_runtime::installer::{
-    apply_update, check_update, install, list_rollback_versions, load_installer,
-    load_installer_with_reader, rollback_to, run_finish_action,
+    apply_update, check_update, desktop_install, install, list_rollback_versions, load_installer,
+    load_installer_with_reader, progress_upgrade, review_progress_upgrade, rollback_to,
+    run_finish_action, UpgradeOffer,
 };
 use appwrap_runtime::model::{EventSink, InstallEvent, InstallRequest, InstallSummary};
 use base64::Engine;
@@ -34,6 +35,7 @@ mod studio_window;
 struct UiState {
     last_summary: Mutex<Option<InstallSummary>>,
     install_transaction: Mutex<()>,
+    progress_offer: Mutex<Option<UpgradeOffer>>,
     /// Verified overlay reader cached for the process lifetime so repeated
     /// asset reads (branding, license) do not re-authenticate the archive.
     assets: Mutex<Option<ArchiveReader>>,
@@ -419,6 +421,12 @@ async fn load_package(app: AppHandle) -> std::result::Result<Option<serde_json::
         // trusted result can only come from manifest-declared keys. Surface
         // that distinction to the UI instead of claiming third-party trust.
         let trust_source = if loaded.trusted { "manifest" } else { "none" };
+        let upgrade_review = review_progress_upgrade(&executable);
+        *state
+            .progress_offer
+            .lock()
+            .map_err(|_| "Upgrade review state lock poisoned".to_string())? =
+            upgrade_review.offer();
         Ok(Some(serde_json::json!({
             "manifest": loaded.manifest,
             "trusted": loaded.trusted,
@@ -426,6 +434,7 @@ async fn load_package(app: AppHandle) -> std::result::Result<Option<serde_json::
             "key_id": loaded.key_id,
             "public_key": loaded.public_key,
             "branding": branding,
+            "upgradeReview": upgrade_review,
         })))
     })
     .await
@@ -534,7 +543,7 @@ async fn start_install(
             .try_lock()
             .map_err(|_| "An installation is already in progress.".to_string())?;
         let request = bind_installer(request, publisher_key.as_deref())?;
-        install(request, &TauriSink::new(app.clone())).map_err(|error| error.to_string())
+        desktop_install(request, &TauriSink::new(app.clone())).map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -543,6 +552,56 @@ async fn start_install(
         .lock()
         .map_err(|_| "UI state lock poisoned")? = Some(result.clone());
     Ok(result)
+}
+
+#[tauri::command]
+async fn start_progress_upgrade(
+    app: AppHandle,
+    state: State<'_, UiState>,
+) -> std::result::Result<InstallSummary, String> {
+    let window = app.get_webview_window("main");
+    if let Some(window) = &window {
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(420.0, 230.0)));
+        let _ = window.set_size(tauri::LogicalSize::new(500.0, 280.0));
+        let _ = window.center();
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let window_state = app.state::<UiState>();
+        let _transaction = window_state
+            .install_transaction
+            .try_lock()
+            .map_err(|_| "An installation is already in progress.".to_string())?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let offer = window_state
+            .progress_offer
+            .lock()
+            .map_err(|_| "Upgrade review state lock poisoned".to_string())?
+            .take()
+            .ok_or_else(|| {
+                "No verified progress-only upgrade review is available. Reopen Setup.".to_string()
+            })?;
+        progress_upgrade(&executable, offer, &TauriSink::new(app.clone()))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|result| result);
+    if result
+        .as_ref()
+        .map_or(true, |summary| summary.restart_warning.is_some())
+    {
+        if let Some(window) = &window {
+            let _ = window.set_min_size(Some(tauri::LogicalSize::new(760.0, 560.0)));
+            let _ = window.set_size(tauri::LogicalSize::new(820.0, 600.0));
+            let _ = window.center();
+        }
+    }
+    let summary = result?;
+    *state
+        .last_summary
+        .lock()
+        .map_err(|_| "UI state lock poisoned".to_string())? = Some(summary.clone());
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -866,6 +925,7 @@ pub fn run() {
             validate_manifest,
             compile_package,
             load_package,
+            start_progress_upgrade,
             read_asset,
             verify_publisher_key,
             preview_install,

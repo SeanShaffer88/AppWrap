@@ -1408,6 +1408,7 @@ fn install_request(parsed: &Parsed, installer: &str) -> Result<InstallRequest> {
             .transpose()?,
         components,
         shortcuts,
+        explicit_shortcut_changes: Default::default(),
         silent,
         quiet,
         update: parsed.flags.contains("silent-update"),

@@ -234,6 +234,17 @@ pub trait InstallerExecutor {
         arch: Architecture,
     ) -> Result<PathBuf>;
     fn remove_shortcut(&self, path: &Path) -> Result<()>;
+    fn remove_verified_shortcut(
+        &self,
+        path: &Path,
+        identity: &platform::ShortcutIdentity,
+    ) -> Result<()>;
+    fn restore_verified_shortcut(
+        &self,
+        path: &Path,
+        backup: &Path,
+        identity: &platform::ShortcutIdentity,
+    ) -> Result<()>;
     fn register_arp(&self, receipt: &InstallReceipt) -> Result<()>;
     fn remove_arp(&self, app_id: &str, scope: InstallScope) -> Result<()>;
     /// Deletes an Apps & Features uninstall key wherever it lives; a
@@ -534,6 +545,23 @@ impl InstallerExecutor for SystemExecutor {
 
     fn remove_shortcut(&self, path: &Path) -> Result<()> {
         platform::remove_shortcut(path)
+    }
+
+    fn remove_verified_shortcut(
+        &self,
+        path: &Path,
+        identity: &platform::ShortcutIdentity,
+    ) -> Result<()> {
+        platform::remove_verified_shortcut(path, identity)
+    }
+
+    fn restore_verified_shortcut(
+        &self,
+        path: &Path,
+        backup: &Path,
+        identity: &platform::ShortcutIdentity,
+    ) -> Result<()> {
+        platform::restore_verified_shortcut(path, backup, identity)
     }
 
     fn register_arp(&self, receipt: &InstallReceipt) -> Result<()> {
@@ -1165,6 +1193,22 @@ impl InstallerExecutor for DryRunExecutor {
         )
     }
 
+    fn remove_verified_shortcut(
+        &self,
+        path: &Path,
+        _identity: &platform::ShortcutIdentity,
+    ) -> Result<()> {
+        self.remove_shortcut(path)
+    }
+
+    fn restore_verified_shortcut(
+        &self,
+        path: &Path,
+        backup: &Path,
+        _identity: &platform::ShortcutIdentity,
+    ) -> Result<()> {
+        self.copy_file(backup, path)
+    }
     fn register_arp(&self, receipt: &InstallReceipt) -> Result<()> {
         let hive = if receipt.scope == "per-machine" {
             "HKLM"

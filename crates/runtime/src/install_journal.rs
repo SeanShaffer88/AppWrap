@@ -217,6 +217,7 @@ mod tests {
             previous_version: None,
             rollback_available: false,
             license_accepted: false,
+            shortcut_choices: None,
         }
     }
 

@@ -33,6 +33,8 @@ pub struct ShortcutSnapshot {
     pub definition: ShortcutDefinition,
     pub path: PathBuf,
     pub backup: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) guarded_remove: Option<platform::ShortcutIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,13 +49,17 @@ pub struct FirewallSnapshot {
     pub existed: bool,
 }
 
+pub(crate) struct ShortcutChanges<'a> {
+    pub create: &'a [ShortcutDefinition],
+    pub remove: &'a [platform::OwnedShortcutRemoval],
+}
 impl IntegrationSnapshot {
-    pub fn capture(
+    pub(crate) fn capture(
         executor: &dyn InstallerExecutor,
         manifest: &PackageManifest,
         plan: &InstallPlan,
         scope: InstallScope,
-        shortcuts: &[ShortcutDefinition],
+        shortcuts: ShortcutChanges<'_>,
         backup_directory: &Path,
         arp: Option<InstallReceipt>,
     ) -> Result<Self> {
@@ -116,7 +122,7 @@ impl IntegrationSnapshot {
             }
         }
         let mut shortcut_snapshots = Vec::new();
-        for (index, definition) in shortcuts.iter().enumerate() {
+        for (index, definition) in shortcuts.create.iter().enumerate() {
             let path = platform::shortcut_path(definition, scope)?;
             let backup = if path.exists() {
                 let backup = backup_directory.join(format!("shortcut-{index}.lnk"));
@@ -129,6 +135,29 @@ impl IntegrationSnapshot {
                 definition: definition.clone(),
                 path,
                 backup,
+                guarded_remove: None,
+            });
+        }
+        for removal in shortcuts.remove {
+            if shortcut_snapshots.iter().any(|row| {
+                row.path
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&removal.path.to_string_lossy())
+            }) {
+                return Err(Error::Validation(
+                    "The same shortcut was selected for both creation and removal".into(),
+                ));
+            }
+            let backup =
+                backup_directory.join(format!("shortcut-{}-owned.lnk", shortcut_snapshots.len()));
+            // Preserve the exact bytes read under the ownership proof, not a
+            // second path lookup that could silently back up a foreign link.
+            executor.write_bytes(&backup, &removal.bytes)?;
+            shortcut_snapshots.push(ShortcutSnapshot {
+                definition: removal.definition.clone(),
+                path: removal.path.clone(),
+                backup: Some(backup),
+                guarded_remove: Some(removal.identity.clone()),
             });
         }
         let services = manifest
@@ -169,6 +198,19 @@ impl IntegrationSnapshot {
         serde_json::from_slice(&bytes).map_err(Error::from)
     }
 
+    pub fn apply_owned_shortcut_removals(&self, executor: &dyn InstallerExecutor) -> Result<()> {
+        for row in &self.shortcuts {
+            if let Some(identity) = &row.guarded_remove {
+                if platform::shortcut_path(&row.definition, InstallScope::PerUser)? != row.path {
+                    return Err(Error::Integrity(
+                        "Guarded shortcut path no longer matches its recorded definition".into(),
+                    ));
+                }
+                executor.remove_verified_shortcut(&row.path, identity)?;
+            }
+        }
+        Ok(())
+    }
     pub fn restore(&self, executor: &dyn InstallerExecutor) -> Result<()> {
         let mut failures = Vec::new();
         let mut attempt = |step: &str, result: Result<()>| {
@@ -212,9 +254,28 @@ impl IntegrationSnapshot {
             );
         }
         for shortcut in &self.shortcuts {
-            let result = match &shortcut.backup {
-                Some(backup) => executor.copy_file(backup, &shortcut.path),
-                None => executor.remove_shortcut(&shortcut.path),
+            let result = if let Some(identity) = &shortcut.guarded_remove {
+                match &shortcut.backup {
+                    Some(backup) => {
+                        platform::shortcut_path(&shortcut.definition, InstallScope::PerUser)
+                            .and_then(|path| {
+                                if path != shortcut.path {
+                                    return Err(Error::Integrity(
+                                        "Guarded shortcut rollback path changed".into(),
+                                    ));
+                                }
+                                executor.restore_verified_shortcut(&path, backup, identity)
+                            })
+                    }
+                    None => Err(Error::Integrity(
+                        "A guarded shortcut snapshot has no backup".into(),
+                    )),
+                }
+            } else {
+                match &shortcut.backup {
+                    Some(backup) => executor.copy_file(backup, &shortcut.path),
+                    None => executor.remove_shortcut(&shortcut.path),
+                }
             };
             attempt("restore shortcut", result);
         }

@@ -213,6 +213,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         previous_version: None,
         rollback_available: false,
         license_accepted: true,
+        shortcut_choices: None,
     };
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
     if let Some((name, signed)) = inventory.first_key_value().filter(|_| resumable) {
@@ -291,6 +292,8 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         resumed: request.resume,
         profile: Default::default(),
         preview: None,
+        restarted_previous_instance: false,
+        restart_warning: None,
         health: HealthMonitor::default().snapshot(
             installed_bytes,
             installed_bytes,
