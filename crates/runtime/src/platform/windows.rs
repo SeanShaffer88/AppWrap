@@ -765,6 +765,40 @@ pub fn create_shortcut(
 
 /// Locate a shortcut before its target is installed. Only an ordinary leaf
 /// name inside the selected Windows folder may be snapshotted or written.
+pub(crate) fn installed_shortcut_choice(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    version: &Version,
+) -> Result<bool> {
+    let path = shortcut_path(shortcut, InstallScope::PerUser)?;
+    if shortcut_metadata(&path)?.is_none() {
+        return Ok(false);
+    }
+    let target = shortcut_local_path(&resolve_target(
+        root,
+        &shortcut.target,
+        version,
+        architecture(),
+    )?)?;
+    let request = hex::encode(serde_json::to_vec(&serde_json::json!({
+        "path": &path,
+        "target": &target,
+        "arguments": &shortcut.arguments,
+    }))?);
+    let result = run_powershell_text(
+        include_str!("read-shortcut-choice.ps1"),
+        &[request],
+        Duration::from_secs(30),
+    )?;
+    if !result.status.success() || result.stdout.trim() != "verified" {
+        return Err(Error::Validation(format!(
+            "The existing shortcut '{}' could not be verified. It was not changed.",
+            shortcut.name
+        )));
+    }
+    Ok(true)
+}
+
 pub(crate) fn shortcut_path(shortcut: &ShortcutDefinition, scope: InstallScope) -> Result<PathBuf> {
     if !valid_shortcut_name(&shortcut.name) {
         return Err(Error::Validation("invalid Windows shortcut name".into()));
@@ -1151,6 +1185,12 @@ pub(crate) fn verify_namespaced_arp(receipt: &appwrap_core::journal::InstallRece
     if !receipt.namespaced_arp {
         return Ok(());
     }
+    verify_owned_user_arp(receipt)
+}
+
+/// Ordinary progress-only upgrade requires the full registered identity even
+/// for historical, non-namespaced AppWrap installations.
+pub(crate) fn verify_owned_user_arp(receipt: &appwrap_core::journal::InstallReceipt) -> Result<()> {
     let mismatch = || {
         Error::Validation(
         "The AppWrap Windows entry does not match this installation. No installation changes were made.".into()
@@ -1578,6 +1618,237 @@ pub fn stop_application_processes(executable: &str, install_root: &Path) -> Resu
     }
 }
 
+/// An exact-image, current-user/session process retained by handle. Keeping
+/// handles open prevents a process ID from being recycled while WM_CLOSE is
+/// being posted. No command-line snapshots, force termination or arbitrary
+/// process relaunch are used for progress-only upgrades.
+struct UpgradeProcess {
+    pid: u32,
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+impl Drop for UpgradeProcess {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+fn upgrade_process_identity(
+    process: windows_sys::Win32::Foundation::HANDLE,
+) -> Result<(Vec<u64>, u32)> {
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenSessionId, TokenUser, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let mut raw = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) } == 0 {
+        return Err(Error::message(
+            "Could not verify the running application's user",
+        ));
+    }
+    let token = UpgradeProcess {
+        pid: 0,
+        handle: raw,
+    };
+    let mut needed = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token.handle,
+            TokenUser,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if needed == 0 || needed > 65536 {
+        return Err(Error::message(
+            "Could not size the running application's user SID",
+        ));
+    }
+    let mut user = vec![0u64; (needed as usize).div_ceil(8)];
+    if unsafe {
+        GetTokenInformation(
+            token.handle,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(Error::message(
+            "Could not read the running application's user SID",
+        ));
+    }
+    let mut session = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token.handle,
+            TokenSessionId,
+            (&mut session as *mut u32).cast(),
+            4,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(Error::message(
+            "Could not verify the running application's Windows session",
+        ));
+    }
+    Ok((user, session))
+}
+
+fn same_upgrade_user(process: windows_sys::Win32::Foundation::HANDLE) -> Result<bool> {
+    use windows_sys::Win32::Security::{EqualSid, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let (current, current_session) = upgrade_process_identity(unsafe { GetCurrentProcess() })?;
+    let (candidate, session) = upgrade_process_identity(process)?;
+    let current_user = unsafe { &*current.as_ptr().cast::<TOKEN_USER>() };
+    let candidate_user = unsafe { &*candidate.as_ptr().cast::<TOKEN_USER>() };
+    Ok(current_session == session
+        && unsafe { EqualSid(current_user.User.Sid, candidate_user.User.Sid) } != 0)
+}
+
+fn scan_upgrade_processes(target: &Path) -> Result<Vec<UpgradeProcess>> {
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let name = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| Error::message("Invalid update entry point"))?;
+    let expected = normalize_image_path(target);
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(Error::message(
+            "Could not inspect running applications before updating",
+        ));
+    }
+    let snapshot = UpgradeProcess {
+        pid: 0,
+        handle: raw,
+    };
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snapshot.handle, &mut entry) };
+    let mut result = Vec::new();
+    if ok == 0 {
+        return Err(Error::message("Could not read the process inventory"));
+    }
+    while ok != 0 {
+        let n = entry
+            .szExeFile
+            .iter()
+            .position(|&u| u == 0)
+            .unwrap_or(entry.szExeFile.len());
+        if String::from_utf16_lossy(&entry.szExeFile[..n]).eq_ignore_ascii_case(name) {
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                    0,
+                    entry.th32ProcessID,
+                )
+            };
+            if raw.is_null() {
+                if unsafe { GetLastError() } != ERROR_INVALID_PARAMETER {
+                    return Err(Error::message(
+                        "A same-named process could not be inspected. Close it before updating.",
+                    ));
+                }
+            } else {
+                let process = UpgradeProcess {
+                    pid: entry.th32ProcessID,
+                    handle: raw,
+                };
+                let mut buffer = vec![0u16; 32768];
+                let mut size = buffer.len() as u32;
+                if unsafe {
+                    QueryFullProcessImageNameW(process.handle, 0, buffer.as_mut_ptr(), &mut size)
+                } == 0
+                {
+                    return Err(Error::message("A same-named process image could not be verified. Close it before updating."));
+                }
+                buffer.truncate(size as usize);
+                let observed = PathBuf::from(String::from_utf16_lossy(&buffer));
+                if normalize_image_path(&observed) == expected {
+                    if fs::canonicalize(&observed).context(&observed)?
+                        != fs::canonicalize(target).context(target)?
+                    {
+                        return Err(Error::message("The running application path has ambiguous case or identity. Close it before updating."));
+                    }
+                    if !same_upgrade_user(process.handle)? {
+                        return Err(Error::message("The installed application is running under another Windows user or session. Close it before updating."));
+                    }
+                    result.push(process);
+                }
+            }
+        }
+        ok = unsafe { Process32NextW(snapshot.handle, &mut entry) };
+    }
+    if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+        return Err(Error::message(
+            "The process inventory could not be completed",
+        ));
+    }
+    Ok(result)
+}
+
+/// Stop only the previously signed main entry point, exact image, current
+/// user and session. Refuse on a nonresponsive app; never forcibly terminate.
+pub(crate) fn stop_current_user_for_upgrade(target: &Path) -> Result<bool> {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let processes = scan_upgrade_processes(target)?;
+    if processes.is_empty() {
+        return Ok(false);
+    }
+    let pids = processes
+        .iter()
+        .map(|process| process.pid)
+        .collect::<Vec<_>>();
+    request_graceful_close(&pids);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut all_exited = true;
+        for process in &processes {
+            match unsafe { WaitForSingleObject(process.handle, 0) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => all_exited = false,
+                _ => {
+                    return Err(Error::message(
+                        "Could not confirm application exit; close it before updating",
+                    ))
+                }
+            }
+        }
+        if all_exited {
+            if scan_upgrade_processes(target)?.is_empty() {
+                return Ok(true);
+            }
+            return Err(Error::message(
+                "The application restarted before the update; close it and try again",
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::message("The application is still running. Save your work, close it and run Setup again. No installation files were changed."));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+pub(crate) fn upgrade_entry_is_running(target: &Path) -> Result<bool> {
+    Ok(!scan_upgrade_processes(target)?.is_empty())
+}
+
 pub fn run_powershell(
     script: &Path,
     arguments: &[String],
@@ -1942,6 +2213,19 @@ mod tests {
         ] {
             assert!(shortcut_local_path(Path::new(value)).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn progress_upgrade_scan_verifies_own_image_and_excludes_other_locations() {
+        // Read-only native proof on this test process. No installed app or
+        // arbitrary process is stopped, signalled or relaunched by this check.
+        let current = std::env::current_exe().unwrap();
+        let matching = scan_upgrade_processes(&current).unwrap();
+        assert!(matching.iter().any(|item| item.pid == std::process::id()));
+        let alternate = std::env::temp_dir()
+            .join("AppWrap-nonexistent-alternate-image")
+            .join(current.file_name().unwrap());
+        assert!(scan_upgrade_processes(&alternate).unwrap().is_empty());
     }
 
     #[test]

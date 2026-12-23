@@ -163,4 +163,59 @@ try {
     await context.close();
     console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (tall ? 'long package' : 'TrayPad'));
   }
+  for (const scenario of ['ready', 'refused', 'reviewRequired']) {
+    const context = await browser.newContext({ viewport: { width: 500, height: 300 } });
+    await context.route('**/*', async (route) => {
+      try {
+        const url = new URL(route.request().url());
+        assert.equal(url.origin, origin);
+        const file = path.resolve(ui, '.' + decodeURIComponent(url.pathname));
+        const relative = path.relative(ui, file);
+        assert.ok(relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+        await route.fulfill({ body: await readFile(file), contentType: mime[path.extname(file)] || 'text/plain' });
+      } catch { await route.abort(); }
+    });
+    await context.addInitScript((scenario) => {
+      globalThis.testCalls = [];
+      const manifest = {
+        package: { id: 'upgrade-fixture', name: 'Synthetic fixture', version: '2.0.0', publisher: 'Fixture', license: { require_acceptance: false } },
+        install: { default_scope: 'per_user', default_dir: '{localappdata}/Programs/upgrade-fixture', shortcuts: [
+          { name: 'Shared', location: 'desktop', default_enabled: true }, { name: 'Shared', location: 'startup', default_enabled: true },
+        ] }, components: [{ id: 'core', name: 'Core', required: true, default: true }], files: [], actions: [],
+      };
+      const upgradeReview = scenario === 'reviewRequired'
+        ? { status: 'reviewRequired', reason: 'Signer changed; review before installation.' }
+        : { status: 'ready', previousVersion: '1.0.0', directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': true, 'startup:Shared': false } };
+      globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
+        testCalls.push([command, args]);
+        if (command === 'start_progress_upgrade') return new Promise((resolve, reject) => { globalThis.finishUpdate = resolve; globalThis.rejectUpdate = reject; });
+        return ({ app_mode: 'installer', system_appearance: {}, load_package: { manifest, trusted: true, trust_source: 'manifest', branding: {}, upgradeReview }, close_installer_window: {} })[command];
+      } } };
+    }, scenario);
+    const page = await context.newPage();
+    await page.goto(origin + '/index.html');
+    if (scenario === 'reviewRequired') {
+      await page.getByText('Signer changed; review before installation.').waitFor();
+      assert.equal(await page.locator('[data-action=next]').isVisible(), true);
+      assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'start_progress_upgrade')), false);
+    } else {
+      await page.getByRole('heading', { name: 'Updating application' }).waitFor();
+      assert.equal(await page.locator('[data-action=next]').count(), 0);
+      assert.equal(await page.locator('.installer-sidebar').isVisible(), false);
+      assert.equal(await page.locator('#installer-exit').isDisabled(), true);
+      const call = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_progress_upgrade'));
+      assert.deepEqual(call[1], {}, 'DOM must not supply trust or install arguments');
+      if (scenario === 'ready') {
+        await page.evaluate(() => finishUpdate({ success: true }));
+        await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'close_installer_window'), null, { timeout: 5000 }).catch(async (error) => { console.error(await page.evaluate(() => ({ calls: testCalls, status: document.querySelector('#installer-step')?.innerText, toast: document.querySelector('#toast')?.innerText }))); throw error; });
+      } else {
+        await page.evaluate(() => rejectUpdate(new Error('The application is still running. Close it and try again.')));
+        await page.getByText(/The application is still running/).first().waitFor();
+        assert.equal(await page.locator('[data-action=finish]').isVisible(), true);
+        assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'start_install')), false);
+      }
+    }
+    await context.close();
+    console.log('PASS: progress-only route ' + scenario);
+  }
 } finally { await browser.close(); }

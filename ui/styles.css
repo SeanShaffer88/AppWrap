@@ -1082,3 +1082,10 @@ body[data-mode-level="basic"] .expert-only:not([open]) > summary .status-pill { 
 @media (max-width: 620px) {
   .recovery-comparison-columns { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* The progress-only upgrade does not present setup choices. Keep the normal
+   wizard when an unsafe condition or failure needs an actionable review. */
+body[data-progress-upgrade="true"] .installer-view { grid-template-columns: minmax(0, 1fr); max-width: 470px; max-height: 280px; margin: auto; }
+body[data-progress-upgrade="true"] .installer-sidebar { display: none; }
+body[data-progress-upgrade="true"] .installer-banner { display: none; }
+body[data-progress-upgrade="true"] .installer-step .step-actions { display: none; }

@@ -292,6 +292,8 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         resumed: request.resume,
         profile: Default::default(),
         preview: None,
+        restarted_previous_instance: false,
+        restart_warning: None,
         health: HealthMonitor::default().snapshot(
             installed_bytes,
             installed_bytes,

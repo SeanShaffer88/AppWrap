@@ -122,6 +122,12 @@ pub struct InstallSummary {
     pub profile: ProfileReport,
     pub preview: Option<PreviewResult>,
     pub health: HealthSnapshot,
+    /// A successful progress-only update restores the previously running app,
+    /// never a generic unsaved memory or command-line snapshot.
+    #[serde(default)]
+    pub restarted_previous_instance: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -117,7 +117,500 @@ fn load_verified_installer(
     ))
 }
 
+/// The desktop may skip setup questions only for a proved current-user upgrade.
+/// ReviewRequired never grants permission to run a new install or downgrade.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum UpgradeReview {
+    Fresh,
+    ReviewRequired {
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous: Option<PreviousInstallPreferences>,
+    },
+    Ready {
+        previous_version: Version,
+        directory: PathBuf,
+        components: BTreeSet<String>,
+        shortcuts: BTreeMap<String, bool>,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousInstallPreferences {
+    directory: PathBuf,
+    components: BTreeSet<String>,
+    shortcuts: BTreeMap<String, bool>,
+}
+
+struct ProgressUpgrade {
+    request: InstallRequest,
+    receipt_hash: [u8; 32],
+    previous_version: Version,
+    previous_main: Option<String>,
+}
+
+fn preparation_error(reason: &str) -> Error {
+    Error::Validation(format!(
+        "Automatic update requires review: {reason}. No installation files were changed."
+    ))
+}
+
+/// Read-only discovery. The old registered package—not the incoming manifest's
+/// self-declared list—is the continuity anchor. This proves same-key lineage,
+/// not an independent certificate or a verified real-world publisher name.
+fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>> {
+    let (incoming, mut incoming_reader, incoming_overlay) =
+        load_verified_installer(installer, &[])?;
+    let manifest = &incoming.manifest;
+    let app_id = &manifest.package.id;
+    let version = &manifest.package.version;
+    let mut paths = InstallPaths::resolve(InstallScope::PerUser, app_id, None, version)?;
+    let machine = InstallPaths::resolve(InstallScope::PerMachine, app_id, None, version)?;
+    install_journal::reject_linked_path(&paths.receipt())?;
+    // A machine scope or an unreadable/linked scope must not be silently chosen.
+    install_journal::reject_linked_path(&machine.receipt())?;
+    match fs::symlink_metadata(machine.receipt()) {
+        Ok(_) => {
+            return Err(preparation_error(
+                "an all-users installation receipt exists; choose scope explicitly",
+            ))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).context(machine.receipt()),
+    }
+    let Some((receipt, receipt_bytes)) =
+        policy::load_validated_receipt_bytes(&paths.receipt(), app_id, None)?
+    else {
+        return Ok(None);
+    };
+    if platform::is_elevated() || receipt.scope != "per-user" || receipt.schema_version != 1 {
+        return Err(preparation_error(
+            "the installation is not a standard current-user transaction",
+        ));
+    }
+    if receipt.version >= *version {
+        return Err(preparation_error(
+            "this installer is not newer; use repair or explicit rollback instead",
+        ));
+    }
+    let root_case = if receipt.install_root == paths.root {
+        None
+    } else {
+        // The existing default-root ownership proof rejects custom paths and
+        // distinct case-sensitive siblings; text comparison alone cannot admit.
+        Some(
+            crate::retained_directory::DefaultRootCaseProof::hold(
+                &receipt.install_root,
+                &paths.root,
+            )
+            .map_err(|_| {
+                preparation_error("the recorded install folder needs explicit path verification")
+            })?,
+        )
+    };
+    if receipt.name != manifest.package.name || receipt.publisher != manifest.package.publisher {
+        return Err(preparation_error("application identity changed"));
+    }
+    paths.root.clone_from(&receipt.install_root);
+    validate_install_root(&paths.root, manifest)?;
+    install_journal::reject_linked_path(&paths.root)?;
+    install_journal::reject_linked_path(&paths.journal())?;
+    install_journal::reject_linked_path(&receipt.uninstaller)?;
+    retained_install::reject_pending(&paths)?;
+    if receipt.uninstaller.parent() != Some(paths.state.as_path()) {
+        return Err(preparation_error(
+            "the prior uninstaller is outside the recorded state folder",
+        ));
+    }
+    let (previous, mut previous_reader, previous_overlay) =
+        load_verified_installer(&receipt.uninstaller, &[])?;
+    verify_registered_uninstaller(
+        &receipt.uninstaller,
+        &paths.state,
+        &receipt.uninstaller,
+        &previous_overlay,
+    )?;
+    platform::verify_owned_user_arp(&receipt)?;
+    if previous.manifest.package.id != *app_id
+        || previous.manifest.package.name != receipt.name
+        || previous.manifest.package.publisher != receipt.publisher
+        || !install_journal::same_recorded_version(
+            &previous.manifest.package.version,
+            &receipt.version,
+        )
+        || incoming_overlay.public_key != previous_overlay.public_key
+    {
+        return Err(preparation_error(
+            "the installed package and incoming installer do not have the same identity and signer",
+        ));
+    }
+    let journal = InstallJournal::load(paths.journal())?
+        .ok_or_else(|| preparation_error("the predecessor journal is missing"))?;
+    if !terminal_journal_matches(&journal, app_id, &paths)
+        || journal.stage != JournalStage::Complete
+    {
+        return Err(preparation_error(
+            "the predecessor does not have a completed installation journal",
+        ));
+    }
+    install_journal::select_attempt(
+        Some(journal),
+        &paths,
+        Some(&receipt),
+        app_id,
+        version,
+        InstallScope::PerUser,
+        false,
+    )?;
+    let old = &previous.manifest;
+    // Only the simple, owned desktop installer path is admitted. New external
+    // side effects, scripts, plugins, prerequisite or migration consent need a
+    // normal explicit wizard and are not hidden by an automatic update.
+    for m in [old, manifest] {
+        if !m.actions.is_empty()
+            || !m.plugins.is_empty()
+            || !m.prerequisites.is_empty()
+            || !m.services.is_empty()
+            || !m.firewall.is_empty()
+            || !m.registry.is_empty()
+            || !m.environment.is_empty()
+            || !m.associations.is_empty()
+            || m.migration.crimson_install.is_some()
+            || m.security.hardware_binding.is_some()
+        {
+            return Err(preparation_error(
+                "this package requires integration, prerequisite, migration or action review",
+            ));
+        }
+    }
+    if old.install.retain_on_uninstall != manifest.install.retain_on_uninstall {
+        return Err(preparation_error(
+            "the retained user-data definition changed",
+        ));
+    }
+    let license_accepted = if !manifest.package.license.require_acceptance {
+        true
+    } else {
+        let (Some(old_file), Some(new_file)) =
+            (&old.package.license.file, &manifest.package.license.file)
+        else {
+            return Err(preparation_error("the license needs explicit acceptance"));
+        };
+        if !receipt.license_accepted
+            || !old.package.license.require_acceptance
+            || old.package.license.name != manifest.package.license.name
+        {
+            return Err(preparation_error("the license needs explicit acceptance"));
+        }
+        let old_path = asset_archive_path(old_file)?;
+        let new_path = asset_archive_path(new_file)?;
+        let old_bytes = previous_reader.read_file_with_limit(&old_path, None, 1024 * 1024)?;
+        let new_bytes = incoming_reader.read_file_with_limit(&new_path, None, 1024 * 1024)?;
+        if old_bytes != new_bytes {
+            return Err(preparation_error("the license text changed"));
+        }
+        true
+    };
+    let evaluation = runtime_context()?.evaluation;
+    let components = receipt
+        .component_ids
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let old_plan = create_plan(old, &evaluation, Some(&components))?;
+    let new_plan = create_plan(manifest, &evaluation, Some(&components))?;
+    if old_plan.components != components || new_plan.components != components {
+        return Err(preparation_error("component selection changed"));
+    }
+    // Verify the old signed inventory and reject unknown linked or foreign
+    // entries, including data not explicitly declared retained. The updater
+    // can preserve known app data; it cannot claim to own all unknown files.
+    let inventory = crate::uninstall_ownership::build_inventory(&old_plan, &previous_reader)?;
+    let new_inventory = crate::uninstall_ownership::build_inventory(&new_plan, &incoming_reader)?;
+    if inventory
+        .keys()
+        .any(|path| !new_inventory.contains_key(path))
+    {
+        return Err(preparation_error(
+            "the new package removes installed files and needs explicit review",
+        ));
+    }
+    let retention = crate::uninstall_ownership::Retention {
+        directories: old
+            .install
+            .retain_on_uninstall
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect(),
+        ..Default::default()
+    };
+    let proof = crate::uninstall_ownership::inspect(&paths.root, &inventory, &retention)?;
+    if proof.files.len() != inventory.len() {
+        return Err(preparation_error(
+            "the installed signed inventory is incomplete",
+        ));
+    }
+    // Resolve actual previous links even for receipts written before preference
+    // recording. A different target or arguments must never be overwritten.
+    let mut previous_choices = BTreeMap::new();
+    for shortcut in &old.install.shortcuts {
+        let actual = platform::installed_shortcut_choice(&paths.root, shortcut, &receipt.version)?;
+        let key = shortcut.choice_key();
+        let remembered = receipt
+            .shortcut_choices
+            .as_ref()
+            .and_then(|choices| choices.get(&key))
+            .copied();
+        if remembered.is_some_and(|value| value != actual) {
+            return Err(preparation_error(
+                "an installed shortcut was changed since setup; review current options explicitly",
+            ));
+        }
+        if actual {
+            if let Some(next) = manifest
+                .install
+                .shortcuts
+                .iter()
+                .find(|row| row.choice_key() == key)
+            {
+                if shortcut.target != next.target
+                    || shortcut.arguments != next.arguments
+                    || shortcut.working_dir != next.working_dir
+                {
+                    return Err(preparation_error(
+                        "an enabled shortcut would target a different command",
+                    ));
+                }
+            }
+        }
+        previous_choices.insert(key, actual);
+    }
+    // Previously absent definitions are never silently enabled. If an existing
+    // shortcut is no longer declared, keep this narrow update manual rather than
+    // silently leave or delete an obsolete Windows integration.
+    if previous_choices.iter().any(|(key, enabled)| {
+        *enabled
+            && !manifest
+                .install
+                .shortcuts
+                .iter()
+                .any(|row| row.choice_key() == *key)
+    }) {
+        return Err(preparation_error(
+            "an existing shortcut definition was removed",
+        ));
+    }
+    let shortcuts = effective_shortcut_choices(manifest, &BTreeMap::new(), Some(&previous_choices));
+    if old.package.main_executable != manifest.package.main_executable {
+        return Err(preparation_error(
+            "the application's main executable changed",
+        ));
+    }
+    let previous_main = old.package.main_executable.clone();
+    if let Some(executable) = &previous_main {
+        let target = platform::resolve_target(
+            &paths.root,
+            executable,
+            &receipt.version,
+            evaluation.architecture,
+        )?;
+        let canonical_root = fs::canonicalize(&paths.root).context(&paths.root)?;
+        let relative = target
+            .strip_prefix(&canonical_root)
+            .map_err(|_| {
+                preparation_error("the previous main entry point is outside its install folder")
+            })?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let signed = inventory.get(&relative).ok_or_else(|| {
+            preparation_error("the previous main executable is not in its signed inventory")
+        })?;
+        if !new_inventory.contains_key(&relative) {
+            return Err(preparation_error(
+                "the new package does not include the main executable",
+            ));
+        }
+        crate::uninstall_ownership::verify_file(&target, &relative, *signed)?;
+    }
+    if let Some(proof) = root_case {
+        proof.recheck()?;
+    }
+    Ok(Some(ProgressUpgrade {
+        request: InstallRequest {
+            installer: installer.to_owned(),
+            install_root: Some(paths.root),
+            scope: Some(InstallScope::PerUser),
+            components: Some(components),
+            shortcuts,
+            update: true,
+            launch: false,
+            no_launch: true,
+            trusted_keys: vec![*previous_overlay.public_key.as_bytes()],
+            license_accepted,
+            ..InstallRequest::default()
+        },
+        receipt_hash: appwrap_core::integrity::sha256(&receipt_bytes),
+        previous_version: receipt.version,
+        previous_main,
+    }))
+}
+
+/// A manual review can display known previous choices without authorizing an
+/// unattended action. Verify the old receipt, registered package and observed
+/// links; omit all unproved preferences rather than inventing previous values.
+fn previous_install_preferences(installer: &Path) -> Result<Option<PreviousInstallPreferences>> {
+    let incoming = load_installer(installer, &[])?;
+    let manifest = &incoming.manifest;
+    let app_id = &manifest.package.id;
+    let mut paths = InstallPaths::resolve(
+        InstallScope::PerUser,
+        app_id,
+        None,
+        &manifest.package.version,
+    )?;
+    let machine = InstallPaths::resolve(
+        InstallScope::PerMachine,
+        app_id,
+        None,
+        &manifest.package.version,
+    )?;
+    install_journal::reject_linked_path(&paths.receipt())?;
+    install_journal::reject_linked_path(&machine.receipt())?;
+    if fs::symlink_metadata(machine.receipt()).is_ok() {
+        return Ok(None);
+    }
+    let Some(receipt) = policy::load_validated_receipt(&paths.receipt(), app_id, None)? else {
+        return Ok(None);
+    };
+    if receipt.scope != "per-user"
+        || receipt.schema_version != 1
+        || receipt.name != manifest.package.name
+        || receipt.publisher != manifest.package.publisher
+    {
+        return Ok(None);
+    }
+    let root_case = if receipt.install_root == paths.root {
+        None
+    } else {
+        Some(crate::retained_directory::DefaultRootCaseProof::hold(
+            &receipt.install_root,
+            &paths.root,
+        )?)
+    };
+    paths.root = receipt.install_root.clone();
+    install_journal::reject_linked_path(&paths.root)?;
+    install_journal::reject_linked_path(&paths.journal())?;
+    install_journal::reject_linked_path(&receipt.uninstaller)?;
+    if receipt.uninstaller.parent() != Some(paths.state.as_path()) {
+        return Ok(None);
+    }
+    let (previous, _, overlay) = load_verified_installer(&receipt.uninstaller, &[])?;
+    verify_registered_uninstaller(
+        &receipt.uninstaller,
+        &paths.state,
+        &receipt.uninstaller,
+        &overlay,
+    )?;
+    platform::verify_owned_user_arp(&receipt)?;
+    if previous.manifest.package.id != *app_id
+        || previous.manifest.package.name != receipt.name
+        || previous.manifest.package.publisher != receipt.publisher
+        || !install_journal::same_recorded_version(
+            &previous.manifest.package.version,
+            &receipt.version,
+        )
+    {
+        return Ok(None);
+    }
+    let Some(journal) = InstallJournal::load(paths.journal())? else {
+        return Ok(None);
+    };
+    if !terminal_journal_matches(&journal, app_id, &paths)
+        || journal.stage != JournalStage::Complete
+    {
+        return Ok(None);
+    }
+    install_journal::select_attempt(
+        Some(journal),
+        &paths,
+        Some(&receipt),
+        app_id,
+        &manifest.package.version,
+        InstallScope::PerUser,
+        false,
+    )?;
+    let mut observed = BTreeMap::new();
+    for row in &previous.manifest.install.shortcuts {
+        // Respect the actual observed existing choice if the user adjusted it
+        // outside Setup since the recorded installation. An unrelated link is
+        // not interpreted as a preference and causes discovery to fail closed.
+        observed.insert(
+            row.choice_key(),
+            platform::installed_shortcut_choice(&paths.root, row, &receipt.version)?,
+        );
+    }
+    if let Some(proof) = root_case {
+        proof.recheck()?;
+    }
+    let shortcuts = effective_shortcut_choices(manifest, &BTreeMap::new(), Some(&observed));
+    let selected = receipt.component_ids.into_iter().collect::<BTreeSet<_>>();
+    let components = manifest
+        .components
+        .iter()
+        .filter(|component| component.required || selected.contains(&component.id))
+        .map(|component| component.id.clone())
+        .collect();
+    Ok(Some(PreviousInstallPreferences {
+        directory: paths.root,
+        components,
+        shortcuts,
+    }))
+}
+
+pub fn review_progress_upgrade(installer: &Path) -> UpgradeReview {
+    match prepare_progress_upgrade(installer) {
+        Ok(None) => UpgradeReview::Fresh,
+        Ok(Some(ready)) => UpgradeReview::Ready {
+            previous_version: ready.previous_version,
+            directory: ready.request.install_root.expect("verified upgrade root"),
+            components: ready.request.components.unwrap_or_default(),
+            shortcuts: ready.request.shortcuts,
+        },
+        Err(error) => UpgradeReview::ReviewRequired {
+            reason: error.to_string(),
+            previous: previous_install_preferences(installer).unwrap_or(None),
+        },
+    }
+}
+
+pub fn progress_upgrade(installer: &Path, sink: &dyn EventSink) -> Result<InstallSummary> {
+    let prepared = prepare_progress_upgrade(installer)?
+        .ok_or_else(|| preparation_error("no existing installation was found"))?;
+    // The same proof is repeated under the transaction mutex before backup or
+    // stopping any process. A stale UI result cannot authorize installation.
+    install_inner(prepared.request.clone(), sink, Some(&prepared), false)
+}
+
 pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallSummary> {
+    install_inner(request, sink, None, false)
+}
+
+pub fn desktop_install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallSummary> {
+    install_inner(request, sink, None, true)
+}
+
+fn install_inner(
+    request: InstallRequest,
+    sink: &dyn EventSink,
+    progress: Option<&ProgressUpgrade>,
+    desktop_manual: bool,
+) -> Result<InstallSummary> {
     let mut profiler = Profiler::default();
     profiler.start();
     validate_request(&request)?;
@@ -315,6 +808,21 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
         scope == InstallScope::PerMachine,
     )?;
     retained_install::reject_pending(&paths)?;
+    if let Some(expected) = progress {
+        let current = prepare_progress_upgrade(&request.installer)?
+            .ok_or_else(|| preparation_error("the predecessor disappeared"))?;
+        if current.receipt_hash != expected.receipt_hash
+            || current.request.install_root != request.install_root
+            || current.request.components != request.components
+            || current.request.shortcuts != request.shortcuts
+            || current.request.trusted_keys != request.trusted_keys
+            || current.previous_main != expected.previous_main
+        {
+            return Err(preparation_error(
+                "the previous installation changed after discovery",
+            ));
+        }
+    }
     let mut health = HealthMonitor::default();
     health.start();
     install_journal::reject_linked_path(&paths.journal())?;
@@ -474,6 +982,35 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 "the existing receipt points to a different installation folder or scope".into(),
             ));
         }
+        if desktop_manual
+            && migration_adoption.is_none()
+            && !dry_run
+            && progress.is_none()
+            && receipt.scope == "per-user"
+        {
+            install_journal::reject_linked_path(&receipt.uninstaller)?;
+            if receipt.uninstaller.parent() != Some(paths.state.as_path()) {
+                return Err(preparation_error(
+                    "the prior registered uninstaller is outside its recorded state",
+                ));
+            }
+            let previous_overlay = read_overlay(&receipt.uninstaller)?;
+            previous_overlay.verify_signature(&[])?;
+            verify_registered_uninstaller(
+                &receipt.uninstaller,
+                &paths.state,
+                &receipt.uninstaller,
+                &previous_overlay,
+            )?;
+            if previous_overlay.public_key != overlay.public_key
+                && !request.trusted_keys.contains(overlay.public_key.as_bytes())
+            {
+                return Err(Error::Validation("The package signer changed. Obtain the new public key independently and verify it before explicitly installing the update.".into()));
+            }
+        }
+        if receipt.version > loaded.manifest.package.version {
+            return Err(Error::Validation("A newer version is already installed. Use the explicit rollback function instead of downgrading with Setup.".into()));
+        }
         if !request.update && receipt.version == loaded.manifest.package.version {
             return Err(Error::Validation(
                 "this version is already installed; use update mode or uninstall it first".into(),
@@ -483,10 +1020,34 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
     } else {
         None
     };
+    let was_running = if let Some(expected) = progress {
+        if backup_version.is_none() || dry_run {
+            return Err(preparation_error(
+                "the verified predecessor is no longer available",
+            ));
+        }
+        if let Some(executable) = &expected.previous_main {
+            let target = platform::resolve_target(
+                &paths.root,
+                executable,
+                &expected.previous_version,
+                runtime_context.evaluation.architecture,
+            )?;
+            platform::stop_current_user_for_upgrade(&target)?
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     if root_backup.is_some() {
-        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+        if progress.is_none() {
+            stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+        }
     } else if let Some(version) = backup_version {
-        stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+        if progress.is_none() {
+            stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+        }
         let backup = paths.version_backup(version);
         install_journal::reject_linked_path(&backup)?;
         if backup.exists() {
@@ -798,10 +1359,9 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
                 None
             },
             health: health_snapshot,
+            restarted_previous_instance: false,
+            restart_warning: None,
         };
-        sink.emit(InstallEvent::Complete {
-            summary: summary.clone(),
-        });
         Ok(summary)
     })();
 
@@ -869,10 +1429,72 @@ pub fn install(request: InstallRequest, sink: &dyn EventSink) -> Result<InstallS
             executor.as_ref(),
         )
         .map_err(|recovery| Error::message(format!("{error}; recovery incomplete: {recovery}")))?;
-        return Err(error);
+        return Err(if was_running {
+            Error::message(format!("{error}; the previously running app was closed gracefully. Reopen it after checking the recovery result."))
+        } else {
+            error
+        });
     }
 
-    Ok(result.expect("checked result"))
+    let mut summary = result.expect("checked result");
+    if was_running {
+        // The install is durably complete. A restart error does not report an
+        // installation rollback or undo a valid update. Verify the new entry
+        // point from the signed inventory before launching it with no copied
+        // process arguments, in the same non-elevated user's session only.
+        let restart = (|| -> Result<()> {
+            let executable = loaded
+                .manifest
+                .package
+                .main_executable
+                .as_ref()
+                .ok_or_else(|| preparation_error("the main entry point disappeared"))?;
+            let target = platform::resolve_target(
+                &paths.root,
+                executable,
+                &loaded.manifest.package.version,
+                runtime_context.evaluation.architecture,
+            )?;
+            let canonical_root = fs::canonicalize(&paths.root).context(&paths.root)?;
+            let relative = target
+                .strip_prefix(&canonical_root)
+                .map_err(|_| {
+                    preparation_error("the main entry point is outside its install folder")
+                })?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let inventory = crate::uninstall_ownership::build_inventory(&plan, &reader)?;
+            let signed = inventory.get(&relative).ok_or_else(|| {
+                preparation_error("the new main executable is not in the signed inventory")
+            })?;
+            crate::uninstall_ownership::verify_file(&target, &relative, *signed)?;
+            if !platform::upgrade_entry_is_running(&target)? {
+                executor.launch_application(
+                    &paths.root,
+                    executable,
+                    &[],
+                    &loaded.manifest.package.version,
+                    runtime_context.evaluation.architecture,
+                )?;
+            }
+            Ok(())
+        })();
+        match restart {
+            Ok(()) => summary.restarted_previous_instance = true,
+            Err(error) => {
+                let warning = format!("The update completed but the previously running app could not restart automatically. Open the app manually: {error}");
+                sink.emit(InstallEvent::Log {
+                    level: "warning".into(),
+                    message: warning.clone(),
+                });
+                summary.restart_warning = Some(warning);
+            }
+        }
+    }
+    sink.emit(InstallEvent::Complete {
+        summary: summary.clone(),
+    });
+    Ok(summary)
 }
 
 fn extract_payload(
