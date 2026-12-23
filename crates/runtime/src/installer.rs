@@ -151,8 +151,17 @@ pub struct PreviousInstallPreferences {
 struct ProgressUpgrade {
     request: InstallRequest,
     receipt_hash: [u8; 32],
+    incoming_identity: [u8; 32],
     previous_version: Version,
     previous_main: Option<String>,
+}
+
+fn update_error_after_close(error: Error, was_running: bool) -> Error {
+    if was_running {
+        Error::message(format!("{error}; the previously running app stayed closed. Check the recovery result before reopening it manually."))
+    } else {
+        error
+    }
 }
 
 fn preparation_error(reason: &str) -> Error {
@@ -456,6 +465,7 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
             ..InstallRequest::default()
         },
         receipt_hash: appwrap_core::integrity::sha256(&receipt_bytes),
+        incoming_identity: appwrap_core::integrity::sha256(&incoming_overlay.signature_message()),
         previous_version: receipt.version,
         previous_main,
     }))
@@ -631,9 +641,21 @@ fn install_inner(
             message: DRY_RUN_BANNER.into(),
         });
     }
-    let loaded = profiler.measure("verify", 1, || {
-        load_installer(&request.installer, &request.trusted_keys)
+    // One verified archive/manifest view for the complete transaction. Bind the
+    // automatic review to the signed runtime, archive and manifest identity,
+    // not just the same publisher key or the file name.
+    let (loaded, reader, overlay) = profiler.measure("verify", 1, || {
+        load_verified_installer(&request.installer, &request.trusted_keys)
     })?;
+    if let Some(expected) = progress {
+        if appwrap_core::integrity::sha256(&overlay.signature_message())
+            != expected.incoming_identity
+        {
+            return Err(preparation_error(
+                "the incoming signed package changed after discovery",
+            ));
+        }
+    }
     sink.emit(InstallEvent::Trust {
         trusted: loaded.trusted,
         key_id: loaded.key_id.clone(),
@@ -654,8 +676,7 @@ fn install_inner(
             "this package requires license acceptance; pass --accept-license or confirm in the installer UI".into(),
         ));
     }
-    let overlay = read_overlay(&request.installer)?;
-    let reader = ArchiveReader::open_overlay(&request.installer, &overlay)?;
+
     let cipher = match &loaded.manifest.security.hardware_binding {
         Some(binding) => Some(hardware_key(
             binding,
@@ -812,6 +833,7 @@ fn install_inner(
         let current = prepare_progress_upgrade(&request.installer)?
             .ok_or_else(|| preparation_error("the predecessor disappeared"))?;
         if current.receipt_hash != expected.receipt_hash
+            || current.incoming_identity != expected.incoming_identity
             || current.request.install_root != request.install_root
             || current.request.components != request.components
             || current.request.shortcuts != request.shortcuts
@@ -971,6 +993,7 @@ fn install_inner(
         }
     };
     let root_existed = root_backup.is_some() || paths.root.exists();
+    let mut manual_previous_entry: Option<(String, Version)> = None;
     let backup_version = if root_existed && !request.resume {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
             Error::Validation(
@@ -994,8 +1017,23 @@ fn install_inner(
                     "the prior registered uninstaller is outside its recorded state",
                 ));
             }
-            let previous_overlay = read_overlay(&receipt.uninstaller)?;
-            previous_overlay.verify_signature(&[])?;
+            let (previous_loaded, _, previous_overlay) =
+                load_verified_installer(&receipt.uninstaller, &[])?;
+            if previous_loaded.manifest.package.id != receipt.app_id
+                || !install_journal::same_recorded_version(
+                    &previous_loaded.manifest.package.version,
+                    &receipt.version,
+                )
+            {
+                return Err(preparation_error(
+                    "the previous registered package identity changed",
+                ));
+            }
+            manual_previous_entry = previous_loaded
+                .manifest
+                .package
+                .main_executable
+                .map(|exe| (exe, receipt.version.clone()));
             verify_registered_uninstaller(
                 &receipt.uninstaller,
                 &paths.state,
@@ -1040,29 +1078,96 @@ fn install_inner(
     } else {
         false
     };
-    if root_backup.is_some() {
-        if progress.is_none() {
-            stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+    let initial_transaction = (|| -> Result<()> {
+        if root_backup.is_some() || backup_version.is_some() {
+            if progress.is_none() {
+                if desktop_manual && !dry_run {
+                    // A manually reviewed or machine-scope update has no
+                    // automatic continuity contract. Do not close the user's
+                    // app behind its back; let it save and close explicitly.
+                    let entry = manual_previous_entry
+                        .as_ref()
+                        .map(|(exe, version)| (exe, version))
+                        .or_else(|| {
+                            loaded
+                                .manifest
+                                .package
+                                .main_executable
+                                .as_ref()
+                                .map(|exe| (exe, &loaded.manifest.package.version))
+                        });
+                    if let Some((executable, version)) = entry {
+                        let target = platform::resolve_target(
+                            &paths.root,
+                            executable,
+                            version,
+                            runtime_context.evaluation.architecture,
+                        )?;
+                        if platform::upgrade_entry_is_running(&target)? {
+                            return Err(Error::message("Save your work and close the application before continuing this manually reviewed update. Setup does not automatically reopen apps on this path."));
+                        }
+                    }
+                } else {
+                    stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+                }
+            }
         }
-    } else if let Some(version) = backup_version {
-        if progress.is_none() {
-            stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
+        if let Some(version) = backup_version {
+            let backup = paths.version_backup(version);
+            install_journal::reject_linked_path(&backup)?;
+            if backup.exists() {
+                executor.remove_dir_all(&backup)?;
+            }
+            backup_metadata::mark_pending(executor.as_ref(), &backup)?;
+            profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
+            root_backup = Some(backup);
         }
-        let backup = paths.version_backup(version);
-        install_journal::reject_linked_path(&backup)?;
-        if backup.exists() {
-            executor.remove_dir_all(&backup)?;
-        }
-        // Mark the new layout before copying. An interrupted new backup
-        // must not interpret an app's integration.json as legacy metadata.
-        backup_metadata::mark_pending(executor.as_ref(), &backup)?;
-        profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
-        root_backup = Some(backup);
+        // Until here the install folder and Windows registration are unchanged.
+        write_json_atomic(executor.as_ref(), &paths.journal(), &journal)
+    })();
+    if let Err(error) = initial_transaction {
+        return Err(if let Some(expected) = progress.filter(|_| was_running) {
+            let reopen = (|| -> Result<()> {
+                // Before any installed payload write, reopen only by repeating
+                // the exact predecessor ownership, receipt and journal proof.
+                let verified = prepare_progress_upgrade(&request.installer)?
+                    .ok_or_else(|| preparation_error("the previous installation disappeared"))?;
+                if verified.receipt_hash != expected.receipt_hash
+                    || verified.incoming_identity != expected.incoming_identity
+                    || verified.previous_main != expected.previous_main
+                {
+                    return Err(preparation_error(
+                        "the previous installation changed during the failed preparation",
+                    ));
+                }
+                let executable = expected.previous_main.as_ref().ok_or_else(|| {
+                    preparation_error("the previous main entry point is unavailable")
+                })?;
+                let target = platform::resolve_target(
+                    &paths.root,
+                    executable,
+                    &expected.previous_version,
+                    runtime_context.evaluation.architecture,
+                )?;
+                if !platform::upgrade_entry_is_running(&target)? {
+                    executor.launch_application(
+                        &paths.root,
+                        executable,
+                        &[],
+                        &expected.previous_version,
+                        runtime_context.evaluation.architecture,
+                    )?;
+                }
+                Ok(())
+            })();
+            match reopen {
+                Ok(()) => Error::message(format!("{error}; the update did not reach the installation write stage and the verified previous app was reopened.")),
+                Err(reason) => Error::message(format!("{error}; the previously running app was closed, but a safe automatic reopen could not be proved ({reason}). Check the recovery state and reopen it manually.")),
+            }
+        } else {
+            error
+        });
     }
-    // Keep the completed predecessor's journal if the request is refused,
-    // the app cannot stop, or the backup cannot be prepared. The install
-    // folder and registration have not changed before this point.
-    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
 
     executor.set_step("extract");
     sink.emit(InstallEvent::StepStarted {
@@ -1090,7 +1195,7 @@ fn install_inner(
         }
         // Extraction only stages payload files; the install root has not
         // been modified. Keep the predecessor and recovery files intact.
-        return Err(
+        return Err(update_error_after_close(
             match rollback_after_failure(
                 &paths,
                 root_existed,
@@ -1108,7 +1213,8 @@ fn install_inner(
                     Error::message(format!("{error}; recovery incomplete: {recovery}"))
                 }
             },
-        );
+            was_running,
+        ));
     }
     let shortcut_choices = effective_shortcut_choices(
         &loaded.manifest,
@@ -1181,18 +1287,22 @@ fn install_inner(
                 sink,
                 executor.as_ref(),
             );
-            return Err(match recovery {
-                Ok(()) => error,
-                Err(recovery) => {
-                    Error::message(format!("{error}; recovery incomplete: {recovery}"))
-                }
-            });
+            return Err(update_error_after_close(
+                match recovery {
+                    Ok(()) => error,
+                    Err(recovery) => {
+                        Error::message(format!("{error}; recovery incomplete: {recovery}"))
+                    }
+                },
+                was_running,
+            ));
         }
     };
 
     // Never mark integrations in progress until the rollback state is durable.
     journal.stage = JournalStage::Integrating;
-    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
+    write_json_atomic(executor.as_ref(), &paths.journal(), &journal)
+        .map_err(|error| update_error_after_close(error, was_running))?;
     let mut completed_actions = Vec::new();
     let mut receipt_committed = false;
     let mut migration_receipt_bytes = None;
@@ -1428,7 +1538,12 @@ fn install_inner(
             sink,
             executor.as_ref(),
         )
-        .map_err(|recovery| Error::message(format!("{error}; recovery incomplete: {recovery}")))?;
+        .map_err(|recovery| {
+            update_error_after_close(
+                Error::message(format!("{error}; recovery incomplete: {recovery}")),
+                was_running,
+            )
+        })?;
         return Err(if was_running {
             Error::message(format!("{error}; the previously running app was closed gracefully. Reopen it after checking the recovery result."))
         } else {

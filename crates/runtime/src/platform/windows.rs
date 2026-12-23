@@ -1839,7 +1839,7 @@ pub(crate) fn stop_current_user_for_upgrade(target: &Path) -> Result<bool> {
             ));
         }
         if Instant::now() >= deadline {
-            return Err(Error::message("The application is still running. Save your work, close it and run Setup again. No installation files were changed."));
+            return Err(Error::message("The application is still running. Some windows may have closed; save your work, close the remaining app windows and run Setup again. No installation files were changed."));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
