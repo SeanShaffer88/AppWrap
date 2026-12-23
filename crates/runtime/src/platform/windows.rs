@@ -1713,6 +1713,7 @@ fn same_upgrade_user(process: windows_sys::Win32::Foundation::HANDLE) -> Result<
 fn scan_upgrade_processes(target: &Path) -> Result<Vec<UpgradeProcess>> {
     use windows_sys::Win32::Foundation::{
         GetLastError, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -1720,7 +1721,8 @@ fn scan_upgrade_processes(target: &Path) -> Result<Vec<UpgradeProcess>> {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     let name = target
         .file_name()
@@ -1769,6 +1771,21 @@ fn scan_upgrade_processes(target: &Path) -> Result<Vec<UpgradeProcess>> {
                     pid: entry.th32ProcessID,
                     handle: raw,
                 };
+                // Windows can retain a terminated process object and list it in
+                // snapshots while another owner still holds its process handle.
+                // Only nonsignaled handles can represent a running app.
+                match unsafe { WaitForSingleObject(process.handle, 0) } {
+                    WAIT_OBJECT_0 => {
+                        ok = unsafe { Process32NextW(snapshot.handle, &mut entry) };
+                        continue;
+                    }
+                    WAIT_TIMEOUT => {}
+                    _ => {
+                        return Err(Error::message(
+                            "Could not confirm whether a same-named process is running",
+                        ))
+                    }
+                }
                 let mut buffer = vec![0u16; 32768];
                 let mut size = buffer.len() as u32;
                 if unsafe {
@@ -1788,7 +1805,15 @@ fn scan_upgrade_processes(target: &Path) -> Result<Vec<UpgradeProcess>> {
                     if !same_upgrade_user(process.handle)? {
                         return Err(Error::message("The installed application is running under another Windows user or session. Close it before updating."));
                     }
-                    result.push(process);
+                    match unsafe { WaitForSingleObject(process.handle, 0) } {
+                        WAIT_OBJECT_0 => {}
+                        WAIT_TIMEOUT => result.push(process),
+                        _ => {
+                            return Err(Error::message(
+                                "Could not confirm whether the application is running",
+                            ))
+                        }
+                    }
                 }
             }
         }
@@ -2226,6 +2251,43 @@ mod tests {
             .join("AppWrap-nonexistent-alternate-image")
             .join(current.file_name().unwrap());
         assert!(scan_upgrade_processes(&alternate).unwrap().is_empty());
+    }
+
+    #[test]
+    fn progress_upgrade_scan_ignores_exited_process_with_retained_handle() {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-exited-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let target = directory.join("appwrap-exited-fixture.exe");
+        fs::copy(std::env::current_exe().unwrap(), &target).unwrap();
+        let mut child = std::process::Command::new(&target)
+            .arg("--list")
+            .creation_flags(0x08000000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("launch an inert copy of the test binary");
+        assert!(child.wait().unwrap().success());
+        // The Child deliberately remains alive so Windows retains its handle.
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.as_raw_handle().cast(), 0) },
+            WAIT_OBJECT_0
+        );
+        let observed = scan_upgrade_processes(&target);
+        drop(child);
+        fs::remove_file(&target).unwrap();
+        fs::remove_dir(&directory).unwrap();
+        assert!(observed.unwrap().is_empty());
     }
 
     #[test]

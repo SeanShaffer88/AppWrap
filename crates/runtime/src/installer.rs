@@ -1111,37 +1111,35 @@ fn install_inner(
         false
     };
     let initial_transaction = (|| -> Result<()> {
-        if root_backup.is_some() || backup_version.is_some() {
-            if progress.is_none() {
-                if desktop_manual && !dry_run {
-                    // A manually reviewed or machine-scope update has no
-                    // automatic continuity contract. Do not close the user's
-                    // app behind its back; let it save and close explicitly.
-                    let entry = manual_previous_entry
-                        .as_ref()
-                        .map(|(exe, version)| (exe, version))
-                        .or_else(|| {
-                            loaded
-                                .manifest
-                                .package
-                                .main_executable
-                                .as_ref()
-                                .map(|exe| (exe, &loaded.manifest.package.version))
-                        });
-                    if let Some((executable, version)) = entry {
-                        let target = platform::resolve_target(
-                            &paths.root,
-                            executable,
-                            version,
-                            runtime_context.evaluation.architecture,
-                        )?;
-                        if platform::upgrade_entry_is_running(&target)? {
-                            return Err(Error::message("Save your work and close the application before continuing this manually reviewed update. Setup does not automatically reopen apps on this path."));
-                        }
+        if (root_backup.is_some() || backup_version.is_some()) && progress.is_none() {
+            if desktop_manual && !dry_run {
+                // A manually reviewed or machine-scope update has no
+                // automatic continuity contract. Do not close the user's
+                // app behind its back; let it save and close explicitly.
+                let entry = manual_previous_entry
+                    .as_ref()
+                    .map(|(exe, version)| (exe, version))
+                    .or_else(|| {
+                        loaded
+                            .manifest
+                            .package
+                            .main_executable
+                            .as_ref()
+                            .map(|exe| (exe, &loaded.manifest.package.version))
+                    });
+                if let Some((executable, version)) = entry {
+                    let target = platform::resolve_target(
+                        &paths.root,
+                        executable,
+                        version,
+                        runtime_context.evaluation.architecture,
+                    )?;
+                    if platform::upgrade_entry_is_running(&target)? {
+                        return Err(Error::message("Save your work and close the application before continuing this manually reviewed update. Setup does not automatically reopen apps on this path."));
                     }
-                } else {
-                    stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
                 }
+            } else {
+                stop_for_update(executor.as_ref(), &loaded.manifest, &paths.root)?;
             }
         }
         if let Some(version) = backup_version {
