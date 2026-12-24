@@ -18,14 +18,14 @@ AppWrap vereint Windows Setup (.exe) und PortableApps-Pakete in einem Offline-fi
 
 ## Download
 
-Diese Anleitung beschreibt die stabile Version 1.16.4. MSI installiert Studio für das aktuelle Konto; PAF installiert das PortableApps-Paket mit `AppWrapPortable.exe`. Die Beispiel-EXE ist ein inertes generiertes Setup, nicht der Studio-Installer.
+Diese Anleitung beschreibt die stabile Version 1.17.0. MSI installiert Studio für das aktuelle Konto; PAF installiert das PortableApps-Paket mit `AppWrapPortable.exe`. Die Beispiel-EXE ist ein inertes generiertes Setup, nicht der Studio-Installer.
 
 [Neueste stabile Version](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [Inertes Beispiel-EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [Notizen und SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [Inertes Beispiel-EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [Notizen und SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Sicherheit:** Nur von der offiziellen Veröffentlichung herunterladen und SHA-256 mit den veröffentlichten Werten vergleichen. Eine Hash-Übereinstimmung prüft Integrität, nicht unabhängig die Herausgeberidentität; keine Authenticode-Signatur wird behauptet. Für das Beispiel-Setup den öffentlichen Ed25519-Schlüssel aus den vertrauenswürdigen Release-Notizen außerhalb des Installers prüfen, nicht aus der Datei kopieren. Der Beispielschlüssel gilt nicht für MSI/PAF. Bei nicht überprüfbarer Herkunft oder Datei abbrechen und Windows-Warnungen nicht automatisch umgehen.
 

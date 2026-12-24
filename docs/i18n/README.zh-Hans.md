@@ -18,14 +18,14 @@ AppWrap 在一个离线优先的工作区中创建 Windows Setup（.exe）与 Po
 
 ## 下载
 
-本指南介绍稳定版 1.16.4。MSI 为当前用户安装 Studio；PAF 安装 PortableApps 软件包后运行 `AppWrapPortable.exe`。示例 EXE 是惰性的生成安装程序示例，并非 Studio 安装程序。
+本指南介绍稳定版 1.17.0。MSI 为当前用户安装 Studio；PAF 安装 PortableApps 软件包后运行 `AppWrapPortable.exe`。示例 EXE 是惰性的生成安装程序示例，并非 Studio 安装程序。
 
 [最新稳定版](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [惰性示例 EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [发布说明和 SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [惰性示例 EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [发布说明和 SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **安全：** 仅从官方发布页面下载，并与发布说明中的 SHA-256 比较。哈希一致性验证文件完整性，并非独立认证发布者身份；不声明 Windows Authenticode 签名。对于示例 Setup，请从安装文件之外可信的发布说明核实 Ed25519 公钥，不要使用从待检查文件复制的公钥。示例公钥不适用于 MSI/PAF。无法确认来源或文件时请停止，不要自动绕过警告。
 

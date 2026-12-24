@@ -23,18 +23,18 @@ Create Windows Setup (`.exe`) and PortableApps packages in one offline-first des
 
 **[Latest stable release](https://github.com/SeanShaffer88/AppWrap/releases/latest) · [All releases](https://github.com/SeanShaffer88/AppWrap/releases)**
 
-Current verified stable release: [AppWrap 1.16.4](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4). The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
+Current verified stable release: [AppWrap 1.17.0](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0). The unified Studio workspace is released, with a single composer and optional Advanced Options. Windows 11 x64 is the verified target.
 
-| Choose a package | Download 1.16.4 | What you get |
+| Choose a package | Download 1.17.0 | What you get |
 | --- | --- | --- |
-| Windows Studio installer (.msi) | [Download MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi) | Install AppWrap Studio for the current user |
-| Studio PortableApps (.paf.exe) | [Download PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe) | Extract the PortableApps package, then run `AppWrapPortable.exe` |
-| Sample generated Setup (.exe) | [Download inert sample](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe) | Example of generated Windows Setup, **not** the Studio installer |
-| File integrity and sample signer | [Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4) | Published hashes for all three packages and the exact sample's public key |
+| Windows Studio installer (.msi) | [Download MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi) | Install AppWrap Studio for the current user |
+| Studio PortableApps (.paf.exe) | [Download PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe) | Extract the PortableApps package, then run `AppWrapPortable.exe` |
+| Sample generated Setup (.exe) | [Download inert sample](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe) | Example of generated Windows Setup, **not** the Studio installer |
+| File integrity and sample signer | [Release notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0) | Published hashes for all three packages and the exact sample's public key |
 
 **Download safely:** verify the official release source and SHA-256 before launching any downloaded file. These are not Authenticode-signed release assertions. A matching hash establishes integrity against the published artifact, not independent publisher identity. For the sample Setup, verify its Ed25519 public key from the trusted release notes outside the installer; do not trust a key copied from the file itself. The sample key does not apply to Studio MSI or PortableApps. Stop if the source or file cannot be verified, and do not bypass Windows warnings automatically.
 
-[Verification status](docs/VERIFICATION.md) · [Security policy](docs/SECURITY.md) · [Release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+[Verification status](docs/VERIFICATION.md) · [Security policy](docs/SECURITY.md) · [Release notes](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Studio needs Microsoft Edge WebView2 Runtime.** If Studio cannot open, install or repair the runtime, then open AppWrap again. For an offline PC, get the x64 [Evergreen Standalone Installer](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) on a PC with internet access. The AppWrap CLI and MCP server do not need WebView2.
 
@@ -43,13 +43,13 @@ The localized documentation links are machine-translated quick guides awaiting r
 ## Quick start
 
 1. Drop or choose your application folder; AppWrap reads metadata locally without running the app.
-2. Review detected fields, choose Windows Installer, PortableApps, or both, and select an output location.
+2. Review detected fields, including candidate-specific dependency evidence where available, choose Windows Installer, PortableApps, or both, and select an output location. These metadata hints do not install prerequisites automatically.
 3. Expand **Advanced Options** for signing, PortableApps configuration, the manifest, or installation behavior. Windows Setup needs an explicit local signing key; PortableApps needs a formatted source folder and authorized pinned tools.
 4. Build locally and test the resulting package before distributing it. Review the [generated installer behavior](#generated-windows-setup) and [security policy](docs/SECURITY.md).
 
 ## Generated Windows Setup
 
-AppWrap 1.16.4 is a maintenance update for signed per-user applications with a proven hidden-window graceful-close contract. Package authors may opt in through [`upgrade_close_window_class`](docs/MANIFEST.md#installation); the application must save and exit or veto `WM_CLOSE`. The installer does not force termination or preserve unsaved memory, and refuses ambiguous or non-exiting applications before payload changes. A signed `upgrade_hidden_restart_flag` can restore the app to the notification area when its verified main window was hidden; it does not copy process command lines. Existing packages keep the visible-window policy. Setup now selects its package-specific view before revealing the native window; an automatic upgrade begins only after the compact progress view is prepared. Invalid or unreadable executable/package startup reports an error instead of opening Studio.
+AppWrap 1.16.4 introduced maintenance improvements for signed per-user applications with a proven hidden-window graceful-close contract. Package authors may opt in through [`upgrade_close_window_class`](docs/MANIFEST.md#installation); the application must save and exit or veto `WM_CLOSE`. The installer does not force termination or preserve unsaved memory, and refuses ambiguous or non-exiting applications before payload changes. A signed `upgrade_hidden_restart_flag` can restore the app to the notification area when its verified main window was hidden; it does not copy process command lines. Existing packages keep the visible-window policy. Setup now selects its package-specific view before revealing the native window; an automatic upgrade begins only after the compact progress view is prepared. Invalid or unreadable executable/package startup reports an error instead of opening Studio.
 
 These behaviors apply to Windows `.exe` installers generated with the current AppWrap runtime, not to AppWrap Studio's own `.msi` or PortableApps package.
 
@@ -169,7 +169,7 @@ automatically only after an interactive crash, never in CI/headless loops.
 
 ## Release packages
 
-The standard AppWrap release publishes its own per-user MSI, a PortableApps.com package, and an inert generated Setup demonstration. The [current 1.16.4 downloads](#start-here) are listed above. AppWrap Studio creates separate Windows Setup `.exe` and PortableApps output packages from your own application files.
+The standard AppWrap release publishes its own per-user MSI, a PortableApps.com package, and an inert generated Setup demonstration. The [current 1.17.0 downloads](#start-here) are listed above. AppWrap Studio creates separate Windows Setup `.exe` and PortableApps output packages from your own application files.
 
 The portable installer follows the PortableApps.com format with `AppInfo`, `App`,
 and `Data` directories and includes a custom AppWrap left-pane banner. Its

@@ -18,14 +18,14 @@ AppWrap reúne Windows Setup (.exe) e pacotes PortableApps em um ambiente de tra
 
 ## Baixar
 
-Este guia descreve a versão estável 1.16.4. O MSI instala Studio para a conta atual; o PAF instala o pacote PortableApps com `AppWrapPortable.exe`. O EXE de exemplo é um instalador gerado inerte, não o instalador Studio.
+Este guia descreve a versão estável 1.17.0. O MSI instala Studio para a conta atual; o PAF instala o pacote PortableApps com `AppWrapPortable.exe`. O EXE de exemplo é um instalador gerado inerte, não o instalador Studio.
 
 [Última estável](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [MSI Windows Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [EXE de exemplo inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [Notas e SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [MSI Windows Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [EXE de exemplo inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [Notas e SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Segurança:** baixe da publicação oficial e compare o SHA-256 com os valores publicados. O hash correspondente verifica integridade, não identidade independente do editor; não há afirmação de assinatura Authenticode. Para o EXE de exemplo, verifique sua chave pública Ed25519 nas notas confiáveis fora do instalador, não uma chave copiada do próprio arquivo. A chave exemplo não se aplica a MSI/PAF. Pare se não conseguir verificar fonte ou arquivo e não ignore alertas automaticamente.
 

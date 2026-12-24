@@ -18,14 +18,14 @@ AppWrap unisce Windows Setup (.exe) e pacchetti PortableApps in un ambiente di l
 
 ## Scarica
 
-Questa guida descrive la versione stabile 1.16.4. L'MSI installa Studio per l'utente corrente; il PAF installa il pacchetto PortableApps da cui eseguire `AppWrapPortable.exe`. L'EXE di esempio è un setup generato inerte, non l'installatore di Studio.
+Questa guida descrive la versione stabile 1.17.0. L'MSI installa Studio per l'utente corrente; il PAF installa il pacchetto PortableApps da cui eseguire `AppWrapPortable.exe`. L'EXE di esempio è un setup generato inerte, non l'installatore di Studio.
 
 [Ultima stabile](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [MSI Windows Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [EXE di esempio inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [Note e SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [MSI Windows Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [EXE di esempio inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [Note e SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Sicurezza:** scarica dalla pubblicazione ufficiale e confronta lo SHA-256 con i valori nelle note. La corrispondenza verifica l'integrità, non l'identità indipendente del produttore; non si afferma una firma Authenticode. Per il setup di esempio verifica la chiave pubblica Ed25519 nelle note affidabili esterne all'installer, non una chiave copiata dal file stesso. La chiave esempio non si applica a MSI/PAF. Se non puoi verificare fonte o file, fermati e non ignorare automaticamente gli avvisi.
 
