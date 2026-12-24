@@ -1,6 +1,18 @@
 # Verification status
 
-## Current stable: AppWrap 1.16.3 (2026-12-23)
+## Current stable: AppWrap 1.16.4 (2026-12-23)
+
+[Published release, downloads, notes and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4). Exact staged source [9d4df54](https://github.com/SeanShaffer88/AppWrap/commit/9d4df545e82bc948b334c6a2e93a2936c9efa709), [CI 51450078838](https://github.com/SeanShaffer88/AppWrap/actions/runs/51450078838), and [official stage 51450151963](https://github.com/SeanShaffer88/AppWrap/actions/runs/51450151963) passed. The three published packages matched the tested stage bytes. The stage runtime SHA-256 was `38922c81101aef1a8c2e3d1752d66e4cb154de71ba02a489d17281f9c475f716`.
+
+- Native offline Windows 11 x64: signed actual prior TrayPad hidden-start, dismissed-hidden, visible and closed modes preserved synthetic notes and prior shortcut choices, with normal graceful shutdown/restart when appropriate and no launch when closed. An injected pre-write sharing failure reopened the exact previously installed hidden app without changing installation files or data.
+- Generated installer prepared its actual compact progress view before revealing the window; the calibrated visible-console and framebuffer observations are bounded to the tested sessions. No force termination or unsaved-memory preservation is claimed.
+- Exact AppWrap MSI clean install/removal and 1.16.3 upgrade, exact PortableApps upgrade/relocation/Studio launch and close, and signed Sample trust checks, dry run, actual installation and registered interactive cancel/removal passed. Refer to the release notes for exact scope and limitations.
+
+## Development candidate: AppWrap 1.17.0 (not released)
+
+Source changes [PR 148](https://github.com/SeanShaffer88/AppWrap/pull/148) and [PR 149](https://github.com/SeanShaffer88/AppWrap/pull/149) are merged. Both complete hosted Windows/Linux checks passed, including [combined CI 51564438602](https://github.com/SeanShaffer88/AppWrap/actions/runs/51564438602) and [combined CI 51564427651](https://github.com/SeanShaffer88/AppWrap/actions/runs/51564427651). The combined source tree was `30989dce1432f901c70e76caf723c7722192794b` before version/documentation preparation. Exact release-candidate versioned builds, stage receipts, staged package hashes, actual native Studio/installer DPI and keyboard checks, and actual MSI/PAF/Sample lifecycle are separate gates; do not infer that a 1.17.0 artifact has passed them or is available. Browser DPR emulation is not native Windows scaling, and an offline mocked bridge does not execute an installer. The new `source-hints` report is read-only candidate-local evidence, not a prerequisite solver or installation capability.
+
+## Prior stable: AppWrap 1.16.3 (2026-12-23)
 
 [Published release, downloads and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.3). The unified Studio composer is released. AppWrap Studio's MSI, PortableApps package and generated Sample are separate assets; the generated runtime introduced upgrade continuity in 1.16.2 and corrected verified mixed-separator default-root recognition in 1.16.3.
 
