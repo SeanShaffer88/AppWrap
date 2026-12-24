@@ -45,8 +45,8 @@ try {
             case 'reveal_startup_window': globalThis.firstPresented = { route: args.route, mode: document.body.dataset.mode, unified: window.AppWrapUnified.mounted, visible: !document.querySelector('#unified-workspace').hidden }; return {};
             case 'choose_directory': return paths.shift();
             case 'inspect_studio_source': {
-              const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400},{source:'Fixture.runtimeconfig.json',bytes:200},{source:'WebView2Loader.dll',bytes:600},{source:'vcruntime140_1.dll',bytes:700}],totalBytes:5900},
-                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0.17',publisher:'Fixture Publisher',description:'Test fixture',applicationIcon:{width:256,height:256,bitDepth:32},runtimeHints:{dotNet:{kind:'shared_frameworks',frameworks:[{name:'Microsoft.WindowsDesktop.App',version:'8.0.0'}],rollForward:'Minor'},adjacentWebview2Loader:true}},{relativePath:'Helper.exe',architecture:'x64',runtimeHints:{dotNet:{kind:'included_frameworks'},adjacentWebview2Loader:false}}],truncated:false}};
+              const answer = {status:'complete',inventory:{root:args.sourceRoot,files:[{source:'Fixture.exe',bytes:4000},{source:'Helper.exe',bytes:400},{source:'Legacy.exe',bytes:600},{source:'Fixture.runtimeconfig.json',bytes:200},{source:'WebView2Loader.dll',bytes:600},{source:'vcruntime140_1.dll',bytes:700}],totalBytes:6500},
+                metadata:{candidates:[{relativePath:'Fixture.exe',architecture:'x64',name:'Fixture Tool',version:'2.0.0.17',publisher:'Fixture Publisher',description:'Test fixture',applicationIcon:{width:256,height:256,bitDepth:32},runtimeHints:{dotNet:{kind:'shared_frameworks',frameworks:[{name:'Microsoft.WindowsDesktop.App',version:'8.0.0'}],rollForward:'Minor'},adjacentWebview2Loader:true}},{relativePath:'Helper.exe',architecture:'x64',runtimeHints:{dotNet:{kind:'included_frameworks'},adjacentWebview2Loader:false}},{relativePath:'Legacy.exe',architecture:'x64'}],truncated:false}};
               if (args.sourceRoot.endsWith('PortableFixtureReady')) answer.metadata.portableApps = {
                 appId:'ExamplePortable', name:'Package name must not replace manual input',
                 displayVersion:'3.0.0', publisher:'Detected publisher', appOnlySelection:false,
@@ -206,6 +206,11 @@ try {
     await page.locator('#unified-executable').selectOption('Helper.exe');
     assert.match(await page.locator('#unified-source-status').textContent(),/declares included frameworks/);
     assert.doesNotMatch(await page.locator('#unified-source-status').textContent(),/WindowsDesktop|WebView2/);
+    await page.locator('#unified-executable').selectOption('Legacy.exe');
+    const genericHints = await page.locator('#unified-source-status').textContent();
+    assert.match(genericHints,/Package file list: .NET metadata/);
+    assert.match(genericHints,/not verified prerequisites for the selected executable/);
+    assert.doesNotMatch(genericHints,/WindowsDesktop|This executable imports/);
     await page.locator('#unified-executable').selectOption('__none__');
     const dataOnly = JSON.parse(await page.locator('#manifest-editor').inputValue());
     assert.equal(dataOnly.package.main_executable,undefined);

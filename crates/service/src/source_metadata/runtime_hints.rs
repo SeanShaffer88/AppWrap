@@ -118,7 +118,19 @@ fn valid_framework(framework: &Framework) -> bool {
     {
         return false;
     }
-    appwrap_core::version::Version::parse(v).is_ok_and(|version| version.numbers.len() == 3)
+    let valid_suffix = |suffix: &str| {
+        suffix.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    };
+    appwrap_core::version::Version::parse(v).is_ok_and(|version| {
+        version.numbers.len() == 3
+            && version.prerelease.as_deref().is_none_or(valid_suffix)
+            && version.build.as_deref().is_none_or(valid_suffix)
+    })
 }
 
 fn dot_net_config(bytes: &[u8]) -> DotNetHint {
@@ -216,6 +228,7 @@ mod tests {
             "Microsoft.WindowsDesktop.App"
         );
         assert_eq!(serialized["frameworks"][0]["version"], "8.0.0");
+        assert!(matches!(dot_net_config(br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0-preview.1+build.2"}}}"#), DotNetHint::SharedFrameworks { .. }));
         let mut with_bom = b"\xef\xbb\xbf".to_vec();
         with_bom.extend(INCLUDED);
         assert_eq!(dot_net_config(&with_bom), DotNetHint::IncludedFrameworks);
@@ -224,6 +237,9 @@ mod tests {
             br#"{"runtimeOptions":{"includedFrameworks":[]}}"#,
             br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"},"includedFrameworks":[]}}"#,
             br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0+payload<unsafe>"}}}"#,
+            br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0+"}}}"#,
+            br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0+a+b"}}}"#,
+            br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0-foo..bar"}}}"#,
             br#"{"runtimeOptions":{"framework":{"name":"unrelated","version":"8.0.0"}}}"#,
             br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"},"rollForward":"bad"}}"#,
             br#"{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"},"framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,

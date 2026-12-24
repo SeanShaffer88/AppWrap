@@ -30,7 +30,8 @@ install a prerequisite. Inspect the same guarded metadata directly with:
     appwrap.exe --cli source-hints "E:\Builds\Example" --json
 
 - A matching `<executable>.runtimeconfig.json` beside the executable can declare
-  known .NET shared frameworks and requested versions. AppWrap shows declared
+  known .NET shared frameworks and requested three-part numeric versions with
+  optional nonempty dot-separated prerelease/build identifiers. AppWrap shows declared
   values and a recognized top-level roll-forward setting; it does not resolve
   the actual runtime selected on another PC. Included-framework metadata is
   distinguished from shared prerequisites. Missing or unclassified metadata does

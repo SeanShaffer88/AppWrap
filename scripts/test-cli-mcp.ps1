@@ -164,9 +164,11 @@ try {
     if ($hintReply.result.isError -or $hintCandidate.Count -ne 1 -or $hintCandidate[0].relativePath -ne 'Candidate.exe' -or $hintCandidate[0].runtimeHints.dotNet.kind -ne 'shared_frameworks' -or $hintCandidate[0].runtimeHints.dotNet.frameworks[0].version -ne '8.0.2' -or $hintCandidate[0].runtimeHints.dotNet.rollForward -ne 'Disable') {
         throw 'MCP source-hints did not return candidate-local .NET evidence.'
     }
-    $process.StandardInput.WriteLine((@{ jsonrpc='2.0'; id=18; method='tools/call'; params=@{ name='appwrap_command'; arguments=@{ command='source-hints'; arguments=@($hintFolder, '--overwrite'); timeout_seconds=30 } } } | ConvertTo-Json -Depth 8 -Compress))
-    $hintBad = Read-Response $process 18
-    if (-not $hintBad.result.isError) { throw 'MCP source-hints accepted a mutation flag.' }
+    foreach ($bad in @('--overwrite', '--mcp', 'D:/another-source')) {
+        $process.StandardInput.WriteLine((@{ jsonrpc='2.0'; id=18; method='tools/call'; params=@{ name='appwrap_command'; arguments=@{ command='source-hints'; arguments=@($hintFolder, $bad); timeout_seconds=30 } } } | ConvertTo-Json -Depth 8 -Compress))
+        $hintBad = Read-Response $process 18
+        if (-not $hintBad.result.isError -or $hintBad.result.structuredContent.error.code -ne 'invalid_source_hints_arguments') { throw 'MCP source-hints did not reject a second argument at its command boundary.' }
+    }
     if ((Get-FileHash -LiteralPath $hintExe).Hash -ne $hintExeHash -or (Get-FileHash -LiteralPath $hintConfig).Hash -ne $hintConfigHash -or @(Get-ChildItem -LiteralPath $hintFolder).Count -ne 2) { throw 'MCP source-hints changed fixture bytes or created an output file.' }
 
     $process.StandardInput.Close()

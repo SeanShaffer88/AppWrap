@@ -219,7 +219,7 @@
       const allowed = ['Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App', 'Microsoft.AspNetCore.App'];
       const names = dotNet.frameworks.slice(0, 8)
         .filter(row => allowed.includes(row?.name) && typeof row.version === 'string' &&
-          row.version.length <= 64 && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9.+-]+)?$/i.test(row.version))
+          row.version.length <= 64 && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/i.test(row.version))
         .map(row => row.name + ' ' + row.version);
       const rollForward = ['Disable', 'LatestPatch', 'Minor', 'LatestMinor', 'Major', 'LatestMajor'].includes(dotNet.rollForward) ?
         ' Declared roll-forward: ' + dotNet.rollForward + '.' : '';
@@ -243,19 +243,20 @@
     }
     return hints;
   }
-  function runtimeHints(files, includeGeneric = true) {
-    const names = files.map(({source}) => filename(source).toLowerCase());
+  function runtimeHints(files, label = 'Source folder') {
+    const names = (Array.isArray(files) ? files : []).filter(file => typeof file?.source === 'string')
+      .map(({source}) => filename(source).toLowerCase());
     const hints = [];
-    if (includeGeneric && names.some(name => /[.](?:runtimeconfig|deps)[.]json$/.test(name))) {
-      hints.push('.NET metadata is present.');
-    } else if (includeGeneric && names.some(name => name.endsWith('.exe.config'))) {
-      hints.push('An executable configuration file is present; it may be for .NET Framework.');
+    if (names.some(name => /[.](?:runtimeconfig|deps)[.]json$/.test(name))) {
+      hints.push(label + ': .NET metadata is present.');
+    } else if (names.some(name => name.endsWith('.exe.config'))) {
+      hints.push(label + ': an executable configuration file is present; it may be for .NET Framework.');
     }
-    if (includeGeneric && names.includes('webview2loader.dll')) hints.push('A WebView2 loader is included.');
+    if (names.includes('webview2loader.dll')) hints.push(label + ': a WebView2 loader is included.');
     if (names.some(name => /^(?:vcruntime|msvcp)140[0-9_.]*[.]dll$/.test(name))) {
-      hints.push('Visual C++ runtime files are included.');
+      hints.push(label + ': Visual C++ runtime files are included.');
     }
-    if (hints.length) hints.push('These files are clues, not verified prerequisites.');
+    if (hints.length) hints.push('These filenames are clues, not verified prerequisites for the selected executable.');
     return hints;
   }
   function metadataOverrides() {
@@ -358,7 +359,7 @@
           candidates.find(item => pathKey(item.relativePath) === pathKey(current)).relativePath :
           (current ? '' : '__none__');
         const refreshed = candidates.find(item => item.relativePath === selectedPath);
-        showCandidates(candidates, selectedPath, [note, ...candidateRuntimeHints(refreshed)].join(' '));
+        showCandidates(candidates, selectedPath, [note, ...candidateRuntimeHints(refreshed), ...runtimeHints(scan.files)].join(' '));
         return;
       }
       const inferred = candidate ? filename(candidate.relativePath).replace(/\.exe$/i, '') : filename(scan.root);
@@ -408,7 +409,7 @@
       const iconHint = applicationIconHint(candidate);
       if (iconHint) hints.push(iconHint);
       if (portable?.appId) hints.push('Found existing PortableApps metadata.');
-      hints.push(...candidateRuntimeHints(candidate), ...runtimeHints(scan.files, !candidate));
+      hints.push(...candidateRuntimeHints(candidate), ...runtimeHints(scan.files));
       if (exes.length > 64) hints.push('Showing the first 64 executables; use the manifest to choose another.');
       for (const warning of (Array.isArray(details?.warnings) ? details.warnings : []).slice(0,2)) {
         if (typeof warning === 'string' && warning.length <= 240) hints.push(warning);
@@ -489,7 +490,7 @@
     rememberOrigins(found, candidate);
     ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
     $('unified-source-status').textContent = candidate ?
-      [`Selected ${path}. Review metadata before building.`, applicationIconHint(candidate), ...candidateRuntimeHints(candidate)].filter(Boolean).join(' ') :
+      [`Selected ${path}. Review metadata before building.`, applicationIconHint(candidate), ...candidateRuntimeHints(candidate), ...(!candidate.runtimeHints ? runtimeHints(manifest.files, 'Package file list') : [])].filter(Boolean).join(' ') :
       path === '__none__' ? 'No executable will launch. The package contains data files only.' : 'Choose an executable, or select data files only.';
   }
 
