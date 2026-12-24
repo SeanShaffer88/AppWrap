@@ -40,6 +40,7 @@ Commands:
           [--runtime <AppWrap.exe>] [--signing-key <private-key>] [--key-id <id>]
           [--hardware-id <id>] [--overwrite] [--json]
   scan <folder> [--json]
+  source-hints <folder> [--json]   Read-only executable dependency evidence
   environment [--json]
   paf-review <portable-folder> [--previous <older-portable-folder>] [--json]
   project plan <project.awproj> [--json]
@@ -257,6 +258,65 @@ fn run_inner(arguments: &[String]) -> Result<i32> {
         }
         summary.push_str(
             "This review does not verify user data, installer or launcher icons, or an upgrade.\n",
+        );
+        print_output(&parsed, &report, &summary);
+        return Ok(0);
+    }
+    if parsed.command == "source-hints" {
+        if parsed.positionals.len() != 1
+            || !parsed.passthrough.is_empty()
+            || parsed.flags.iter().any(|name| name != "json")
+            || !parsed.repeated.is_empty()
+            || !parsed.options.is_empty()
+        {
+            return Err(Error::Validation(
+                "source-hints needs one local folder and accepts --json only.".into(),
+            ));
+        }
+        let report = appwrap_service::source_metadata::discover(&parsed.positionals[0])
+            .map_err(Error::Validation)?;
+        let mut summary = String::from(
+            "Local source hints. No executable was run; no prerequisites were added.\n",
+        );
+        for candidate in &report.candidates {
+            use appwrap_service::source_metadata::DotNetHint;
+            let hints = &candidate.runtime_hints;
+            let mut details = Vec::new();
+            match hints.dot_net {
+                Some(DotNetHint::SharedFrameworks { .. }) => {
+                    details.push(".NET shared frameworks declared")
+                }
+                Some(DotNetHint::IncludedFrameworks) => {
+                    details.push(".NET included frameworks declared")
+                }
+                Some(DotNetHint::Unclassified) => details.push(".NET configuration unclassified"),
+                None => {}
+            }
+            if hints.imports.load_time.webview2 {
+                details.push("WebView2 loader imported");
+            } else if hints.imports.delay_load.webview2 {
+                details.push("WebView2 loader delay-imported");
+            } else if hints.adjacent_webview2_loader {
+                details.push("adjacent WebView2 loader filename");
+            }
+            if hints.imports.load_time.visual_cpp {
+                details.push("Visual C++ runtime imported");
+            } else if hints.imports.delay_load.visual_cpp {
+                details.push("Visual C++ runtime delay-imported");
+            }
+            if !details.is_empty() {
+                summary.push_str(&format!(
+                    "{}: {}.\n",
+                    format_preview_field(&candidate.relative_path),
+                    details.join("; ")
+                ));
+            }
+        }
+        if report.truncated {
+            summary.push_str("Inspection reached a limit; this result is incomplete.\n");
+        }
+        summary.push_str(
+            "Hints are not verified requirements. Use --json for the available evidence.\n",
         );
         print_output(&parsed, &report, &summary);
         return Ok(0);

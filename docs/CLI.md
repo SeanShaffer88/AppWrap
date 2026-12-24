@@ -11,7 +11,7 @@ Run `appwrap.exe --cli --help` for the built-in command list. Commands share the
 The complete public command set is:
 
 ```text
-keygen validate analyze scan environment compile inspect verify preview sandbox
+keygen validate analyze scan source-hints environment compile inspect verify preview sandbox
 install uninstall installed-status check-update update self-update rollback delta sign recommend
 plugins receipt template open-output log telemetry finish paf-review
 ```
@@ -20,6 +20,14 @@ All operations default to offline/local behavior. `analyze`, `scan`,
 `environment`, `receipt`, `template`, `log`, and `open-output` expose the same
 services used by Studio Review and automation. For AI-client access through MCP,
 see [MCP server reference](MCP.md).
+
+## Inspect local executable hints
+
+    appwrap.exe --cli source-hints "E:\Builds\Example" --json
+
+Available in the development build. Reads a selected fixed-drive folder using
+the Studio metadata guard. It reports evidence, not prerequisites or target
+state. See [source metadata](SOURCE-FOLDER-METADATA.md#offline-runtime-evidence-in-development-builds).
 
 ## Review a PortableApps folder
 

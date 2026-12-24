@@ -37,6 +37,11 @@ Studio-command ↔ CLI/MCP audit, including what is intentionally desktop-only.
 
 ## Tool design
 
+In development builds, `appwrap_command` also accepts `source-hints` with exactly
+one absolute ordinary local source folder and no other options. It returns the
+same bounded, read-only [runtime evidence](SOURCE-FOLDER-METADATA.md#offline-runtime-evidence-in-development-builds)
+as the CLI without running the scanned executables or evaluating target prerequisites.
+
 The server exposes 32 tools. Every tool delegates to the same
 `--cli ... --json` boundary as the public CLI; nothing is reimplemented.
 

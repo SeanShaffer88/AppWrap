@@ -12,6 +12,7 @@ exposed; the reason is given.
 | --- | --- | --- | --- |
 | `analyze_package` | `analyze` | `analyze_package` | ✓ |
 | `scan_source_folder` | `scan` | `scan_source_folder` | ✓ |
+| `discover_source_metadata` | `source-hints` (development builds) | - | Yes |
 | `studio_environment` | `environment` | `check_environment` | ✓ |
 | `create_signing_key` | `keygen` | `keygen` | ✓ |
 | `save_build_receipt` | `receipt save` | `save_receipt` | ✓ |

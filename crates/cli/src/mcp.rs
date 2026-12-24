@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "validate",
     "analyze",
     "scan",
+    "source-hints",
     "import",
     "environment",
     "compile",
