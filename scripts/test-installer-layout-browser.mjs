@@ -5,6 +5,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { localizedWizardFixture } from './installer-layout-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.APPWRAP_PLAYWRIGHT || 'playwright-core');
@@ -38,10 +39,13 @@ async function reachable(page, sel) {
 }
 
 try {
-  for (const [width, height, scale, tall] of [
+  for (const [width, height, scale, tall, seed] of [
     [822, 602, 1, false], [760, 560, 1, false],
     [548, 401, 1.5, true], [430, 322, 2, true],
+    [657, 481, 1.25, true, 7], [548, 401, 1.5, true, 23], [430, 322, 2, true, 42],
   ]) {
+    const localized = seed === undefined ? null : localizedWizardFixture(seed);
+    if (localized) assert.deepEqual(localizedWizardFixture(seed), localized);
     const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale });
     await context.route('**/*', async (route) => {
       try {
@@ -53,7 +57,7 @@ try {
         await route.fulfill({ body: await readFile(file), contentType: mime[path.extname(file)] || 'text/plain' });
       } catch { await route.abort(); }
     });
-    await context.addInitScript(({ tall }) => {
+    await context.addInitScript(({ tall, localized }) => {
       const shortcuts = [
         { name: 'TrayPad', location: 'start_menu', default_enabled: true },
         { name: 'TrayPad Desktop', location: 'desktop', default_enabled: true },
@@ -74,6 +78,15 @@ try {
             name: 'Optional component ' + i, description: 'Ordinary test data. '.repeat(12) }))],
         files: [{ size: 300000 }], actions: [],
       };
+      if (localized) {
+        manifest.package.name = localized.packageName;
+        manifest.package.description = localized.description;
+        manifest.install.default_dir = localized.destination;
+        manifest.components = manifest.components.filter(item => item.required).concat(localized.components);
+        manifest.install.shortcuts = localized.shortcutNames.map(name => ({
+          name, location: 'desktop', default_enabled: false,
+        })).concat({ name: localized.startupName, location: 'startup', default_enabled: false });
+      }
       globalThis.testCalls = [];
       globalThis.__TAURI__ = { core: { invoke: async (command, args) => {
         testCalls.push([command, args]);
@@ -90,7 +103,7 @@ try {
           close_installer_window: {},
         })[command];
       } } };
-    }, { tall });
+    }, { tall, localized });
 
     const page = await context.newPage();
     await page.goto(origin + '/index.html');
@@ -137,36 +150,65 @@ try {
     await licenseButton.click();
     await check('components');
     if (tall) {
-      const control = page.locator('#component-optional-11');
+      const control = page.locator(localized ? '#component-' + localized.components.at(-1).id : '#component-optional-11');
       await control.check();
       assert.equal(await control.evaluate(el => document.activeElement === el), true);
     }
     await page.locator(primary).click();
     await check('location');
-    const startup = page.getByRole('checkbox', { name: /^Start TrayPad at login/ });
+    const startupName = localized?.startupName ?? 'Start TrayPad at login';
+    const startup = page.getByRole('checkbox', { name: startupName + ' Start at login', exact: true });
     assert.equal(await startup.isChecked(), false);
     if (tall) assert.ok(await page.locator(scroller).evaluate(el => el.scrollHeight > el.clientHeight));
     else await reachable(page, '#launch-after');
-    await startup.check();
+    const editedDirectory = localized ? localized.destination + '/\u5225\u306e\u30d5\u30a9\u30eb\u30c0\u30fc' : null;
+    if (localized) {
+      const directory = page.locator('#install-directory');
+      assert.equal(await directory.inputValue(), localized.destination);
+      await directory.fill(editedDirectory);
+      await startup.focus();
+      await startup.press('Space');
+      assert.equal(await startup.isChecked(), true);
+      // Multiple explicit toggles must retain only one location-qualified change.
+      await startup.press('Space');
+      assert.equal(await startup.isChecked(), false);
+      await startup.press('Space');
+    } else {
+      await startup.check();
+    }
     await check('location scrolled');
-    if (evidence) await page.screenshot({ path: path.join(evidence, 'location-' + width + 'x' + height + '.png') });
+    if (evidence) await page.screenshot({ path: path.join(evidence, 'location-' + (seed === undefined ? '' : seed + '-') + width + 'x' + height + '.png') });
     await page.locator(primary).click();
     await check('review');
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     assert.equal(await startup.isChecked(), true);
+    if (localized) {
+      assert.equal(await page.locator('#install-directory').inputValue(), editedDirectory);
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      assert.equal(await page.locator('#component-' + localized.components.at(-1).id).isChecked(), true);
+      await page.locator(primary).click();
+      assert.equal(await page.locator('#install-directory').inputValue(), editedDirectory);
+      assert.equal(await startup.isChecked(), true);
+    }
     await page.locator(primary).click();
     await page.locator(primary).click();
     await check('progress', false);
     assert.equal(await page.locator(exit).isDisabled(), true);
     const call = await page.evaluate(() => testCalls.find(([command]) => command === 'start_install')[1]);
-    assert.equal(call.request.shortcuts['startup:Start TrayPad at login'], true);
-    assert.deepEqual(call.request.explicitShortcutChanges, ['startup:Start TrayPad at login']);
+    assert.equal(call.request.shortcuts['startup:' + startupName], true);
+    assert.deepEqual(call.request.explicitShortcutChanges, ['startup:' + startupName]);
+    if (localized) {
+      assert.equal(call.request.directory, editedDirectory);
+      assert.equal(call.request.overrideDirectory, true);
+      assert.ok(call.request.components.includes(localized.components.at(-1).id));
+      assert.equal(call.request.shortcuts['desktop:' + localized.shortcutNames[0]], false);
+    }
     await page.evaluate(() => finishStub({ success: true, installedFiles: 1, installedBytes: 1 }));
     await page.getByRole('button', { name: 'Finish', exact: true }).waitFor();
     await check('finish');
     assert.equal(await page.locator(exit).isEnabled(), true);
     await context.close();
-    console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (tall ? 'long package' : 'TrayPad'));
+    console.log('PASS: ' + width + '×' + height + ' at DPR ' + scale + ', ' + (localized ? 'localized fixture seed ' + seed : tall ? 'long package' : 'TrayPad'));
   }
   for (const scenario of ['ready', 'refused', 'reviewRequired', 'loadFailed', 'modeFailed']) {
     const context = await browser.newContext({ viewport: { width: 500, height: 281 } });
