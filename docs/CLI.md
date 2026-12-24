@@ -11,15 +11,61 @@ Run `appwrap.exe --cli --help` for the built-in command list. Commands share the
 The complete public command set is:
 
 ```text
-keygen validate analyze scan environment compile inspect verify preview sandbox
+keygen validate analyze scan source-hints recipe environment compile inspect verify preview sandbox
 install uninstall installed-status check-update update self-update rollback delta sign recommend
-plugins receipt template open-output log telemetry finish paf-review
+plugins receipt template open-output log telemetry finish paf-review project
 ```
 
 All operations default to offline/local behavior. `analyze`, `scan`,
 `environment`, `receipt`, `template`, `log`, and `open-output` expose the same
 services used by Studio Review and automation. For AI-client access through MCP,
 see [MCP server reference](MCP.md).
+
+## Inspect local executable hints
+
+    appwrap.exe --cli source-hints "E:\Builds\Example" --json
+
+Available in the development build. Reads a selected fixed-drive folder using
+the Studio metadata guard. It reports evidence, not prerequisites or target
+state. See [source metadata](SOURCE-FOLDER-METADATA.md#offline-runtime-evidence-in-development-builds).
+
+## Validate a prerequisite recipe
+
+    appwrap.exe --cli recipe validate "E:\Projects\runtime.json" --json
+
+In development builds, this validates the selected declaration without opening its optional bundle or checking the target. See [local prerequisite recipes](PREREQUISITE-RECIPES.md).
+
+## Inspect runtime registrations
+
+    appwrap.exe --cli recipe inspect "E:\Projects\runtime.json" --json
+
+In development builds, this checks the local Windows registrations described
+by a recipe. Read the report's status; a successful command only means that a
+report was produced. No bundle is opened, trusted, or run. See
+[registration evidence and limits](PREREQUISITE-RECIPES.md#inspect-local-windows-registrations).
+
+
+### Check an offline bundle
+
+    appwrap.exe --cli recipe bundle "E:\Projects\runtime.json" --json
+
+An explicit development-only check of declared SHA-256 bytes, cached Windows
+signature trust, and the trusted signer's subject organization. This does not
+run or authorize an installer. See [offline bundle evidence and limits](PREREQUISITE-RECIPES.md#check-a-declared-offline-bundle).
+
+## Review a saved project
+
+```powershell
+appwrap.exe --cli --json project plan ".\Example.awproj"
+```
+
+This reads the selected project but does not open files it references or
+authorize a build. In development builds after 1.16.0, Setup and Both reports
+include `setupImpact`: declared effect categories, elevation review reasons, and
+a flag for opaque external effects. These counts include optional entries;
+they are not a forecast of target behavior. PortableApps-only plans omit this
+Setup-specific summary. Existing analysis exposes the same summary under
+`declaredSetupImpact`.
 
 ## Review a PortableApps folder
 

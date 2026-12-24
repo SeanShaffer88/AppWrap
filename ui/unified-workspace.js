@@ -210,15 +210,48 @@
         icon.height < 1 || icon.height > 256 || icon.bitDepth < 1 || icon.bitDepth > 32) return '';
     return 'Embedded application icon: ' + icon.width + ' x ' + icon.height + ', ' + icon.bitDepth + '-bit. Supported images can be used in the Setup wizard.';
   }
-  function runtimeHints(files) {
+  function candidateRuntimeHints(candidate) {
+    const evidence = candidate?.runtimeHints;
+    if (!evidence) return [];
+    const dotNet = evidence.dotNet;
+    const hints = [];
+    if (dotNet?.kind === 'shared_frameworks' && Array.isArray(dotNet.frameworks)) {
+      const allowed = ['Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App', 'Microsoft.AspNetCore.App'];
+      const names = dotNet.frameworks.slice(0, 8)
+        .filter(row => allowed.includes(row?.name) && typeof row.version === 'string' &&
+          row.version.length <= 64 && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9.+-]+)?$/i.test(row.version))
+        .map(row => row.name + ' ' + row.version);
+      const rollForward = ['Disable', 'LatestPatch', 'Minor', 'LatestMinor', 'Major', 'LatestMajor'].includes(dotNet.rollForward) ?
+        ' Declared roll-forward: ' + dotNet.rollForward + '.' : '';
+      if (names.length) hints.push('Matching .NET configuration declares shared frameworks: ' + names.join(', ') + '.' + rollForward + ' Check the target runtime before packaging.');
+    } else if (dotNet?.kind === 'included_frameworks') {
+      hints.push('Matching .NET configuration declares included frameworks. Check package contents; do not assume a shared runtime is needed.');
+    } else if (dotNet?.kind === 'unclassified') {
+      hints.push('Matching .NET configuration could not be classified. Review it before adding a prerequisite.');
+    }
+    if (evidence.imports?.loadTime?.webview2 === true) {
+      hints.push('This executable imports the WebView2 loader. Check its runtime deployment; edition and version were not determined.');
+    } else if (evidence.imports?.delayLoad?.webview2 === true) {
+      hints.push('This executable may load WebView2 on demand. Check its runtime deployment.');
+    } else if (evidence.adjacentWebview2Loader === true) {
+      hints.push('A WebView2 loader file is beside this executable. That does not identify an installed or required WebView2 runtime.');
+    }
+    if (evidence.imports?.loadTime?.visualCpp === true) {
+      hints.push('This executable imports Visual C++ runtime libraries. Check whether the matching runtime is bundled or needed on the target.');
+    } else if (evidence.imports?.delayLoad?.visualCpp === true) {
+      hints.push('This executable may load Visual C++ runtime libraries on demand. Check the features that use them.');
+    }
+    return hints;
+  }
+  function runtimeHints(files, includeGeneric = true) {
     const names = files.map(({source}) => filename(source).toLowerCase());
     const hints = [];
-    if (names.some(name => /[.](?:runtimeconfig|deps)[.]json$/.test(name))) {
+    if (includeGeneric && names.some(name => /[.](?:runtimeconfig|deps)[.]json$/.test(name))) {
       hints.push('.NET metadata is present.');
-    } else if (names.some(name => name.endsWith('.exe.config'))) {
+    } else if (includeGeneric && names.some(name => name.endsWith('.exe.config'))) {
       hints.push('An executable configuration file is present; it may be for .NET Framework.');
     }
-    if (names.includes('webview2loader.dll')) hints.push('A WebView2 loader is included.');
+    if (includeGeneric && names.includes('webview2loader.dll')) hints.push('A WebView2 loader is included.');
     if (names.some(name => /^(?:vcruntime|msvcp)140[0-9_.]*[.]dll$/.test(name))) {
       hints.push('Visual C++ runtime files are included.');
     }
@@ -324,7 +357,8 @@
         selectedPath = current && candidates.some(item => pathKey(item.relativePath) === pathKey(current)) ?
           candidates.find(item => pathKey(item.relativePath) === pathKey(current)).relativePath :
           (current ? '' : '__none__');
-        showCandidates(candidates, selectedPath, note);
+        const refreshed = candidates.find(item => item.relativePath === selectedPath);
+        showCandidates(candidates, selectedPath, [note, ...candidateRuntimeHints(refreshed)].join(' '));
         return;
       }
       const inferred = candidate ? filename(candidate.relativePath).replace(/\.exe$/i, '') : filename(scan.root);
@@ -374,7 +408,7 @@
       const iconHint = applicationIconHint(candidate);
       if (iconHint) hints.push(iconHint);
       if (portable?.appId) hints.push('Found existing PortableApps metadata.');
-      hints.push(...runtimeHints(scan.files));
+      hints.push(...candidateRuntimeHints(candidate), ...runtimeHints(scan.files, !candidate));
       if (exes.length > 64) hints.push('Showing the first 64 executables; use the manifest to choose another.');
       for (const warning of (Array.isArray(details?.warnings) ? details.warnings : []).slice(0,2)) {
         if (typeof warning === 'string' && warning.length <= 240) hints.push(warning);
@@ -455,7 +489,7 @@
     rememberOrigins(found, candidate);
     ops.applyManifest(JSON.stringify(manifest, null, 2) + '\n');
     $('unified-source-status').textContent = candidate ?
-      [`Selected ${path}. Review metadata before building.`, applicationIconHint(candidate)].filter(Boolean).join(' ') :
+      [`Selected ${path}. Review metadata before building.`, applicationIconHint(candidate), ...candidateRuntimeHints(candidate)].filter(Boolean).join(' ') :
       path === '__none__' ? 'No executable will launch. The package contains data files only.' : 'Choose an executable, or select data files only.';
   }
 

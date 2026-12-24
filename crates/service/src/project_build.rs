@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use appwrap_core::manifest::{ManifestFormat, PackageManifest};
+use appwrap_core::planner::{declared_install_impact, DeclaredInstallImpact};
 use appwrap_core::studio_project::{ProjectFileKind, ProjectStore, StudioProject, PROJECT_SCHEMA};
 use appwrap_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,8 @@ pub struct ProjectBuildPlan {
     pub package_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<PackagePathHints>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_impact: Option<DeclaredInstallImpact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portable: Option<PortablePathHints>,
     pub review_requirements: Vec<ReviewRequirement>,
@@ -223,11 +226,13 @@ pub fn plan(project: &StudioProject) -> Result<ProjectBuildPlan> {
         ]);
     }
     review_requirements.push(Review::OutputReplacementReview);
+    let setup_impact = setup.as_ref().map(|_| declared_install_impact(&manifest));
     Ok(ProjectBuildPlan {
         schema_version: 1,
         mode: portable.output_mode,
         package_id: manifest.package.id,
         package_version: manifest.package.version.to_string(),
+        setup_impact,
         setup,
         portable: portable_hints,
         review_requirements,
@@ -333,6 +338,11 @@ publisher = "Example"
         data["studio"] = json!({"portable": {"outputMode": "paf"}});
         let plan = plan(&snapshot(data)).unwrap();
         assert!(plan.setup.is_none());
+        assert!(plan.setup_impact.is_none());
+        assert!(serde_json::to_value(&plan)
+            .unwrap()
+            .get("setupImpact")
+            .is_none());
         assert!(plan.portable.is_some());
         assert!(!plan
             .review_requirements
@@ -343,6 +353,65 @@ publisher = "Example"
         assert!(!plan
             .review_requirements
             .contains(&ReviewRequirement::PinnedLauncherToolchain));
+    }
+
+    #[test]
+    fn setup_impact_is_deterministic_redacted_and_not_a_target_forecast() {
+        let mut data = document();
+        data["manifest"]["text"] = json!(format!(
+            r#"{MANIFEST}
+[install]
+default_scope = "per_machine"
+
+[[registry]]
+id = "machine-value"
+hive = "hklm"
+path = 'Software\Example'
+name = "secret-name"
+value = {{ type = "string", data = "secret-value" }}
+
+[[environment]]
+name = "SECRET_ENV"
+value = "secret-env-value"
+scope = "machine"
+operation = "set"
+
+[[actions]]
+id = "example-action"
+name = "secret-action-name"
+run_as = "elevated"
+kind = {{ type = "executable", path = "secret-tool.exe", arguments = ["secret-argument"] }}
+"#
+        ));
+        data["studio"] = json!({"portable": {"outputMode": "both"}});
+        let project = snapshot(data);
+        let first = serde_json::to_value(plan(&project).unwrap()).unwrap();
+        let second = serde_json::to_value(plan(&project).unwrap()).unwrap();
+        assert_eq!(first, second);
+        let impact = &first["setupImpact"];
+        assert_eq!(impact["defaultScope"], "per_machine");
+        assert_eq!(
+            impact["declaredEffects"],
+            json!([
+                {"kind": "registry_values", "count": 1},
+                {"kind": "environment_variables", "count": 1},
+                {"kind": "custom_actions", "count": 1}
+            ])
+        );
+        assert_eq!(
+            impact["elevationReview"],
+            json!([
+                "default_per_machine",
+                "machine_registry",
+                "machine_environment",
+                "privileged_custom_action"
+            ])
+        );
+        assert_eq!(impact["hasUninspectedExternalEffects"], true);
+        assert_eq!(impact["isTargetForecast"], false);
+        let rendered = first.to_string();
+        assert!(!rendered.contains("secret-"));
+        assert!(!rendered.contains("SECRET_ENV"));
     }
 
     #[test]
