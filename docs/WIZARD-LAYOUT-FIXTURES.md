@@ -21,8 +21,9 @@ location-page screenshots. Localized cases have seed-prefixed filenames.
 Seeds **7**, **23**, and **42** generate synthetic package, component, shortcut, and
 destination strings with mixed Latin and Japanese text, and long unbroken
 strings that stress wrapping. The default directory is template text,
-not a real machine path. The test checks at 548×401 / DPR 1.5 and 430×322 /
-DPR 2, alongside the four existing wizard cases.
+not a real machine path. The test checks at 657×481 / DPR 1.25, 548×401 /
+DPR 1.5, and 430×322 / DPR 2, alongside the four existing wizard cases and
+five startup/upgrade cases.
 
 Each localized case checks stable panel and footer positions, visible and
 reachable actions, and no horizontal clipping in each step's content. The

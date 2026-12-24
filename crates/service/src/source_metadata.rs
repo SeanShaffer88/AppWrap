@@ -2,8 +2,10 @@
 
 mod pe;
 mod portable;
+mod runtime_hints;
 
 pub use portable::PortableAppsMetadata;
+pub use runtime_hints::{DotNetHint, RuntimeHints};
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -49,6 +51,8 @@ pub struct ExecutableCandidate {
     pub publisher: Option<String>,
     pub description: Option<String>,
     pub application_icon: Option<ApplicationIcon>,
+    #[serde(skip_serializing_if = "RuntimeHints::is_empty")]
+    pub runtime_hints: RuntimeHints,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -310,6 +314,10 @@ impl Scan {
                     continue;
                 };
                 if let Some((architecture, fields)) = pe::inspect(file) {
+                    check(control)?;
+                    let runtime_hints =
+                        runtime_hints::inspect_adjacent(&path, fields.runtime_imports);
+                    check(control)?;
                     self.candidates.push(ExecutableCandidate {
                         relative_path: relative.replace('\\', "/"),
                         architecture,
@@ -318,6 +326,7 @@ impl Scan {
                         publisher: fields.publisher,
                         description: fields.description,
                         application_icon: fields.application_icon,
+                        runtime_hints,
                     });
                 } else {
                     self.skipped += 1;

@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "validate",
     "analyze",
     "scan",
+    "source-hints",
     "import",
     "environment",
     "compile",
@@ -1049,6 +1050,9 @@ fn execute_cli(
     if command == "import" {
         validate_import_arguments(arguments)?;
     }
+    if command == "source-hints" {
+        validate_source_hints_arguments(arguments)?;
+    }
     let executable = std::env::current_exe()
         .map_err(|error| tool_error("executable_path_failed", &error.to_string(), None))?;
     let _ = log.write("info", &format!("MCP command started: {command}"));
@@ -1151,6 +1155,19 @@ fn execute_cli(
             Some(json!({ "stdout": redact_diagnostic(&stdout) })),
         )
     })
+}
+
+/// Guard the exact argument vector before the child sees any global mode flags.
+fn validate_source_hints_arguments(arguments: &[String]) -> Result<(), Value> {
+    if arguments.len() == 1 && !arguments[0].trim().is_empty() && !arguments[0].starts_with('-') {
+        Ok(())
+    } else {
+        Err(tool_error(
+            "invalid_source_hints_arguments",
+            "source-hints accepts exactly one local source folder, not options.",
+            None,
+        ))
+    }
 }
 
 /// Keep review read-only on this entry point. A human can explicitly save
@@ -1383,6 +1400,31 @@ mod tests {
             "finish_action",
         ] {
             assert!(names.contains(&required), "missing tool {required}");
+        }
+    }
+
+    #[test]
+    fn source_hints_never_accepts_mode_or_mutation_flags() {
+        let arguments = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| (*item).into())
+                .collect::<Vec<String>>()
+        };
+        assert!(COMMANDS.contains(&"source-hints"));
+        assert!(validate_source_hints_arguments(&arguments(&[r"C:\Source folder"])).is_ok());
+        for invalid in [
+            &[][..],
+            &[""],
+            &["--mcp"],
+            &["C:/Source", "--mcp"],
+            &["C:/Source", "--overwrite"],
+            &["C:/Source", "D:/Other"],
+        ] {
+            assert!(
+                validate_source_hints_arguments(&arguments(invalid)).is_err(),
+                "{invalid:?}"
+            );
         }
     }
 

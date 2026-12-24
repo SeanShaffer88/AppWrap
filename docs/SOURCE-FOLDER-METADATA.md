@@ -2,7 +2,7 @@
 
 Studio can call `discover_source_metadata` with `{ "sourceDir": "<absolute Windows source folder>" }`. The command only inspects candidates in that folder; it does not pick the entry point or replace project fields. Each candidate reports a slash-separated relative path, PE architecture (`x86`, `x64`, `arm64` or `unknown`), and nullable name, version, publisher and description. The report includes `truncated` and `warnings`. If several executables are listed, let the user choose.
 
-The lookup accepts ordinary, readable directories on a directly mapped fixed local Windows volume. It skips linked, offline, and unreadable entries. It does not open an application as executable code, use the Windows image loader, run an installer, read sidecar resource DLLs, or launch a shell. The scan is bounded to four levels below the selected directory, 1,024 directory entries, 48 executable probes and 24 candidates. Each probe reads up to 96 KiB in small ranges; the executable itself may be large. Results are ordered by depth and then path. A truncated report is not an exhaustive inventory.
+The lookup accepts ordinary, readable directories on a directly mapped fixed local Windows volume. It skips linked, offline, and unreadable entries. It does not open an application as executable code, use the Windows image loader, run an installer, read sidecar resource DLLs, or launch a shell. The scan is bounded to four levels below the selected directory, 1,024 directory entries, 48 executable probes and 24 candidates. Each probe reads up to 96 KiB for version/icon metadata and up to 24 KiB more for import evidence in small ranges; the executable itself may be large. Matching runtime configuration reads are capped at 64 KiB per candidate. Results are ordered by depth and then path. A truncated report is not an exhaustive inventory.
 
 Fields come from one PE VERSIONINFO resource. The product version is preferred, then the file version, then the fixed numeric file version. Missing, malformed or unsupported metadata remains blank. Manufacturer-provided version strings and publisher text are suggestions, not signature or provenance proof. The probe does not qualify whether the file can actually run or whether it is the project's intended main executable. Executable icon resources and sidecar resources are not extracted.
 
@@ -21,3 +21,28 @@ For an in-scope package root, `start` is the confirmed literal `[Control] Start`
 Use `inspect_studio_source({ sourceRoot, scanId })` for executable/PortableApps metadata and a payload inventory from the same selected ordinary local root. A complete response is `{ status: "complete", metadata, inventory }`. `inventory` has the existing scan fields: `root`, `files`, `totalBytes`, `skippedLinks`, `launchCandidates`, and `suggestedMainExecutable`. The combined route holds the selected root and ordinary child directories open while walking them; it does not follow linked directories or read payload bytes for inventory. The two reports are not a filesystem snapshot, and later compilation independently validates its inputs. The existing inventory limits still apply (10,000 files, 30,000 entries and depth 48). Limit failures do not return a partial inventory.
 
 Generate a new, unique `scanId` for each request (1–64 ASCII letters, digits, hyphens or underscores). `cancel_studio_source({ scanId })` returns `{ status: "requested" }` for a running scan owned by the same webview, or `{ status: "pending" }` to also cover a cancel that arrives just before registration. Early-cancel IDs expire after 10 seconds; the process permits at most four active scans and 32 early-cancel entries. A canceled inspection returns `{ status: "canceled", reason: "requested" }`, or `reason: "deadline"` after its 30-second cooperative deadline. Cancellation is checked between entries and bounded metadata stages; it cannot forcibly interrupt an individual Windows filesystem operation. It does not revoke an already completed response. Ignore stale responses in the UI using the request generation. The old Studio commands and CLI/MCP scans keep their existing contracts.
+
+## Offline runtime evidence in development builds
+
+Studio shows read-only hints for the selected executable, not a prescription to
+install a prerequisite. Inspect the same guarded metadata directly with:
+
+    appwrap.exe --cli source-hints "E:\Builds\Example" --json
+
+- A matching `<executable>.runtimeconfig.json` beside the executable can declare
+  known .NET shared frameworks and requested three-part numeric versions with
+  optional nonempty dot-separated prerelease/build identifiers. AppWrap shows declared
+  values and a recognized top-level roll-forward setting; it does not resolve
+  the actual runtime selected on another PC. Included-framework metadata is
+  distinguished from shared prerequisites. Missing or unclassified metadata does
+  not rule out .NET (including single-file applications).
+- An ordinary adjacent `WebView2Loader.dll` name is only a clue. Bounded PE
+  imports and RVA-based delay imports give stronger, separate evidence of the
+  executable naming the loader or recognized Visual C++ DLLs. They do not prove
+  installed runtimes, minimum versions, transitive imports, dynamic loading,
+  matching DLL architecture, or fixed versus Evergreen deployment.
+- The guarded scan does not execute a file, follow a link, auto-change a
+  manifest, or check/download/install a runtime. See [Microsoft's .NET runtime
+  selection](https://learn.microsoft.com/en-us/dotnet/core/versions/selection),
+  [WebView2 distribution](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution),
+  and [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
