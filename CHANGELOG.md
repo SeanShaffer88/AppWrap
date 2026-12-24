@@ -4,6 +4,9 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+### Fixed
+- Reject an explicit installation selection with an incompatible required component or a missing compatible dependency before changing installer state, with a diagnostic identifying the affected component. Preserve standalone incompatible optional filtering and historical uninstall inventory behavior.
+
 ## [1.17.0] - 2026-12-24
 
 ### Added

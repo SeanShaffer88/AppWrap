@@ -20,10 +20,31 @@ pub struct ExcludedItem {
     pub reason: String,
 }
 
+/// Reconstruct the existing plan, including historical receipt selections.
+/// New installation requests use `create_install_plan` for explicit admission.
 pub fn create_plan(
     manifest: &PackageManifest,
     context: &EvaluationContext,
     selected_override: Option<&BTreeSet<String>>,
+) -> Result<InstallPlan> {
+    create_plan_with_admission(manifest, context, selected_override, false)
+}
+
+/// Reject an inconsistent explicit selection before admitting a new install.
+/// Historical inventory/removal reconstruction remains deliberately separate.
+pub fn create_install_plan(
+    manifest: &PackageManifest,
+    context: &EvaluationContext,
+    selected_override: Option<&BTreeSet<String>>,
+) -> Result<InstallPlan> {
+    create_plan_with_admission(manifest, context, selected_override, true)
+}
+
+fn create_plan_with_admission(
+    manifest: &PackageManifest,
+    context: &EvaluationContext,
+    selected_override: Option<&BTreeSet<String>>,
+    install_admission: bool,
 ) -> Result<InstallPlan> {
     let mut components = match selected_override {
         Some(selected) => selected.clone(),
@@ -48,6 +69,48 @@ pub fn create_plan(
         }
         if !changed {
             break;
+        }
+    }
+    // The default selector already validates the entire selected closure.
+    // Explicit requests must not silently drop a selected dependency and
+    // proceed with a compatible dependent's files or custom actions. The
+    // desktop submits prefilled defaults as an explicit selection, so retain
+    // the existing filtering of standalone incompatible optional choices.
+    // Historical receipt reconstruction keeps its prior filter semantics.
+    if install_admission && selected_override.is_some() {
+        for id in &components {
+            if !manifest
+                .components
+                .iter()
+                .any(|component| &component.id == id)
+            {
+                return Err(Error::Validation(format!(
+                    "selected component '{id}' is not in this package"
+                )));
+            }
+        }
+        for component in &manifest.components {
+            if components.contains(&component.id) && !component.condition.evaluate(context) {
+                if component.required {
+                    return Err(Error::Validation(format!(
+                        "required component '{}' is not compatible with this system: {}",
+                        component.id,
+                        component.condition.describe()
+                    )));
+                }
+                if let Some(dependent) = manifest.components.iter().find(|candidate| {
+                    components.contains(&candidate.id)
+                        && candidate.condition.evaluate(context)
+                        && candidate.depends_on.contains(&component.id)
+                }) {
+                    return Err(Error::Validation(format!(
+                        "selected component '{}' requires incompatible component '{}': {}",
+                        dependent.id,
+                        component.id,
+                        component.condition.describe()
+                    )));
+                }
+            }
         }
     }
     let mut excluded = Vec::new();
@@ -110,6 +173,220 @@ fn selected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn incompatible_dependency_manifest() -> PackageManifest {
+        let mut manifest: PackageManifest = toml::from_str(crate::tests::MINIMAL_MANIFEST).unwrap();
+        let mut dependent = manifest.components[1].clone();
+        dependent.id = "dependent".into();
+        dependent.name = "Optional dependent".into();
+        dependent.required = false;
+        dependent.default = false;
+        dependent.depends_on = vec!["extras".into()];
+        let dependency = &mut manifest.components[1];
+        dependency.required = false;
+        dependency.default = false;
+        dependency.condition = crate::Condition::Always(false);
+        manifest.components.push(dependent);
+        let mut file = manifest.files[1].clone();
+        file.component = Some("dependent".into());
+        file.destination = "{app}/dependent.txt".into();
+        manifest.files.push(file);
+        manifest.actions.push(CustomAction {
+            id: "dependent-action".into(),
+            name: "Inert fixture action".into(),
+            kind: crate::manifest::CustomActionKind::Delay { milliseconds: 1 },
+            condition: crate::Condition::Always(true),
+            component: Some("dependent".into()),
+            run_as: Default::default(),
+            phase: Default::default(),
+            require_approval: true,
+            timeout_seconds: 1,
+            rollback: None,
+        });
+        manifest.prerequisites.push(Prerequisite {
+            id: "dependent-prerequisite".into(),
+            name: "Fixture prerequisite".into(),
+            kind: crate::manifest::PrerequisiteKind::WebView2,
+            required: true,
+            condition: crate::Condition::Always(true),
+            component: Some("dependent".into()),
+            bundle: None,
+            silent_args: Vec::new(),
+        });
+        manifest
+    }
+
+    #[test]
+    fn explicitly_selected_dependent_cannot_omit_incompatible_dependency() {
+        let manifest = incompatible_dependency_manifest();
+        let requested = BTreeSet::from(["core".into(), "dependent".into()]);
+        let error = create_install_plan(&manifest, &EvaluationContext::default(), Some(&requested))
+            .unwrap_err();
+        assert!(error.to_string().contains(
+            "selected component 'dependent' requires incompatible component 'extras': false"
+        ));
+
+        // This reproduces the old behavior for historical receipt callers.
+        // Do not inadvertently turn older recorded selections into admission
+        // errors while reconstructing a removal/update inventory.
+        let historical =
+            create_plan(&manifest, &EvaluationContext::default(), Some(&requested)).unwrap();
+        assert_eq!(historical.components, requested);
+        assert!(historical
+            .files
+            .iter()
+            .any(|file| file.component.as_deref() == Some("dependent")));
+        assert!(historical.excluded.iter().any(|item| item.id == "extras"));
+        assert_eq!(historical.actions[0].id, "dependent-action");
+        assert_eq!(historical.prerequisites[0].id, "dependent-prerequisite");
+    }
+
+    #[test]
+    fn explicit_install_allows_compatible_closure_and_transitive_dependencies() {
+        let mut manifest = incompatible_dependency_manifest();
+        let requested = BTreeSet::from(["core".into(), "dependent".into()]);
+        let mut bridge = manifest.components[1].clone();
+        bridge.id = "bridge".into();
+        bridge.name = "Intermediate dependency".into();
+        bridge.condition = crate::Condition::Always(true);
+        bridge.depends_on = vec!["extras".into()];
+        manifest.components[2].depends_on = vec!["bridge".into()];
+        manifest.components.push(bridge);
+        let context = EvaluationContext::default();
+        let error = create_install_plan(&manifest, &context, Some(&requested)).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("selected component 'bridge' requires incompatible component 'extras'"));
+
+        manifest.components[1].condition = crate::Condition::Always(true);
+        let active = create_install_plan(&manifest, &context, Some(&requested)).unwrap();
+        let historical = create_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(
+            active.components,
+            BTreeSet::from([
+                "bridge".into(),
+                "core".into(),
+                "dependent".into(),
+                "extras".into()
+            ])
+        );
+        assert_eq!(active.components, historical.components);
+        assert_eq!(active.estimated_bytes, historical.estimated_bytes);
+        assert_eq!(
+            active
+                .files
+                .iter()
+                .map(|file| &file.destination)
+                .collect::<Vec<_>>(),
+            historical
+                .files
+                .iter()
+                .map(|file| &file.destination)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            active
+                .actions
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>(),
+            historical
+                .actions
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            active
+                .prerequisites
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>(),
+            historical
+                .prerequisites
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>()
+        );
+
+        // Existing closure terminates for cycles. Keep its positive semantics.
+        manifest.components[1].depends_on = vec!["dependent".into()];
+        let cycle = create_install_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(cycle.components, active.components);
+    }
+
+    #[test]
+    fn unknown_or_incompatible_explicit_install_choices_fail_closed() {
+        let mut manifest = incompatible_dependency_manifest();
+        let context = EvaluationContext::default();
+        for (requested, detail) in [
+            (
+                BTreeSet::from(["core".into(), "unknown".into()]),
+                "selected component 'unknown' is not in this package",
+            ),
+            (
+                BTreeSet::new(),
+                "required component 'core' cannot be deselected",
+            ),
+        ] {
+            let error = create_install_plan(&manifest, &context, Some(&requested)).unwrap_err();
+            assert!(error.to_string().contains(detail));
+        }
+        manifest.components[0].condition = crate::Condition::Always(false);
+        let required = BTreeSet::from(["core".into()]);
+        assert!(create_install_plan(&manifest, &context, Some(&required))
+            .unwrap_err()
+            .to_string()
+            .contains("required component 'core' is not compatible with this system"));
+        // Default selection remains governed by manifest.selected_components.
+        assert!(create_install_plan(&manifest, &context, None).is_err());
+    }
+
+    #[test]
+    fn explicit_install_retains_standalone_optional_condition_filtering() {
+        let mut manifest = incompatible_dependency_manifest();
+        let context = EvaluationContext::default();
+        let requested = BTreeSet::from(["core".into(), "extras".into()]);
+        // Desktop sends untouched manifest defaults as an explicit array.
+        manifest.components[1].default = true;
+        let untouched_defaults =
+            create_install_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(
+            untouched_defaults.components,
+            BTreeSet::from(["core".into()])
+        );
+        assert!(untouched_defaults
+            .excluded
+            .iter()
+            .any(|item| item.id == "extras"));
+        assert_eq!(untouched_defaults.files.len(), 1);
+        // A standalone manually selected optional has the same historical behavior.
+        manifest.components[1].default = false;
+        let manual = create_install_plan(&manifest, &context, Some(&requested)).unwrap();
+        let historical = create_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(manual.components, historical.components);
+        assert_eq!(manual.files.len(), historical.files.len());
+        assert_eq!(manual.estimated_bytes, historical.estimated_bytes);
+        // If the dependent is also incompatible, neither should install.
+        // The remaining compatible core is still a valid explicit plan.
+        manifest.components[2].condition = crate::Condition::Always(false);
+        let both = BTreeSet::from(["core".into(), "extras".into(), "dependent".into()]);
+        let filtered = create_install_plan(&manifest, &context, Some(&both)).unwrap();
+        assert_eq!(filtered.components, BTreeSet::from(["core".into()]));
+        assert!(filtered.actions.is_empty() && filtered.prerequisites.is_empty());
+    }
+
+    #[test]
+    fn explicit_install_does_not_reject_unselected_incompatible_options() {
+        let manifest = incompatible_dependency_manifest();
+        let context = EvaluationContext::default();
+        let requested = BTreeSet::from(["core".into()]);
+        let plan = create_install_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(plan.components, requested);
+        assert_eq!(plan.files.len(), 1);
+        let default_plan = create_install_plan(&manifest, &context, None).unwrap();
+        assert_eq!(default_plan.components, requested);
+    }
 
     #[test]
     fn required_components_cannot_be_removed() {

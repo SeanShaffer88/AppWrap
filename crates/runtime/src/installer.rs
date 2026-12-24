@@ -19,7 +19,7 @@ use appwrap_core::manifest::{
     InstallScope, PackageManifest, RollbackAction, ShortcutDefinition, ShortcutLocation,
 };
 use appwrap_core::paths::InstallPaths;
-use appwrap_core::planner::{create_plan, InstallPlan};
+use appwrap_core::planner::{create_install_plan, create_plan, InstallPlan};
 use appwrap_core::preview::preview;
 use appwrap_core::profiler::Profiler;
 use appwrap_core::telemetry::TelemetryStore;
@@ -948,7 +948,9 @@ fn install_inner(
     }
     let mut runtime_context = runtime_context()?;
     runtime_context.evaluation.per_machine = scope == InstallScope::PerMachine;
-    let plan = create_plan(
+    // Admit the exact user-selected dependency closure before resolving or
+    // securing installer state, acquiring the instance lock, or copying data.
+    let plan = create_install_plan(
         &loaded.manifest,
         &runtime_context.evaluation,
         request.components.as_ref(),
@@ -3711,6 +3713,122 @@ mod recovery_eligibility_tests {
         fs::create_dir(&path).unwrap();
         path
     }
+    #[test]
+    fn explicit_incompatible_component_stops_signed_install_before_dry_run_steps() {
+        use appwrap_core::archive::{append_overlay, ArchiveWriter};
+        use appwrap_core::manifest::{CompressionAlgorithm, ManifestFormat};
+
+        #[derive(Default)]
+        struct RecordingSink(std::sync::Mutex<Vec<InstallEvent>>);
+        impl EventSink for RecordingSink {
+            fn emit(&self, event: InstallEvent) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        let fixture = owned_fixture_directory("component-admission");
+        let app = fixture.join("app");
+        fs::create_dir(&app).unwrap();
+        let marker = app.join("keep.txt");
+        fs::write(&marker, b"synthetic existing data").unwrap();
+        let manifest = PackageManifest::parse(
+            r#"
+schema_version = 1
+[package]
+id = "component-admission-fixture"
+name = "Component admission fixture"
+version = "1.0.0"
+publisher = "Fixture"
+[[components]]
+id = "core"
+name = "Core"
+required = true
+default = true
+[[components]]
+id = "incompatible"
+name = "Incompatible dependency"
+required = false
+default = false
+condition = false
+[[components]]
+id = "optional"
+name = "Optional dependent"
+required = false
+default = false
+depends_on = ["incompatible"]
+[[files]]
+source = "core.txt"
+destination = "{app}/core.txt"
+component = "core"
+[[files]]
+source = "optional.txt"
+destination = "{app}/optional.txt"
+component = "optional"
+"#,
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        let runtime = fixture.join("inert-runtime");
+        let archive = fixture.join("fixture.awpkg");
+        let installer = fixture.join("signed-fixture");
+        let key_file = fixture.join("disposable-seed");
+        fs::write(&runtime, b"inert runtime fixture, not executable").unwrap();
+        fs::write(&key_file, appwrap_core::crypto::generate_signing_key()).unwrap();
+        let key = appwrap_core::crypto::parse_signing_key(&key_file).unwrap();
+        fs::remove_file(&key_file).unwrap();
+        let mut writer = ArchiveWriter::new(
+            fixture.join("spool"),
+            CompressionAlgorithm::Zstd,
+            64 * 1024,
+            3,
+            None,
+        )
+        .unwrap();
+        writer.add_bytes(b"core", "payload/app/core.txt").unwrap();
+        writer
+            .add_bytes(b"optional", "payload/app/optional.txt")
+            .unwrap();
+        writer.finish(&manifest, &archive).unwrap();
+        let (overlay, _) = append_overlay(&runtime, &archive, &installer, &key, "fixture").unwrap();
+        let sink = RecordingSink::default();
+        let result = install(
+            InstallRequest {
+                installer,
+                install_root: Some(app.clone()),
+                scope: Some(InstallScope::PerUser),
+                components: Some(BTreeSet::from(["core".into(), "optional".into()])),
+                trusted_keys: vec![overlay.public_key.to_bytes()],
+                simulate: true,
+                launch: false,
+                no_launch: true,
+                ..Default::default()
+            },
+            &sink,
+        );
+        let actual_contents = fs::read(&marker).unwrap();
+        let actual_count = fs::read_dir(&app).unwrap().count();
+        let events = sink.0.into_inner().unwrap();
+        fs::remove_dir_all(&fixture).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "selected component 'optional' requires incompatible component 'incompatible'"
+            ),
+            "unexpected install admission result: {error}"
+        );
+        assert_eq!(actual_contents, b"synthetic existing data");
+        assert_eq!(actual_count, 1);
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Trust { trusted: true, .. })));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            InstallEvent::StepStarted { .. }
+                | InstallEvent::ItemSimulated { .. }
+                | InstallEvent::Complete { .. }
+        )));
+    }
+
     #[test]
     fn review_keeps_known_independent_choices_and_only_accepts_touched_overrides() {
         use appwrap_core::manifest::ManifestFormat;
