@@ -33,6 +33,36 @@ The artifact contains exactly these files:
   verification section for the reviewed release notes. It does not replace
   the notes about what changed.
 
+## Verify the downloaded stage without running it
+
+Use the archive digest from the trusted GitHub artifact record to verify the
+download **before** extracting it into a clean folder. Keep a separately
+reviewed SHA-256 of the original `stage-receipt.json` alongside the exact
+reviewed source, version, run and attempt. Do not derive a replacement digest
+from a potentially changed local receipt just to make a check pass.
+
+From the reviewed AppWrap source, run the existing stage helper in read-only
+mode (replace the placeholders with those independently reviewed values):
+
+```text
+python scripts/stage_release_receipt.py --verify-only --stage-dir <extracted-stage-folder> --receipt-sha256 <reviewed-receipt-sha256> --version <version> --source <full-commit-sha> --run <staging-run-id> --attempt 1
+```
+
+Exit 0 emits JSON `verified-staged-bytes` only after verifying the exact
+reviewed receipt bytes and identity, three fixed asset names, sizes and SHA-256
+digests, and that the public-key and verification-note files match the receipt.
+It refuses extra files, linked or reparse paths, malformed/duplicate receipt
+fields, inconsistent recorded runtime/package facts, and changed stage bytes.
+Nonzero means verification or invocation failed; no files are changed or
+programs launched. The original creation mode and workflow are unchanged.
+
+This is a readback of a reviewed, extracted stage, not verification of the
+archive download digest itself, the original packaging tools, new signature
+checks, a native installation or release authorization. It is not an atomic
+snapshot of a folder being edited concurrently. Keep the stage closed and
+verify again after transfer, before promotion; the normal native gates remain
+required.
+
 ## Check the exact installers
 
 Use the files from this run in a disposable Windows test environment.
