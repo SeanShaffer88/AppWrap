@@ -18,14 +18,14 @@ AppWrap regroupe la création de Windows Setup (.exe) et de paquets PortableApps
 
 ## Télécharger
 
-Ce guide décrit la version stable 1.16.4. Le MSI installe Studio pour l'utilisateur courant ; le PAF installe le paquet PortableApps avec `AppWrapPortable.exe`. L'EXE exemple est un installateur généré inerte, pas l'installateur Studio.
+Ce guide décrit la version stable 1.17.0. Le MSI installe Studio pour l'utilisateur courant ; le PAF installe le paquet PortableApps avec `AppWrapPortable.exe`. L'EXE exemple est un installateur généré inerte, pas l'installateur Studio.
 
 [Dernière stable](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [MSI Studio Windows](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [EXE exemple inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [Notes et SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [MSI Studio Windows](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [EXE exemple inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [Notes et SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Sécurité :** téléchargez depuis la publication officielle et comparez SHA-256 avec les valeurs publiées. Un hash identique vérifie l'intégrité, pas l'identité indépendante de l'éditeur ; aucune signature Authenticode n'est affirmée. Pour l'EXE exemple, vérifiez sa clé publique Ed25519 à partir des notes de publication fiables, hors du fichier ; ne faites pas confiance à une clé copiée depuis l'installateur. La clé exemple ne s'applique pas au MSI/PAF. Arrêtez-vous si le fichier ou la source ne peut être vérifié, sans contourner automatiquement les avertissements.
 

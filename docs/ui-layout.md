@@ -85,14 +85,22 @@ pre-redesign chrome and must be re-measured before relying on it; the
 same applies to the generated-installer view, which kept its structure but
 not its stylesheet coverage, re-verified only via JSDOM.
 
-## Minimum window contract
+## Native reference viewport and compact window contract
 
-- Tauri startup size: **760 × 560**.
-- Tauri minimum inner size: **760 × 560**.
+- Tauri configured startup size: **820 × 600**; actual startup may be fitted to the monitor.
+- Studio reference inner size: **760 × 560**. The compact runtime may
+  relax its minimum to 430 × 330 logical pixels to fit the monitor.
 - Tauri configuration uses logical pixels. Windows/WebView2 converts these to
   physical pixels using the display scale factor, so the same content area is
-  retained at 100%, 125%, 150%, and 200% scaling. The native title bar is outside
-  the measured content area.
+  targeted at 100%, 125%, 150%, and 175% native Windows scaling. These
+  are required native qualification points, not a claim of prior results.
+  200% native scaling is optional and never a release blocker. Keep existing
+  simulated 200% browser tests: they are separate evidence.
+- Before attempting the 760 x 560 reference, verify the monitor work area
+  contains the physical client (760 x 560, 950 x 700, 1140 x 840, or
+  1330 x 980 respectively) plus the measured native frame. The taskbar
+  is outside the usable work area. If unsupported, record that point as
+  unverified; do not substitute browser zoom or claim a layout failure.
 - The interface uses CSS Grid, `minmax(0, …)`, `clamp()`, `rem`/relative sizing,
   and width-based reflow. There are no JavaScript-driven pixel sizes.
 - At widths below 760 CSS pixels (for example, when the browser is zoomed to

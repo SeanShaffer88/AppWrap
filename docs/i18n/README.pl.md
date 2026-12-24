@@ -18,14 +18,14 @@ AppWrap łączy Windows Setup (.exe) i pakiety PortableApps w środowisku przezn
 
 ## Pobieranie
 
-Ten przewodnik opisuje stabilną wersję 1.16.4. MSI instaluje Studio dla bieżącego konta; PAF instaluje pakiet PortableApps z `AppWrapPortable.exe`. Przykładowy EXE to nieaktywny wygenerowany instalator, a nie instalator Studio.
+Ten przewodnik opisuje stabilną wersję 1.17.0. MSI instaluje Studio dla bieżącego konta; PAF instaluje pakiet PortableApps z `AppWrapPortable.exe`. Przykładowy EXE to nieaktywny wygenerowany instalator, a nie instalator Studio.
 
 [Najnowsze stabilne](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [Nieaktywny przykładowy EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [Informacje i SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [Nieaktywny przykładowy EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [Informacje i SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Bezpieczeństwo:** pobieraj z oficjalnego wydania i porównaj SHA-256 z opublikowanymi wartościami. Zgodność potwierdza integralność, a nie niezależnie tożsamość wydawcy; nie deklaruje się podpisu Authenticode. Dla przykładowego Setup sprawdź publiczny klucz Ed25519 z zaufanych informacji o wydaniu poza instalatorem, nie z samego pliku. Klucz przykładowy nie dotyczy MSI/PAF. Jeśli nie można zweryfikować źródła lub pliku, przerwij i nie omijaj automatycznie ostrzeżeń.
 

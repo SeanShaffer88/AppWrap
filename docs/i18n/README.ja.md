@@ -18,14 +18,14 @@ AppWrap は Windows Setup（.exe）と PortableApps パッケージをオフラ�
 
 ## ダウンロード
 
-このガイドは安定版 1.16.4 を対象とします。MSI は現在のユーザー向けに Studio をインストールします。PAF は PortableApps パッケージを展開し、`AppWrapPortable.exe` を実行します。サンプル EXE は生成された無害な例であり、Studio インストーラーではありません。
+このガイドは安定版 1.17.0 を対象とします。MSI は現在のユーザー向けに Studio をインストールします。PAF は PortableApps パッケージを展開し、`AppWrapPortable.exe` を実行します。サンプル EXE は生成された無害な例であり、Studio インストーラーではありません。
 
 [最新安定版](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [無害なサンプル EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [リリースノートと SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [Windows Studio MSI](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [Studio PortableApps](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [無害なサンプル EXE](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [リリースノートと SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **安全性：** 公式リリースからダウンロードし、公開ノートの SHA-256 値と比較してください。ハッシュの一致は整合性を確認するもので、発行者を独立して認証するものではありません。Authenticode 署名があるという主張ではありません。サンプル Setup の公開 Ed25519 キーは、ファイル自体からではなく、外部の信頼できるリリースノートから確認します。サンプルのキーは MSI/PAF には適用されません。配布元やファイルを確認できない場合は中止し、警告を自動的に回避しないでください。
 

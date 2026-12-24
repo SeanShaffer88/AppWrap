@@ -18,14 +18,14 @@ AppWrap reúne la creación de Windows Setup (.exe) y paquetes PortableApps en u
 
 ## Descargar
 
-Esta guía describe la versión estable 1.16.4. El instalador MSI instala Studio para tu usuario; el PAF instala el paquete PortableApps, desde el que se ejecuta `AppWrapPortable.exe`. El EXE de ejemplo es un instalador generado inerte, no el instalador de Studio.
+Esta guía describe la versión estable 1.17.0. El instalador MSI instala Studio para tu usuario; el PAF instala el paquete PortableApps, desde el que se ejecuta `AppWrapPortable.exe`. El EXE de ejemplo es un instalador generado inerte, no el instalador de Studio.
 
 [Última estable](https://github.com/SeanShaffer88/AppWrap/releases/latest)
 
-- [MSI Windows Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Setup.msi)
-- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Portable.paf.exe)
-- [EXE de ejemplo inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.4/AppWrap-v1.16.4-x64-Sample-Setup.exe)
-- [Notas y SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.16.4)
+- [MSI Windows Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Setup.msi)
+- [PortableApps Studio](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Portable.paf.exe)
+- [EXE de ejemplo inerte](https://github.com/SeanShaffer88/AppWrap/releases/download/v1.17.0/AppWrap-v1.17.0-x64-Sample-Setup.exe)
+- [Notas y SHA-256](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0)
 
 **Seguridad:** descarga desde la publicación oficial y verifica los SHA-256 de las notas de esa versión. La coincidencia del hash comprueba integridad, no identidad independiente del editor; no son afirmaciones de firma Authenticode. Para el EXE de ejemplo, comprueba su clave pública Ed25519 con las notas de publicación confiables, fuera del instalador; no confíes en una clave copiada del archivo. No se aplica la clave de ejemplo al MSI/PAF. Si no puedes verificar el archivo o su origen, detente y no omitas alertas automáticamente.
 
