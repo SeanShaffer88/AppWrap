@@ -145,6 +145,8 @@ executable = true
 
 Sources must remain below the compile source root. Destinations support `{app}`, `{localappdata}`, `{programdata}`, and `{programfiles}`. Required components cannot be removed; dependency and OS/architecture conditions are enforced by the Rust planner.
 
+An explicit install selection must name components in the package and include every required component. AppWrap adds their declared dependencies, including transitive dependencies, and rejects the request if a required component or a dependency of a compatible selected component is incompatible with the current conditions. It reports the incompatible component and the dependent when known, instead of silently omitting the dependency and installing its dependent payload or actions. This admission check occurs before install state or files are changed. Standalone incompatible optional choices retain the existing condition filtering, including prefilled desktop defaults; unselected optional components remain optional. Historical receipt/inventory reconstruction for removal and upgrade review retains its existing policy.
+
 ## Conditions
 
 Conditions can be compact expressions:
