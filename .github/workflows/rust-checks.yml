@@ -49,6 +49,8 @@ jobs:
           fi
       - name: Portable packaging inputs
         run: python3 scripts/test-portable-packaging.py
+      - name: Stage receipt readback fixtures
+        run: python3 -B scripts/test-stage-release-receipt.py
       - name: UI contrast and high-contrast tokens
         run: node scripts/test-ui-contrast.mjs
       - name: UI accessibility structure
@@ -98,6 +100,9 @@ jobs:
       - name: Portable packaging inputs
         shell: pwsh
         run: python scripts/test-portable-packaging.py
+      - name: Stage receipt readback fixtures
+        shell: pwsh
+        run: python -B scripts/test-stage-release-receipt.py
       - name: Verify legacy migration primitives
         shell: pwsh
         run: ./scripts/test-legacy-migration-native.ps1 -TestRegistry

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Offline tests for the AppWrap staging receipt and byte allowlist."""
 
+import contextlib
+import io
 import json
+from hashlib import sha256
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -191,6 +195,193 @@ class StageReceipt(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No EXE fallback"):
             sr.stage(**(self.args | {"version": "1.14.0"}))
         self.assertFalse(self.stage.exists())
+
+    def make_verified_stage(self, msi=False):
+        if not msi:
+            with patch.object(sr.subprocess, "run", return_value=self.response()):
+                return sr.stage(**self.args)
+        self.args["version"] = self.version = "1.17.0"
+        for index, old in enumerate(self.files):
+            new = self.packages / f"AppWrap-v{self.version}-x64-{('Setup.exe', 'Portable.paf.exe', 'Sample-Setup.exe')[index]}"
+            old.rename(new)
+            self.files[index] = new
+        self.metadata["paf"] = sr.asset(self.files[1])
+        self.metadata["verified_files"]["App/WebView2Loader.dll"] = "ad" * 32
+        self.write_record()
+        msi_dir = self.root / "native"
+        msi_dir.mkdir()
+        msi_file = msi_dir / self.files[0].name.replace(".exe", ".msi")
+        msi_file.write_bytes(b"mocked MSI")
+        wix = self.root / "wix.exe"
+        wix.write_bytes(b"mocked tool")
+        (msi_dir / "build-receipt.json").write_text(json.dumps({
+            "version": self.version, "packaging_source": self.commit, "scope": "per-user",
+            "architecture": "x64", "msi": msi_file.name, "msi_sha256": sr.asset(msi_file)["sha256"],
+        }))
+        inspection = {
+            "productCode": "{BA938EAB-9050-5500-B9E9-64B56DDD5D5B}",
+            "upgradeCode": "{865B9E61-26D8-4688-B889-1BD8E46D88A1}",
+            "scope": "per-user", "runtimeSha256": self.runtime,
+            "webview2LoaderSha256": "ad" * 32, "payloadFileCount": 37,
+            "payloadReadbackVerified": True,
+            "nativeTables": {"template": "x64;0", "installExecuteSequence": 6500,
+                             "removeExistingProductsSequence": 6501},
+        }
+        with patch.object(sr, "verify_msi", return_value=inspection), \
+             patch.object(sr.subprocess, "run", return_value=self.response()):
+            return sr.stage(**self.args, msi_dir=msi_dir, wix=wix)
+
+    def verify_args(self):
+        return dict(version=self.version, source=self.commit, run="123456", attempt=1,
+                    stage_dir=self.stage, receipt_sha256=sha256((self.stage / "stage-receipt.json").read_bytes()).hexdigest())
+
+    def rewrite_receipt(self, receipt):
+        (self.stage / "stage-receipt.json").write_bytes(json.dumps(receipt).encode())
+
+    def test_verify_only_legacy_stage_exact_and_read_only(self):
+        expected = self.make_verified_stage()
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.stage.iterdir()}
+        with patch.object(sr.subprocess, "run") as child, patch.object(sr, "verify_msi") as native:
+            result = sr.verify_staged(**self.verify_args())
+        child.assert_not_called()
+        native.assert_not_called()
+        self.assertEqual(result["assets"], expected["assets"])
+        self.assertEqual(result["status"], "verified-staged-bytes")
+        self.assertFalse(result["nativeWindowsTested"])
+        self.assertFalse(result["authenticodeVerified"])
+        self.assertEqual(before, {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.stage.iterdir()})
+
+    def test_verify_current_msi_stage_and_reject_bad_table_fact(self):
+        expected = self.make_verified_stage(msi=True)
+        with patch.object(sr.subprocess, "run") as child, patch.object(sr, "verify_msi") as native:
+            self.assertEqual(sr.verify_staged(**self.verify_args())["assets"], expected["assets"])
+            expected["verifiedMsi"]["nativeTables"]["removeExistingProductsSequence"] = 1
+            self.rewrite_receipt(expected)
+            with self.assertRaisesRegex(ValueError, "MSI table order"):
+                sr.verify_staged(**self.verify_args())
+        child.assert_not_called()
+        native.assert_not_called()
+
+    def test_verify_requires_independently_reviewed_identity_and_digest(self):
+        self.make_verified_stage()
+        expected = self.verify_args()
+        for bad in ({"receipt_sha256": "00"*32}, {"receipt_sha256": "main"}, {"source": "d4"*20},
+                    {"version": "1.13.2"}, {"run": "123457"}, {"attempt": 2}, {"attempt": True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sr.verify_staged(**(expected | bad))
+        path = self.stage / "stage-receipt.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            sr.verify_staged(**expected)
+
+    def test_verify_rejects_malformed_duplicate_and_unsafe_receipt_even_when_hash_matches(self):
+        receipt = self.make_verified_stage()
+        path = self.stage / "stage-receipt.json"
+        original = path.read_bytes()
+        for raw in (b"[]", b"{", original.replace(b'"attempt": 1', b'"attempt": 1, "attempt": 1')):
+            with self.subTest(raw=raw[:20]):
+                path.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    sr.verify_staged(**self.verify_args())
+        sentinel = self.root / "sentinel.exe"
+        sentinel.write_bytes(b"do not inspect outside stage")
+        cases = (
+            lambda r: r["assets"][0].update(name="../sentinel.exe"),
+            lambda r: r["assets"][1].update(name=r["assets"][0]["name"]),
+            lambda r: r["assets"][0].update(bytes=True),
+            lambda r: r["assets"][0].update(sha256="bad"),
+            lambda r: r.update(nativeWindowsTested=True),
+            lambda r: r.update(authenticodeVerified=True),
+            lambda r: r.update(extra="unexpected"),
+            lambda r: r.update(schemaVersion=True),
+            lambda r: r["run"].update(attempt=True),
+            lambda r: r["run"].update(url="https://invalid.example"),
+            lambda r: r["verifiedOverlays"]["sample"].update(runtime_hash="e7"*32),
+            lambda r: r["portableInspection"].update(appId="Other"),
+        )
+        for mutate in cases:
+            r = json.loads(original)
+            mutate(r)
+            self.rewrite_receipt(r)
+            with self.subTest(mutate=mutate), patch.object(sr, "asset", side_effect=AssertionError("unsafe asset read")):
+                with self.assertRaises(ValueError):
+                    sr.verify_staged(**self.verify_args())
+        self.assertEqual(sentinel.read_bytes(), b"do not inspect outside stage")
+
+    def test_verify_refuses_asset_and_metadata_mismatch_or_extra_files(self):
+        receipt = self.make_verified_stage()
+        expected = self.verify_args()
+        for name, data in ((receipt["assets"][0]["name"], b"tampered"),
+                           ("release-public-key.txt", b"wrong"),
+                           ("release-verification.md", b"wrong")):
+            p = self.stage / name
+            saved = p.read_bytes()
+            p.write_bytes(data)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                sr.verify_staged(**expected)
+            p.write_bytes(saved)
+        extra = self.stage / "unrelated.zip"; extra.write_bytes(b"not a release")
+        with self.assertRaisesRegex(ValueError, "unexpected files"):
+            sr.verify_staged(**expected)
+        self.assertEqual(extra.read_bytes(), b"not a release")
+
+    def test_verify_refuses_hardlinked_asset_file(self):
+        receipt = self.make_verified_stage()
+        path = self.stage / receipt["assets"][0]["name"]
+        try:
+            os.link(path, self.root / "alias.exe")
+        except OSError:
+            self.skipTest("hardlink fixture unavailable")
+        with self.assertRaisesRegex(ValueError, "invalid staged file"):
+            sr.verify_staged(**self.verify_args())
+
+    def test_verify_refuses_parent_traversal_before_reading(self):
+        self.make_verified_stage()
+        args = self.verify_args()
+        with patch.object(sr, "read_record") as reader:
+            with self.assertRaisesRegex(ValueError, "parent traversal"):
+                sr.verify_staged(**(args | {"stage_dir": self.root / ".." / self.root.name / self.stage.name}))
+        reader.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows path fixture")
+    def test_verify_refuses_unc_or_drive_relative_before_reading(self):
+        # No remote filesystem access is needed to reject these path forms.
+        args = {"version": self.version, "source": self.commit, "run": "123456", "attempt": 1,
+                "stage_dir": self.stage, "receipt_sha256": "a"*64}
+        with patch.object(sr, "directory") as directory:
+            for path in (Path(r"\\invalid.example\share\stage"), Path("C:stage")):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    sr.verify_staged(**(args | {"stage_dir": path}))
+            directory.assert_not_called()
+        with patch("ctypes.windll.kernel32.GetDriveTypeW", return_value=4), patch.object(sr, "directory") as directory:
+            with self.assertRaisesRegex(ValueError, "local volume"):
+                sr.verify_staged(**(args | {"stage_dir": Path(r"Z:\stage")}))
+            directory.assert_not_called()
+
+    def test_verify_refuses_linked_stage_ancestor_before_reading(self):
+        self.make_verified_stage()
+        alias = self.root / "parent-alias"
+        try:
+            os.symlink(self.root, alias, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlink fixture unavailable")
+        with patch.object(sr, "read_record") as reader:
+            with self.assertRaises(ValueError):
+                sr.verify_staged(**(self.verify_args() | {"stage_dir": alias / self.stage.name}))
+        reader.assert_not_called()
+
+    def test_verify_only_cli_refuses_creation_options(self):
+        import sys
+        argv = ["stage_release_receipt.py","--verify-only","--version",self.version,"--source",self.commit,
+                "--run","123456","--attempt","1","--stage-dir",str(self.stage),"--receipt-sha256","a"*64,
+                "--output",str(self.stage)]
+        with patch.object(sys, "argv", argv), patch.object(sr, "stage") as create, \
+             patch.object(sr, "verify_staged") as verify, contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as err:
+                sr.main()
+            self.assertEqual(err.exception.code,2)
+        create.assert_not_called()
+        verify.assert_not_called()
 
     @patch.object(sr.subprocess, "run")
     def test_existing_output_is_never_overwritten(self, verifier):

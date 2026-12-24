@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -265,21 +266,180 @@ def stage(
     return receipt
 
 
+def reviewed_directory(path: Path) -> Path:
+    """Refuse aliases before reading a downloaded stage, including its ancestors."""
+    if os.name == "nt" and path.drive and not path.is_absolute():
+        raise ValueError("drive-relative staging paths are ambiguous")
+    path = path.absolute()
+    if ".." in path.parts:
+        raise ValueError("staging path must not contain parent traversal")
+    if os.name == "nt":
+        if (not re.fullmatch(r"[A-Za-z]:\\", path.anchor)
+                or any(":" in part or part.endswith((" ", ".")) for part in path.parts[1:])):
+            raise ValueError("staging path must be an ordinary local path")
+        # Reject mapped network drives before touching the file inventory.
+        import ctypes
+        drive_type = ctypes.windll.kernel32.GetDriveTypeW
+        drive_type.argtypes = [ctypes.c_wchar_p]
+        drive_type.restype = ctypes.c_uint
+        if drive_type(path.anchor) not in (2, 3, 5, 6):
+            raise ValueError("staging path must be on a local volume")
+    for item in reversed((path, *path.parents)):
+        directory(item)
+    return path
+
+
+def fields(value: object, expected: set[str], message: str) -> dict:
+    if not isinstance(value, dict) or set(value) != expected:
+        raise ValueError(message)
+    return value
+
+
+def positive_int(value: object, limit: int) -> bool:
+    return type(value) is int and 0 < value <= limit
+
+
+def verify_staged(
+    *, version: str, source: str, run: str, attempt: int, stage_dir: Path,
+    receipt_sha256: str,
+) -> dict:
+    """Compare independently reviewed receipt identity with a read-only stage."""
+    identity(version, source, run, attempt)
+    if type(attempt) is not int:
+        raise ValueError("expected the first attempt of an exact staging run")
+    expected_receipt = hex_digest(receipt_sha256, "expected a reviewed receipt SHA-256")
+    root = reviewed_directory(stage_dir)
+    receipt_path = root / "stage-receipt.json"
+    raw = read_record(receipt_path)
+    if sha256(raw).hexdigest() != expected_receipt:
+        raise ValueError("stage receipt SHA-256 does not match the reviewed receipt")
+    receipt = record(raw)
+    schema = receipt.get("schemaVersion")
+    if type(schema) is not int or schema not in (1, 2):
+        raise ValueError("unknown stage receipt schema")
+    msi = schema == 2
+    if not msi and tuple(map(int, version.split("."))) >= (1, 14, 0):
+        raise ValueError("AppWrap 1.14.0 and later require the standard MSI receipt")
+    expected = {"schemaVersion", "purpose", "version", "sourceCommit", "run", "assets",
+                "ed25519PublicKey", "verifiedOverlays", "portableInspection",
+                "authenticodeVerified", "nativeWindowsTested"}
+    fields(receipt, expected | ({"verifiedMsi"} if msi else set()), "invalid stage receipt fields")
+    wanted_run = {"id": run, "attempt": attempt,
+                  "url": f"https://github.com/SeanShaffer88/AppWrap/actions/runs/{run}"}
+    run_record = fields(receipt["run"], set(wanted_run), "invalid staging run fields")
+    if (receipt["purpose"] != "release-staging-only"
+            or receipt["version"] != version or receipt["sourceCommit"] != source
+            or type(run_record["attempt"]) is not int or run_record != wanted_run):
+        raise ValueError("stage receipt does not match the reviewed version, source and run")
+    if receipt["nativeWindowsTested"] is not False or receipt["authenticodeVerified"] is not False:
+        raise ValueError("stage receipt cannot claim native or Authenticode qualification")
+
+    start = f"AppWrap-v{version}-x64-"
+    names = (start + ("Setup.msi" if msi else "Setup.exe"), start + "Portable.paf.exe",
+             start + "Sample-Setup.exe")
+    assets = receipt["assets"]
+    if not isinstance(assets, list) or len(assets) != len(names):
+        raise ValueError("expected exactly three stage asset records")
+    for name, item in zip(names, assets, strict=True):
+        item = fields(item, {"name", "bytes", "sha256"}, "invalid stage asset record")
+        if item["name"] != name or not positive_int(item["bytes"], ASSET_LIMIT):
+            raise ValueError("invalid stage asset name or size")
+        hex_digest(item["sha256"], "invalid stage asset digest")
+    # Never use a path supplied by a receipt. The fixed release contract owns
+    # all six basenames, including the metadata files.
+    allowed = set(names) | {"stage-receipt.json", "release-public-key.txt", "release-verification.md"}
+    if {item.name for item in root.iterdir()} != allowed:
+        raise ValueError("stage contains missing or unexpected files")
+
+    key = hex_digest(receipt["ed25519PublicKey"], "invalid recorded Ed25519 public key")
+    portable = fields(receipt["portableInspection"],
+                      {"appId", "launcherSha256", "runtimeSha256", "bannerSha256", "iconSha256"},
+                      "invalid PortableApps inspection record")
+    if portable["appId"] != "AppWrapPortable":
+        raise ValueError("wrong PortableApps identity")
+    for field in ("launcherSha256", "runtimeSha256", "bannerSha256", "iconSha256"):
+        hex_digest(portable[field], "invalid PortableApps inspection digest")
+    overlays = fields(receipt["verifiedOverlays"], {"sample"} if msi else {"sample", "setup"},
+                      "invalid overlay verification record")
+    for item in overlays.values():
+        item = fields(item, {"runtime_hash", "archive_hash", "manifest_hash"}, "invalid overlay record")
+        for value in item.values():
+            hex_digest(value, "invalid overlay digest")
+        if item["runtime_hash"] != portable["runtimeSha256"]:
+            raise ValueError("recorded runtime does not match PortableApps")
+    if msi:
+        managed = fields(receipt["verifiedMsi"], {"productCode", "upgradeCode", "scope",
+                         "runtimeSha256", "webview2LoaderSha256", "payloadFileCount",
+                         "payloadReadbackVerified", "nativeTables"}, "invalid MSI verification record")
+        guid = re.compile(r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
+        if (not all(isinstance(managed[field], str) and guid.fullmatch(managed[field])
+                    for field in ("productCode", "upgradeCode"))
+                or managed["productCode"].casefold() == managed["upgradeCode"].casefold()
+                or managed["scope"] != "per-user" or managed["payloadReadbackVerified"] is not True
+                or not positive_int(managed["payloadFileCount"], 2**31 - 1)):
+            raise ValueError("invalid recorded MSI package identity or payload facts")
+        hex_digest(managed["webview2LoaderSha256"], "invalid MSI loader digest")
+        if managed["runtimeSha256"] != portable["runtimeSha256"]:
+            raise ValueError("recorded MSI runtime does not match PortableApps")
+        tables = fields(managed["nativeTables"], {"template", "installExecuteSequence",
+                         "removeExistingProductsSequence"}, "invalid MSI table facts")
+        if (not isinstance(tables["template"], str) or not tables["template"].startswith("x64;")
+                or not positive_int(tables["installExecuteSequence"], 32767)
+                or not positive_int(tables["removeExistingProductsSequence"], 32767)
+                or tables["installExecuteSequence"] >= tables["removeExistingProductsSequence"]):
+            raise ValueError("invalid recorded MSI table order")
+
+    if read_record(root / "release-public-key.txt") != (key + "\n").encode("ascii"):
+        raise ValueError("staged public key does not match receipt")
+    if read_record(root / "release-verification.md") != verification_markdown(receipt).encode("utf-8"):
+        raise ValueError("staged verification notes do not match receipt")
+    actual = [asset(root / name) for name in names]
+    if actual != assets:
+        raise ValueError("staged asset bytes do not match reviewed receipt")
+    # Recheck the directory and receipt after hashing. This is not a locked
+    # snapshot or an independent trust/signature check of the packaging tools.
+    reviewed_directory(root)
+    if {item.name for item in root.iterdir()} != allowed or read_record(receipt_path) != raw:
+        raise ValueError("stage inventory or receipt changed during readback")
+    return {"schema": "appwrap-stage-readback/v1", "status": "verified-staged-bytes",
+            "receiptSha256": expected_receipt, "version": version, "sourceCommit": source,
+            "run": wanted_run, "assets": actual, "nativeWindowsTested": False,
+            "authenticodeVerified": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--attempt", type=int, required=True)
-    parser.add_argument("--package-dir", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--verifier", type=Path, required=True)
+    parser.add_argument("--package-dir", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--verifier", type=Path)
+    parser.add_argument("--verify-only", action="store_true", help="read and verify an existing stage without running tools")
+    parser.add_argument("--stage-dir", type=Path, help="exact downloaded stage directory for --verify-only")
+    parser.add_argument("--receipt-sha256", help="independently reviewed receipt digest for --verify-only")
     parser.add_argument("--msi-dir", type=Path, help="separately built standard AppWrap MSI, never an EXE")
     parser.add_argument("--wix", type=Path, help="the pinned WiX tool that built the MSI")
+    args = vars(parser.parse_args())
+    verify_only = args.pop("verify_only")
+    stage_dir = args.pop("stage_dir")
+    expected = args.pop("receipt_sha256")
+    create_fields = ("package_dir", "output", "verifier", "msi_dir", "wix")
+    if verify_only:
+        if stage_dir is None or expected is None or any(args[name] is not None for name in create_fields):
+            parser.error("--verify-only requires --stage-dir and --receipt-sha256, not creation options")
+        for name in create_fields:
+            del args[name]
+    elif stage_dir is not None or expected is not None or any(args[name] is None for name in create_fields[:3]):
+        parser.error("staging requires --package-dir, --output and --verifier; verify-only options are separate")
     try:
-        stage(**vars(parser.parse_args()))
+        if verify_only:
+            print(json.dumps(verify_staged(**args, stage_dir=stage_dir, receipt_sha256=expected), indent=2))
+        else:
+            stage(**args)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Cannot stage release: {error}", file=sys.stderr)
+        print(f"Cannot {'verify staged release' if verify_only else 'stage release'}: {error}", file=sys.stderr)
         return 1
     return 0
 
