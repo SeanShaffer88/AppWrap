@@ -4,6 +4,25 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-24
+
+### Added
+- Review read-only runtime evidence for the selected executable, including declared .NET shared or included frameworks and recognized load-time or delay-load PE import clues. The report does not install prerequisites or establish target runtime readiness.
+- Inspect the same bounded evidence using `appwrap.exe --cli source-hints "C:\Builds\Example" --json` or the allowlisted MCP command.
+
+### Changed
+- Distinguish selected-executable evidence from generic source-folder and file-list clues; keep the project manifest and existing build settings unchanged by inspection.
+- Add deterministic synthetic Unicode wizard regressions at simulated 125%, 150%, and 200% browser scaling, including keyboard selection, location-qualified shortcut choices and Back/Next state preservation.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+- Keep candidate-local source reads bounded and guarded against links, aliases and offline entries; reject extra MCP source-hints arguments before child-process dispatch. No scanned executable is run.
+
 ## [1.16.4] - 2026-12-23
 
 ### Added
