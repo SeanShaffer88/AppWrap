@@ -5,6 +5,7 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 ## [Unreleased]
 
 ### Fixed
+- Filter incompatible optional install choices before expanding their dependencies, preventing files, actions, or prerequisites from being planned solely for a discarded choice. Independently selected compatible dependencies and historical receipt reconstruction are unchanged.
 - Keep generated Setup optional component choices explicit: selecting a prerequisite no longer selects every available optional component, removing a prerequisite removes its selected dependents, and required dependencies stay selected. Manual upgrade review shows the retained dependency closure without enabling new unrelated defaults.
 - Reject an explicit installation selection with an incompatible required component or a missing compatible dependency before changing installer state, with a diagnostic identifying the affected component. Preserve standalone incompatible optional filtering and historical uninstall inventory behavior.
 
