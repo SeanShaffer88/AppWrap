@@ -58,6 +58,23 @@ fn create_plan_with_admission(
             )));
         }
     }
+    // An incompatible optional root is filtered rather than admitted. Do
+    // that before expanding its dependencies, or compatible components needed
+    // only by the discarded root could contribute files and actions. A
+    // compatible root can still reintroduce an incompatible dependency below
+    // and must fail the existing admission check. Historical plans keep their
+    // original expansion/filter order.
+    let mut filtered_explicit = BTreeSet::new();
+    if install_admission && selected_override.is_some() {
+        for component in &manifest.components {
+            if !component.required
+                && !component.condition.evaluate(context)
+                && components.remove(&component.id)
+            {
+                filtered_explicit.insert(component.id.clone());
+            }
+        }
+    }
     loop {
         let mut changed = false;
         for component in &manifest.components {
@@ -118,7 +135,11 @@ fn create_plan_with_admission(
         if !components.contains(&component.id) {
             excluded.push(ExcludedItem {
                 id: component.id.clone(),
-                reason: "not selected".into(),
+                reason: if filtered_explicit.contains(&component.id) {
+                    component.condition.describe()
+                } else {
+                    "not selected".into()
+                },
             });
         } else if !component.condition.evaluate(context) {
             excluded.push(ExcludedItem {
@@ -386,6 +407,131 @@ mod tests {
         assert_eq!(plan.files.len(), 1);
         let default_plan = create_install_plan(&manifest, &context, None).unwrap();
         assert_eq!(default_plan.components, requested);
+    }
+
+    #[test]
+    fn filtered_incompatible_optional_does_not_pull_unrequested_compatible_dependency() {
+        let mut manifest = incompatible_dependency_manifest();
+        manifest.components[1].condition = crate::Condition::Always(true);
+        manifest.components[2].condition = crate::Condition::Always(false);
+        manifest.components[2].default = true;
+        manifest.actions[0].component = Some("extras".into());
+        manifest.prerequisites[0].component = Some("extras".into());
+        manifest.validate().unwrap();
+        let context = EvaluationContext::default();
+        let requested = BTreeSet::from(["core".into(), "dependent".into()]);
+        let core = BTreeSet::from(["core".into()]);
+
+        // The default selector filters incompatible roots before expansion.
+        let default = create_install_plan(&manifest, &context, None).unwrap();
+        assert_eq!(default.components, core);
+        assert_eq!(default.files.len(), 1);
+        assert!(default.actions.is_empty() && default.prerequisites.is_empty());
+
+        // Historical receipt reconstruction must keep existing semantics.
+        let historical = create_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(
+            historical.components,
+            BTreeSet::from(["core".into(), "extras".into()])
+        );
+        assert_eq!(historical.files.len(), 2);
+        assert_eq!(historical.actions[0].id, "dependent-action");
+        assert_eq!(historical.prerequisites[0].id, "dependent-prerequisite");
+
+        // A compatible dependency independently selected remains intentional.
+        let independently_selected =
+            BTreeSet::from(["core".into(), "dependent".into(), "extras".into()]);
+        let independent =
+            create_install_plan(&manifest, &context, Some(&independently_selected)).unwrap();
+        assert_eq!(independent.components, historical.components);
+        assert_eq!(independent.files.len(), 2);
+        assert_eq!(independent.actions.len(), 1);
+        assert_eq!(independent.prerequisites.len(), 1);
+
+        let explicit = create_install_plan(&manifest, &context, Some(&requested)).unwrap();
+        assert_eq!(explicit.components, default.components);
+        assert_eq!(explicit.files.len(), 1);
+        assert!(explicit.actions.is_empty() && explicit.prerequisites.is_empty());
+        assert!(explicit
+            .excluded
+            .iter()
+            .any(|item| item.id == "dependent" && item.reason == "false"));
+    }
+
+    #[test]
+    fn discarded_optional_root_does_not_pull_transitive_orphans_but_shared_dependencies_remain() {
+        let mut manifest = incompatible_dependency_manifest();
+        manifest.components[1].condition = crate::Condition::Always(true);
+        manifest.components[2].condition = crate::Condition::Always(false);
+        let mut bridge = manifest.components[1].clone();
+        bridge.id = "bridge".into();
+        bridge.name = "Intermediate dependency".into();
+        bridge.depends_on = vec!["extras".into()];
+        manifest.components[2].depends_on = vec!["bridge".into()];
+        manifest.components.push(bridge);
+        let mut shared = manifest.components[1].clone();
+        shared.id = "shared-consumer".into();
+        shared.name = "Compatible consumer".into();
+        shared.depends_on = vec!["extras".into()];
+        manifest.components.push(shared);
+        manifest.actions[0].component = Some("extras".into());
+        manifest.prerequisites[0].component = Some("extras".into());
+        manifest.validate().unwrap();
+        let context = EvaluationContext::default();
+
+        let discarded = BTreeSet::from(["core".into(), "dependent".into()]);
+        let plan = create_install_plan(&manifest, &context, Some(&discarded)).unwrap();
+        assert_eq!(plan.components, BTreeSet::from(["core".into()]));
+        assert_eq!(plan.files.len(), 1);
+        assert!(plan.actions.is_empty() && plan.prerequisites.is_empty());
+        assert!(plan
+            .excluded
+            .iter()
+            .any(|item| item.id == "bridge" && item.reason == "not selected"));
+        assert!(plan
+            .excluded
+            .iter()
+            .any(|item| item.id == "extras" && item.reason == "not selected"));
+        assert!(plan
+            .excluded
+            .iter()
+            .any(|item| item.id == "dependent" && item.reason == "false"));
+
+        let selected =
+            BTreeSet::from(["core".into(), "dependent".into(), "shared-consumer".into()]);
+        let plan = create_install_plan(&manifest, &context, Some(&selected)).unwrap();
+        assert_eq!(
+            plan.components,
+            BTreeSet::from(["core".into(), "extras".into(), "shared-consumer".into()])
+        );
+        assert_eq!(plan.files.len(), 2);
+        assert_eq!(plan.actions[0].id, "dependent-action");
+        assert_eq!(plan.prerequisites[0].id, "dependent-prerequisite");
+        assert!(plan
+            .excluded
+            .iter()
+            .any(|item| item.id == "bridge" && item.reason == "not selected"));
+
+        let bridge_selected = BTreeSet::from(["core".into(), "dependent".into(), "bridge".into()]);
+        let plan = create_install_plan(&manifest, &context, Some(&bridge_selected)).unwrap();
+        assert_eq!(
+            plan.components,
+            BTreeSet::from(["core".into(), "extras".into(), "bridge".into()])
+        );
+        assert_eq!(plan.files.len(), 2);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.prerequisites.len(), 1);
+    }
+
+    #[test]
+    fn explicitly_filtered_optional_still_fails_if_needed_by_compatible_root() {
+        let manifest = incompatible_dependency_manifest();
+        let requested = BTreeSet::from(["core".into(), "dependent".into(), "extras".into()]);
+        let error = create_install_plan(&manifest, &EvaluationContext::default(), Some(&requested))
+            .unwrap_err();
+        assert!(error.to_string().contains(
+            "selected component 'dependent' requires incompatible component 'extras': false"
+        ));
     }
 
     #[test]
