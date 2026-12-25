@@ -271,8 +271,23 @@ async function validateManifest(quiet = false) {
   }
 }
 
+function componentDependencyClosure(manifest, ids) {
+  const byId = new Map((manifest.components || []).map((component) => [component.id, component]));
+  const selected = new Set(ids);
+  // Set iteration visits newly added dependencies; cycles terminate at an
+  // already selected ID. Conditions remain the Rust planner's responsibility.
+  for (const id of selected) {
+    for (const dependency of byId.get(id)?.depends_on || []) selected.add(dependency);
+  }
+  return selected;
+}
+function requiredComponentIds(manifest) {
+  return componentDependencyClosure(manifest, (manifest.components || [])
+    .filter((component) => component.required).map((component) => component.id));
+}
 function defaultComponentIds(manifest) {
-  return (manifest.components || []).filter((component) => component.default).map((component) => component.id);
+  return [...componentDependencyClosure(manifest, (manifest.components || [])
+    .filter((component) => component.required || component.default).map((component) => component.id))];
 }
 function scopeValue(value) { return value === 'per_machine' ? 'per_machine' : 'per_user'; }
 function defaultInstallDirectory(manifest, scope) {
@@ -456,7 +471,9 @@ async function showInstaller(pkg) {
     state.request.directory = previous.directory;
     state.request.installRoot = previous.directory;
     state.request.overrideDirectory = true;
-    state.request.components = previous.components;
+    // Preferences already include candidate required roots, but not their
+    // dependency closure. Show what the planner would include on manual review.
+    state.request.components = [...componentDependencyClosure(manifest, previous.components)];
     state.request.shortcuts = previous.shortcuts;
   }
   state.step = 'welcome';
@@ -622,11 +639,14 @@ function refreshLicenseGate() {
 }
 function renderComponents() {
   const selected = new Set(state.request.components);
+  const required = requiredComponentIds(state.manifest);
   const cards = (state.manifest.components || []).map((component) => {
     const checked = selected.has(component.id);
-    const disabled = component.required || (!checked && !canSelectComponent(component));
-    const reasons = disabled && !component.required ? dependencyExplanation(component) : component.description || (component.files?.length ? `${component.files.length} files` : '');
-    return `<div class="component-card"><input id="component-${escapeHtml(component.id)}" type="checkbox" data-component="${escapeHtml(component.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><label for="component-${escapeHtml(component.id)}"><strong>${escapeHtml(component.name || component.id)}</strong>${component.required ? ' <span class="help">Required</span>' : ''}<small>${escapeHtml(reasons)}</small></label></div>`;
+    const locked = required.has(component.id);
+    const disabled = locked || (!checked && !canSelectComponent(component));
+    const reasons = disabled && !locked ? dependencyExplanation(component) : component.description || (component.files?.length ? `${component.files.length} files` : '');
+    const requiredLabel = component.required ? ' <span class="help">Required</span>' : locked ? ' <span class="help">Required dependency</span>' : '';
+    return `<div class="component-card"><input id="component-${escapeHtml(component.id)}" type="checkbox" data-component="${escapeHtml(component.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><label for="component-${escapeHtml(component.id)}"><strong>${escapeHtml(component.name || component.id)}</strong>${requiredLabel}<small>${escapeHtml(reasons)}</small></label></div>`;
   }).join('');
   return shell('Choose components', `<p class="lede">Required components and OS/architecture conditions are enforced by the Rust planner.</p><div class="component-list">${cards || '<p class="muted">This package has no optional components.</p>'}</div>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
 }
@@ -692,6 +712,34 @@ function renderFinish() {
 }
 
 function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
+function changeComponentSelection(manifest, current, id, checked) {
+  const components = manifest.components || [];
+  const component = components.find((item) => item.id === id);
+  if (!component) return current;
+  const required = requiredComponentIds(manifest);
+  const selected = new Set([...current, ...required]);
+  if (!required.has(id)) {
+    if (checked) {
+      // An eligible optional component is not a selected one. Only the
+      // explicitly checked component can enter the selection here.
+      if ((component.depends_on || []).every((dependency) => selected.has(dependency))) selected.add(id);
+    } else {
+      selected.delete(id);
+      // Removing a prerequisite invalidates only selected dependents.
+      // Repeat removal to a fixed point; do not resurrect them on reselect.
+      let removed;
+      do {
+        removed = false;
+        for (const item of components) {
+          if (!required.has(item.id) && !(item.depends_on || []).every((dependency) => selected.has(dependency))) {
+            if (selected.delete(item.id)) removed = true;
+          }
+        }
+      } while (removed);
+    }
+  }
+  return [...selected];
+}
 function dependencyExplanation(component) {
   const missing = (component.depends_on || []).filter((id) => !state.request.components.includes(id));
   return missing.length ? `Requires: ${missing.join(', ')}` : 'Not available on this system';
@@ -868,16 +916,7 @@ function wireStep() {
   }
   if (state.step === 'components') {
     document.querySelectorAll('[data-component]').forEach((node) => node.addEventListener('change', () => {
-      const selected = new Set(state.request.components);
-      if (node.checked) selected.add(node.dataset.component); else selected.delete(node.dataset.component);
-      const changed = true;
-      let previous;
-      do {
-        previous = [...selected];
-        for (const component of state.manifest.components || []) if (!(component.depends_on || []).every((id) => selected.has(id))) selected.delete(component.id);
-        for (const component of state.manifest.components || []) if (component.required || ((component.depends_on || []).length && (component.depends_on || []).every((id) => selected.has(id)))) selected.add(component.id);
-      } while (changed && previous.join('\0') !== [...selected].join('\0'));
-      state.request.components = [...selected];
+      state.request.components = changeComponentSelection(state.manifest, state.request.components, node.dataset.component, node.checked);
       renderStep({ preserveView: true });
     }));
   }

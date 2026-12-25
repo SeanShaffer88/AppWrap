@@ -75,7 +75,8 @@ try {
           architectures: ['x64'], launch_after_install: true, shortcuts },
         components: [{ id: 'core', name: 'TrayPad', required: true, default: true },
           ...Array.from({ length: tall ? 12 : 0 }, (_, i) => ({ id: 'optional-' + i,
-            name: 'Optional component ' + i, description: 'Ordinary test data. '.repeat(12) }))],
+            name: 'Optional component ' + i, description: 'Ordinary test data. '.repeat(12),
+            depends_on: i === 1 ? ['optional-0'] : ['core'] }))],
         files: [{ size: 300000 }], actions: [],
       };
       if (localized) {
@@ -151,6 +152,22 @@ try {
     await check('components');
     if (tall) {
       const control = page.locator(localized ? '#component-' + localized.components.at(-1).id : '#component-optional-11');
+      if (!localized) {
+        const prerequisite = page.locator('#component-optional-0');
+        const dependent = page.locator('#component-optional-1');
+        assert.equal(await dependent.isDisabled(), true);
+        await prerequisite.check();
+        assert.equal(await dependent.isChecked(), false);
+        assert.equal(await dependent.isEnabled(), true);
+        await dependent.check();
+        await prerequisite.uncheck();
+        assert.equal(await dependent.isChecked(), false);
+        assert.equal(await dependent.isDisabled(), true);
+        await prerequisite.check();
+        assert.equal(await dependent.isChecked(), false);
+        await prerequisite.uncheck();
+        assert.equal(await page.locator('[data-component]:checked').count(), 1);
+      }
       await control.check();
       assert.equal(await control.evaluate(el => document.activeElement === el), true);
     }
@@ -197,6 +214,7 @@ try {
     const call = await page.evaluate(() => testCalls.find(([command]) => command === 'start_install')[1]);
     assert.equal(call.request.shortcuts['startup:' + startupName], true);
     assert.deepEqual(call.request.explicitShortcutChanges, ['startup:' + startupName]);
+    if (tall && !localized) assert.deepEqual(call.request.components.sort(), ['core', 'optional-11']);
     if (localized) {
       assert.equal(call.request.directory, editedDirectory);
       assert.equal(call.request.overrideDirectory, true);
@@ -230,6 +248,11 @@ try {
           { name: 'Shared', location: 'desktop', default_enabled: true }, { name: 'Shared', location: 'startup', default_enabled: true },
         ] }, components: [{ id: 'core', name: 'Core', required: true, default: true }], files: [], actions: [],
       };
+      if (scenario === 'reviewRequired') {
+        manifest.components[0].depends_on = ['support'];
+        manifest.components.push({ id: 'support', name: 'Required support', default: false },
+          { id: 'new-default', name: 'New optional default', default: true, depends_on: ['core'] });
+      }
       const upgradeReview = scenario === 'reviewRequired'
         ? { status: 'reviewRequired', reason: 'Signer changed; review before installation.', previous: { directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': false, 'startup:Shared': true } } }
         : { status: 'ready', previousVersion: '1.0.0', directory: 'C:/Fixture', components: ['core'], shortcuts: { 'desktop:Shared': true, 'startup:Shared': false } };
@@ -273,6 +296,9 @@ try {
       assert.equal(await page.evaluate(() => testCalls.some(([cmd]) => cmd === 'start_progress_upgrade')), false);
       const primary = '#installer-step .step-actions .primary';
       await page.locator(primary).click();
+      assert.equal(await page.locator('#component-support').isChecked(), true);
+      assert.equal(await page.locator('#component-support').isDisabled(), true);
+      assert.equal(await page.locator('#component-new-default').isChecked(), false);
       await page.locator(primary).click();
       await page.locator('#shortcut-0').waitFor();
       assert.equal(await page.locator('#shortcut-0').isChecked(), false);
@@ -282,6 +308,7 @@ try {
       await page.locator(primary).click();
       await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'start_install'));
       const manual = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_install')[1].request);
+      assert.deepEqual(manual.components.sort(), ['core', 'support']);
       assert.deepEqual(manual.explicitShortcutChanges, ['startup:Shared']);
       assert.equal(manual.shortcuts['desktop:Shared'], false);
       assert.equal(manual.shortcuts['startup:Shared'], false);
