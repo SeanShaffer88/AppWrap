@@ -235,32 +235,105 @@ function markUnsaved() {
   updatePreview();
 }
 
-let visualValidationTimer;
-function scheduleVisualValidation() {
+let manifestValidationTimer;
+let manifestValidationGeneration = 0;
+let pendingManifestValidation = null;
+let paintedManifestInput = null;
+function invalidateManifestValidation() {
+  clearTimeout(manifestValidationTimer);
+  ++manifestValidationGeneration;
+  pendingManifestValidation = null;
+  paintedManifestInput = null;
+  // The file-editing controls still use the last parsed manifest as a cache
+  // while an edit is debounced. It is not current validation evidence.
+  state.virtualPreview = null;
+  renderPreview();
+  $('recommendations').innerHTML = '<p class="empty-state">Validate the current package definition to review recommendations.</p>';
+  $('validation-result').className = 'validation-result';
+  $('validation-result').textContent = 'Validation pending';
+  $('preview-validation').className = 'validation-banner dry-run';
+  $('preview-validation').textContent = 'Package definition changed. Validate again to review the current files.';
+}
+function scheduleManifestValidation(delay) {
+  invalidateManifestValidation();
   markUnsaved();
-  clearTimeout(visualValidationTimer);
-  visualValidationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 500);
+  window.AppWrapStudio?.refreshGuide?.();
+  manifestValidationTimer = setTimeout(() => validateManifest(true).catch(() => {}), delay);
+}
+function scheduleVisualValidation() { scheduleManifestValidation(500); }
+function wireManifestValidation() {
+  const changed = () => {
+    scheduleManifestValidation(700);
+    syncVisualFromEditor();
+  };
+  $('manifest-editor').addEventListener('input', changed);
+  $('manifest-format').addEventListener('change', changed);
+}
+function setValidatedManifestPreview(manifest) {
+  paintedManifestInput = { text: $('manifest-editor').value, format: $('manifest-format').value };
+  state.manifest = manifest;
+  state.fileBodies = {};
+  state.virtualPreview = buildVirtualPreview(manifest);
+  renderPreview();
+  $('validation-result').className = 'validation-result';
+  $('validation-result').textContent = `${manifest.package.name} ${manifest.package.version} · ${plural(manifest.files.length, 'file')} · ${plural(manifest.components.length, 'component')} · ${plural(manifest.actions.length, 'action')}`;
+  $('preview-validation').className = 'validation-banner';
+  $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files &amp; signing are verified before building.</small></span>';
+}
+function manifestValidationCurrent(request) {
+  return request.generation === manifestValidationGeneration
+    && $('manifest-editor').value === request.text && $('manifest-format').value === request.format;
+}
+function supersededManifestValidation() {
+  return new Error('The package definition changed during validation. Review again.');
 }
 
 async function validateManifest(quiet = false) {
+  const text = $('manifest-editor').value;
+  const format = $('manifest-format').value;
+  clearTimeout(manifestValidationTimer);
+  // A programmatic document change may not have dispatched an input event.
+  if (paintedManifestInput && (paintedManifestInput.text !== text || paintedManifestInput.format !== format)) {
+    invalidateManifestValidation();
+    window.AppWrapStudio?.refreshGuide?.();
+  }
+  // The manual Validate/Build path and the debounced editor path can overlap.
+  // Share identical in-flight input, otherwise only the newest exact snapshot
+  // may update the validated manifest, preview, recommendations or banner.
+  let request = pendingManifestValidation;
+  if (!request || request.text !== text || request.format !== format || !manifestValidationCurrent(request)) {
+    request = { text, format, generation: ++manifestValidationGeneration };
+    pendingManifestValidation = request;
+    request.promise = validateManifestSnapshot(request);
+  }
   try {
-    const { text, format, result } = editorManifest();
-    const manifest = await result;
-    state.manifest = manifest;
-    state.fileBodies = {};
-    state.virtualPreview = buildVirtualPreview(manifest, text, format);
-    renderPreview();
-    await renderRecommendations(manifest, text, format);
-    const node = $('validation-result');
-    node.className = 'validation-result';
-    node.textContent = `${manifest.package.name} ${manifest.package.version} · ${plural(manifest.files.length, 'file')} · ${plural(manifest.components.length, 'component')} · ${plural(manifest.actions.length, 'action')}`;
-    $('preview-validation').className = 'validation-banner';
-    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">✓</span><span><strong>Package definition is valid</strong><small>Structure checks passed. Files &amp; signing are verified before building.</small></span>';
+    const manifest = await request.promise;
+    if (!manifestValidationCurrent(request)) throw supersededManifestValidation();
     if (!quiet) toast('Manifest validated.');
+    return manifest;
+  } finally {
+    if (pendingManifestValidation === request) pendingManifestValidation = null;
+  }
+}
+
+async function validateManifestSnapshot(request) {
+  const current = () => manifestValidationCurrent(request);
+  try {
+    const manifest = await invoke('validate_manifest', { manifestText: request.text, format: request.format });
+    if (!current()) throw supersededManifestValidation();
+    setValidatedManifestPreview(manifest);
+    await renderRecommendations(request.text, request.format, current);
+    if (!current()) throw supersededManifestValidation();
     window.AppWrapStudio?.refreshGuide?.();
     return manifest;
   } catch (error) {
+    if (!current()) throw supersededManifestValidation();
     state.manifest = null;
+    state.fileBodies = {};
+    paintedManifestInput = null;
+    state.virtualPreview = null;
+    renderPreview();
+    $('recommendations').innerHTML = '<p class="empty-state">Validate the package definition to review recommendations.</p>';
     $('validation-result').className = 'validation-result error';
     $('validation-result').textContent = errorMessage(error);
     $('preview-validation').className = 'validation-banner invalid';
@@ -300,61 +373,85 @@ function finishActions() {
   return configured.map((action, index) => ({ action, index }));
 }
 
-function buildVirtualPreview(manifest, text, format) {
+// Studio has a validated declaration, not a target-machine evaluation context.
+// Preview the declared defaults, without pretending to resolve Windows
+// compatibility conditions or actually inspect the destination.
+function buildVirtualPreview(manifest) {
   const selected = new Set(defaultComponentIds(manifest));
-  const directory = defaultInstallDirectory(manifest, scopeValue(manifest.install?.default_scope));
-  const preview = { root: directory, directories: {}, files: [], components: [...selected], assumptions: [
-    'System prerequisites, actions, registry keys, services, and elevation are simulated without invoking them.',
-    `${manifest.files?.length || 0} declared payload files; actual availability is checked during the build.`,
-  ] };
-  for (const component of manifest.components || []) {
-    if (!selected.has(component.id)) continue;
-    for (const relative of component.files || []) addPreviewFile(preview, `${component.id}/${relative}`);
-  }
+  const directory = defaultInstallDirectory(manifest, scopeValue(manifest.install?.default_scope))
+    .replaceAll('{version}', manifest.package.version).replaceAll('/', '\\');
+  const roots = [
+    { token: '{app}', label: `Application folder — ${directory}`, path: directory },
+    { token: '{localappdata}', label: 'Local application data — {localappdata}', path: '{localappdata}' },
+    { token: '{programdata}', label: 'Shared application data — {programdata}', path: '{programdata}' },
+  ].map(root => ({ ...root, directories: new Map(), files: [] }));
+  const preview = { roots, components: [...selected], unresolved: [] };
   for (const file of manifest.files || []) {
-    const active = !file.components || file.components.length === 0 || file.components.some((id) => selected.has(id));
-    if (active) addPreviewFile(preview, file.destination || file.path || file.source || '');
+    // PackageFile.component is singular. An absent component is common
+    // payload and remains visible even when no optional component is chosen.
+    if (file.component != null && !selected.has(file.component)) continue;
+    const normalized = file.destination.replaceAll('/', '\\');
+    // The compiler's archive path accepts an explicit token followed by a
+    // separator, or a bare single leaf. Manifest structure validation alone
+    // accepts some other shapes; show those as unresolved instead of
+    // manufacturing a path or silently normalizing the author's declaration.
+    const explicitRoot = roots.find(root => normalized.startsWith(`${root.token}\\`));
+    const relative = explicitRoot ? normalized.slice(explicitRoot.token.length + 1) : normalized;
+    if (!relative || (!explicitRoot && (normalized.startsWith('{') || normalized.includes('\\')))) {
+      preview.unresolved.push(file.destination);
+      continue;
+    }
+    const root = explicitRoot || roots[0];
+    const parts = relative.split('\\');
+    let prefix = '';
+    for (const name of parts.slice(0, -1)) {
+      prefix = prefix ? `${prefix}\\${name}` : name;
+      root.directories.set(prefix, { name, relative: prefix, depth: prefix.split('\\').length });
+    }
+    root.files.push({
+      name: parts.at(-1), relative, depth: parts.length,
+      component: file.component ?? null, size: file.size ?? null,
+    });
   }
   return preview;
-}
-
-function addPreviewFile(preview, relative) {
-  const parts = relative.split(/[\\/]/).filter(Boolean);
-  let current = preview.root;
-  for (const part of parts.slice(0, -1)) {
-    current = `${current}\\${part}`;
-    preview.directories[current] = true;
-  }
-  preview.files.push({ path: `${current}\\${parts.at(-1)}`, component: parts[0], size: null });
 }
 
 function renderPreview() {
   const preview = state.virtualPreview;
   if (!preview) { $('preview-tree').innerHTML = '<div class="empty-state">Validate a manifest to preview its virtual filesystem.</div>'; $('preview-summary').textContent = ''; return; }
   const rows = [];
-  const grouped = new Map();
-  for (const directory of Object.keys(preview.directories).sort()) {
-    const depth = directory.slice(preview.root.length).split('\\').filter(Boolean).length;
-    const name = directory.split('\\').at(-1);
-    grouped.set(directory, { type: 'directory', name, depth, path: directory });
+  let fileCount = 0;
+  let folderCount = 0;
+  for (const root of preview.roots) {
+    if (!root.files.length) continue;
+    rows.push(`<li role="treeitem" aria-level="1"><div class="tree-row"><span class="tree-icon" aria-hidden="true">▸</span><span class="tree-label" title="${escapeHtml(root.label)}">${escapeHtml(root.label)}</span></div></li>`);
+    const items = [
+      ...[...root.directories.values()].map(item => ({ ...item, kind: 'directory' })),
+      ...root.files.map(item => ({ ...item, kind: 'file' })),
+    ].sort((a, b) => a.relative.localeCompare(b.relative));
+    for (const item of items) {
+      const path = `${root.path}\\${item.relative}`;
+      rows.push(`<li role="treeitem" aria-level="${item.depth + 1}"><div class="tree-row" style="--depth:${item.depth}"><span class="tree-icon" aria-hidden="true">${item.kind === 'directory' ? '▸' : '·'}</span><span class="tree-label" title="${escapeHtml(path)}">${escapeHtml(item.name)}</span>${item.size != null ? `<span class="tree-size">${bytes(item.size)}</span>` : ''}</div></li>`);
+    }
+    fileCount += root.files.length;
+    folderCount += root.directories.size;
   }
-  for (const file of preview.files) grouped.set(file.path, { type: 'file', name: file.path.split('\\').at(-1), depth: file.path.slice(preview.root.length).split('\\').filter(Boolean).length, path: file.path, size: file.size });
-  const sorted = [...grouped.values()].sort((a, b) => a.path.localeCompare(b.path));
-  for (const item of sorted) {
-    rows.push(`<li role="treeitem" aria-level="${item.depth + 1}"><div class="tree-row"><span class="tree-icon" aria-hidden="true">${item.type === 'directory' ? '▸' : '·'}</span><span>${escapeHtml(item.name)}</span>${item.size != null ? `<span class="tree-size">${bytes(item.size)}</span>` : ''}</div></li>`);
+  for (const destination of preview.unresolved) {
+    rows.push(`<li role="treeitem" aria-level="1"><div class="tree-row"><span class="tree-icon" aria-hidden="true">!</span><span class="tree-label" title="${escapeHtml(destination)}">Unresolved compiler destination: ${escapeHtml(destination)}</span></div></li>`);
   }
-  $('preview-tree').innerHTML = `<ul role="group">${rows.join('') || '<li class="empty-state">No payload files declared.</li>'}</ul>`;
-  $('preview-summary').textContent = `${plural(preview.files.length, 'file')} · ${plural(Object.keys(preview.directories).length, 'folder')}`;
+  $('preview-tree').innerHTML = `<ul role="group">${rows.join('') || '<li class="empty-state">No files in the declared default selection.</li>'}</ul>`;
+  $('preview-summary').textContent = `${plural(fileCount, 'file')} · ${plural(folderCount, 'folder')}${preview.unresolved.length ? ` · ${plural(preview.unresolved.length, 'unresolved destination')}` : ''}`;
 }
 
-async function renderRecommendations(manifest, text, format) {
+async function renderRecommendations(text, format, current) {
   const node = $('recommendations');
   node.innerHTML = '<p class="muted">Analyzing locally…</p>';
   try {
     const recommendations = await invoke('recommendations', { manifestText: text, format });
+    if (!current()) return;
     if (!recommendations.length) { node.innerHTML = '<p class="muted">No optional components are available to recommend.</p>'; return; }
     node.innerHTML = recommendations.map((recommendation) => `<article class="recommendation"><div class="recommendation-heading"><span>${escapeHtml(recommendation.name || recommendation.component_id)}</span><span class="score">${Math.round((recommendation.score || 0) * 100)}%</span></div><p class="help">${escapeHtml(recommendation.summary || recommendation.explanation || '')}</p><ul>${(recommendation.reasons || []).map((reason) => `<li>${escapeHtml(reason)}</li>`).join('')}</ul></article>`).join('');
-  } catch (error) { node.innerHTML = `<p class="empty-state">${escapeHtml(errorMessage(error))}</p>`; }
+  } catch (error) { if (current()) node.innerHTML = `<p class="empty-state">${escapeHtml(errorMessage(error))}</p>`; }
 }
 
 function errorMessage(error) { return typeof error === 'string' ? error : error?.message || String(error); }
@@ -1228,13 +1325,14 @@ async function boot() {
     catch (error) { toast(errorMessage(error), true); }
   });
   $('manifest-editor').addEventListener('keydown', (event) => {
-    if (event.key === 'Tab') { event.preventDefault(); const editor = event.currentTarget; editor.setRangeText('  ', editor.selectionStart, editor.selectionEnd, 'end'); }
+    if (event.key === 'Tab') { event.preventDefault(); const editor = event.currentTarget; editor.setRangeText('  ', editor.selectionStart, editor.selectionEnd, 'end'); editor.dispatchEvent(new Event('input', { bubbles: true })); }
   });
-  let validationTimer;
-  $('manifest-editor').addEventListener('input', () => { syncVisualFromEditor(); markUnsaved(); clearTimeout(validationTimer); validationTimer = setTimeout(() => validateManifest(true).catch(() => {}), 700); });
-  $('manifest-format').addEventListener('change', () => { syncVisualFromEditor(); markUnsaved(); });
+  wireManifestValidation();
   $('validate-button').addEventListener('click', () => validateManifest().catch((error) => toast(errorMessage(error), true)));
-  $('preview-button').addEventListener('click', () => { renderPreview(); toast('Virtual preview updated. It does not write to the destination.'); });
+  $('preview-button').addEventListener('click', async () => {
+    try { await validateManifest(true); toast('Virtual preview updated. It does not write to the destination.'); }
+    catch (error) { toast(errorMessage(error), true); }
+  });
   $('verbose-log').addEventListener('change', () => { state.verbose = $('verbose-log').checked; if (state.verbose && !$('log-output').textContent) $('log-output').textContent = 'Verbose logging enabled.\n'; });
   const listen = globalThis.__TAURI__?.event?.listen;
   if (listen) await listen('install://event', (event) => updateHealth(event.payload));
