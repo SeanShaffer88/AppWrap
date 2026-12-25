@@ -25,7 +25,7 @@ class Control {
   };
 }
 
-function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
+function fixture({ installError, publisherKeyError, pendingInstall, components = [{ id: 'core', required: true }] } = {}) {
   const calls = [];
   const startupCalls = [];
   const nodes = new Map();
@@ -33,6 +33,7 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
   const stepHeaders = stages.map((step) => new Control({ dataset: { step } }));
   let buttons = [];
   let scopes = [];
+  let componentControls = [];
   let approved = [];
   const index = new Control({
     querySelector: (selector) => stepHeaders.find((node) => selector.includes('"' + node.dataset.step + '"')),
@@ -53,6 +54,7 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
       documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
       getElementById: (id) => nodes.get(id) ?? null,
       querySelectorAll: (selector) => selector === 'input[name="scope"]' ? scopes
+        : selector === '[data-component]' ? componentControls
         : selector === '[data-approve-action]:checked' ? approved : [],
     },
     window: {},
@@ -74,7 +76,11 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
     draw: (step, request, verbose) => {
       for (const id of transient) nodes.delete(id);
       scopes = [];
+      componentControls = [];
       approved = [];
+      if (step === 'components') {
+        componentControls = components.map(({ id }) => new Control({ dataset: { component: id }, checked: request.components.includes(id) }));
+      }
       if (step === 'welcome') {
         nodes.set('installer-publisher-key', new Control({ value: '' }));
         nodes.set('check-publisher-key', new Control({ disabled: false }));
@@ -86,16 +92,17 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
         scopes = ['per_user','per_machine'].map((value) => new Control({ value }));
       }
       if (step === 'ready') nodes.set('verbose-install', new Control({ checked: verbose }));
-      buttons = ({ welcome: ['next','simulate','cancel'], components: ['next'], path: ['next'], ready: ['back','install'], finish: ['finish'] }[step] ?? [])
+      buttons = ({ welcome: ['next','simulate','cancel'], components: ['back','next'], path: ['back','next'], ready: ['back','install'], finish: ['finish'] }[step] ?? [])
         .map((action) => new Control({ dataset: { action } }));
     },
   });
   vm.runInContext(ribbonSource, context);
   vm.runInContext(installer + '\nrenderStep = () => { draw(state.step, state.request, state.verbose); wireStep(); };', context);
-  const show = async (install = {}) => {
+  const show = async (install = {}, upgradeReview) => {
     context.input = {
-      manifest: { package: { id: 'demo', name: 'Demo', version: '1.0.0' }, install, components: [{ id: 'core', required: true }], files: [] },
+      manifest: { package: { id: 'demo', name: 'Demo', version: '1.0.0' }, install, components, files: [] },
       branding: { icon: { mime: 'image/png', dataBase64: '' }, banner: { mime: 'image/png', dataBase64: '' } },
+      upgradeReview,
     };
     await vm.runInContext('showInstaller(input)', context);
     assert.deepEqual(startupCalls, [
@@ -109,6 +116,14 @@ function fixture({ installError, publisherKeyError, pendingInstall } = {}) {
     dispatch: (event) => { context.progressEvent = event; vm.runInContext('updateHealth(progressEvent)', context); },
     view: () => vm.runInContext('({step:state.step,busy:state.busy,html:renderFinish()})', context),
     selectScope: (i) => scopes[i].change(),
+    selectedComponents: () => JSON.parse(vm.runInContext('JSON.stringify(state.request.components)', context)),
+    componentHtml: () => vm.runInContext('renderComponents()', context),
+    selectComponent: (id, checked) => {
+      const control = componentControls.find((node) => node.dataset.component === id);
+      assert.ok(control, 'component control must exist');
+      control.checked = checked;
+      control.change();
+    },
     addApproval: (id) => approved.push({ dataset: { approveAction: id } }),
   };
 }
@@ -261,4 +276,108 @@ test('live Setup dispatch keeps verification and integration below completion', 
   complete({ success: true, installedFiles: 1, installedBytes: 1600 });
   await installing;
   assert.match(f.view().html, /id="install-progress-result".*value="100"/);
+});
+
+
+test('optional dependency availability does not opt users into other components', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'samples', default: true, depends_on: ['core'] },
+    { id: 'docs', default: false, depends_on: ['core'] },
+    { id: 'tools', default: false, depends_on: ['samples'] },
+    { id: 'tool-data', default: false, depends_on: ['tools'] },
+    { id: 'standalone', default: true },
+  ] });
+  await f.show();
+  await f.click('next');
+  const expect = (...ids) => assert.deepEqual(f.selectedComponents().sort(), ids.sort());
+  expect('core', 'samples', 'standalone');
+  f.selectComponent('samples', false);
+  expect('core', 'standalone');
+  f.selectComponent('samples', true);
+  expect('core', 'samples', 'standalone');
+  f.selectComponent('tool-data', true);
+  expect('core', 'samples', 'standalone');
+  f.selectComponent('tools', true);
+  expect('core', 'samples', 'standalone', 'tools');
+  f.selectComponent('tool-data', true);
+  expect('core', 'samples', 'standalone', 'tools', 'tool-data');
+  f.selectComponent('samples', false);
+  expect('core', 'standalone');
+  f.selectComponent('samples', true);
+  expect('core', 'samples', 'standalone');
+  await f.click('next');
+  await f.click('back');
+  expect('core', 'samples', 'standalone');
+  f.selectComponent('samples', false);
+  await f.click('next');
+  await f.click('next');
+  await f.click('install');
+  const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
+  assert.deepEqual(request.components.sort(), ['core', 'standalone']);
+});
+
+test('required/default dependency closure is initially selected, and required closure cannot be removed', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: false, depends_on: ['support'] },
+    { id: 'support', default: false, depends_on: ['base'] },
+    { id: 'base', default: false },
+    { id: 'samples', default: true, depends_on: ['optional-data'] },
+    { id: 'optional-data', default: false },
+    { id: 'docs', default: false, depends_on: ['support'] },
+  ] });
+  await f.show();
+  await f.click('next');
+  const expect = (...ids) => assert.deepEqual(f.selectedComponents().sort(), ids.sort());
+  expect('core', 'support', 'base', 'samples', 'optional-data');
+  for (const id of ['core', 'support', 'base']) {
+    assert.match(f.componentHtml(), new RegExp('id="component-' + id + '"[^>]*checked[^>]*disabled'));
+    // A synthetic disabled control event must still not deselect a required dependency.
+    f.selectComponent(id, false);
+    expect('core', 'support', 'base', 'samples', 'optional-data');
+  }
+  f.selectComponent('optional-data', false);
+  expect('core', 'support', 'base');
+  f.selectComponent('optional-data', true);
+  expect('core', 'support', 'base', 'optional-data');
+  await f.click('next');
+  await f.click('next');
+  await f.click('install');
+  const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
+  assert.deepEqual(request.components.sort(), ['base', 'core', 'optional-data', 'support']);
+});
+
+
+test('review-required upgrade displays the closure of retained selections, not new optional defaults', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'new-required', required: true, depends_on: ['support'] },
+    { id: 'support', default: false, depends_on: ['base'] },
+    { id: 'base', default: false },
+    { id: 'retained', default: false, depends_on: ['retained-data'] },
+    { id: 'retained-data', default: false },
+    { id: 'new-default', default: true, depends_on: ['core'] },
+  ] });
+  // previous_install_preferences includes the candidate's required roots,
+  // but it does not expand their or the retained optional dependencies.
+  const previous = {
+    directory: 'C:/Fixture',
+    components: ['core', 'new-required', 'retained'],
+    shortcuts: { 'desktop:Shared': false },
+  };
+  await f.show({}, { status: 'reviewRequired', reason: 'Component selection changed', previous });
+  const expected = ['base', 'core', 'new-required', 'retained', 'retained-data', 'support'];
+  await f.click('next');
+  assert.deepEqual(f.selectedComponents().sort(), expected);
+  for (const id of ['new-required', 'support', 'base']) {
+    assert.match(f.componentHtml(), new RegExp('id="component-' + id + '"[^>]*checked[^>]*disabled'));
+  }
+  assert.doesNotMatch(f.componentHtml(), /id="component-new-default"[^>]*checked/);
+  await f.click('next');
+  assert.equal(f.nodes.get('install-directory').value, previous.directory);
+  await f.click('next');
+  await f.click('install');
+  const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
+  assert.deepEqual(request.components.sort(), expected);
+  assert.deepEqual(request.shortcuts, previous.shortcuts);
 });
