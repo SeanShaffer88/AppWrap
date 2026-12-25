@@ -51,7 +51,7 @@
       { id: 'version', label: 'enter a version like 1.0.0', test: () => versionPattern.test($('package-version').value.trim()) },
       { id: 'description', label: 'add a short description', test: () => $('package-description').value.trim().length > 0 },
       { id: 'publisher', label: 'add a publisher', test: () => $('package-publisher').value.trim().length > 0 },
-      { id: 'valid', label: 'select Validate to check your app details', test: () => Boolean(state.manifest?.package) },
+      { id: 'valid', label: 'select Validate to check your app details', test: () => Boolean(state.manifest?.package && state.virtualPreview) },
     ],
     configure: [
       { id: 'source', label: 'choose and scan your app files folder', test: () => Boolean($('source-root').value.trim()) && Boolean(studio.sourceScan?.files?.length) },
@@ -59,7 +59,7 @@
       { id: 'signing-key', label: 'choose or create a signing key', test: () => Boolean($('signing-key').value.trim()) },
     ],
     review: [
-      { id: 'review-valid', label: 'select Validate in Project', test: () => Boolean(state.manifest?.package) },
+      { id: 'review-valid', label: 'select Validate in Project', test: () => Boolean(state.manifest?.package && state.virtualPreview) },
       { id: 'review-ready', label: 'clear the blocking issues in review', test: reviewReady },
     ],
   };
@@ -647,7 +647,8 @@
     studio.predecessorReceipt = null;
     setPortableConfiguration({});
     studio.workspace?.resetTimeline();
-    state.fileBodies = {}; state.manifest = null; state.virtualPreview = null;
+    invalidateManifestValidation();
+    state.fileBodies = {}; state.manifest = null;
     for (const id of ['source-root', 'output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
     $('key-id').value = 'release'; $('overwrite-output').checked = false;
     $('build-state').textContent = 'Not started'; $('build-state').className = 'status-pill';
@@ -1033,7 +1034,8 @@
       if (state.busy) { toast('A task started while the project was being reviewed. Nothing was replaced.'); return; }
       window.AppWrapProject?.startUnnamed();
       $('manifest-editor').value = text; $('manifest-format').value = 'json';
-      state.manifest = validated; state.fileBodies = {}; state.virtualPreview = buildVirtualPreview(validated, text, 'json');
+      invalidateManifestValidation();
+      setValidatedManifestPreview(validated);
       $('source-root').value = folder;
       for (const id of ['output-path', 'runtime-template', 'signing-key', 'hardware-id']) $(id).value = '';
       $('overwrite-output').checked = false;
@@ -1614,7 +1616,7 @@
         $('manifest-editor').value = writePackageField(capturedText, 'version', next);
         $('output-path').value = ''; $('overwrite-output').checked = false;
         studio.analysis = null;
-        close(); syncVisualFromEditor(); syncInstallFields(); markUnsaved(); go('configure');
+        close(); syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); go('configure');
         $('output-path').focus(); toast('Release edits prepared. Choose a new output and review before building.');
       };
       $('release-version').focus();

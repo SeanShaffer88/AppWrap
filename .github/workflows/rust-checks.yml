@@ -59,6 +59,8 @@ jobs:
         run: node --test scripts/test-installer-actions.mjs scripts/test-ribbon-progress.mjs scripts/test-interactive-uninstall.mjs scripts/test-ribbon-setup.mjs
       - name: Studio save and recovery behavior
         run: node --test scripts/test-studio-recovery.mjs
+      - name: Studio default-choice file preview
+        run: node --test scripts/test-virtual-preview.mjs
       - name: UI syntax
         run: |
           node --check ui/app.js
