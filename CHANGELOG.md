@@ -4,6 +4,8 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-26
+
 ### Fixed
 - Correct the Studio default-choice file preview so unselected optional components, application-root paths, external folder declarations and declared sizes are represented accurately. Label the view as a declaration preview, not target-machine condition or installation verification; show compiler-unsupported destination shapes as unresolved, and prevent older asynchronous validation responses from replacing a newer preview.
 - Filter incompatible optional install choices before expanding their dependencies, preventing files, actions, or prerequisites from being planned solely for a discarded choice. Independently selected compatible dependencies and historical receipt reconstruction are unchanged.
