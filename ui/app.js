@@ -354,20 +354,21 @@ function componentDependencyClosure(manifest, ids) {
   }
   return selected;
 }
+function requiredComponentRoots(manifest) {
+  return (manifest.components || []).filter((component) => component.required).map((component) => component.id);
+}
 function requiredComponentIds(manifest) {
-  return componentDependencyClosure(manifest, (manifest.components || [])
-    .filter((component) => component.required).map((component) => component.id));
+  return componentDependencyClosure(manifest, requiredComponentRoots(manifest));
 }
-function defaultComponentIds(manifest) {
-  return [...componentDependencyClosure(manifest, (manifest.components || [])
-    .filter((component) => component.required || component.default).map((component) => component.id))];
-}
-// New Setup requests carry the author's optional roots, not their implicit
+// Setup requests carry the author's selected roots, not their implicit
 // dependencies. The Rust planner alone evaluates target conditions before
-// expanding those roots. Required dependencies retain their locked selection.
+// expanding those roots. Required dependencies stay locked in the display.
 function defaultInstallComponentRoots(manifest) {
-  return [...new Set([...requiredComponentIds(manifest), ...(manifest.components || [])
-    .filter((component) => component.default).map((component) => component.id)])];
+  return (manifest.components || []).filter((component) => component.required || component.default).map((component) => component.id);
+}
+// Studio's declaration preview still projects the whole default closure.
+function defaultComponentIds(manifest) {
+  return [...componentDependencyClosure(manifest, defaultInstallComponentRoots(manifest))];
 }
 function selectedComponentIds(manifest = state.manifest, roots = state.request.components) {
   return componentDependencyClosure(manifest, roots);
@@ -578,9 +579,10 @@ async function showInstaller(pkg) {
     state.request.directory = previous.directory;
     state.request.installRoot = previous.directory;
     state.request.overrideDirectory = true;
-    // Preferences already include candidate required roots, but not their
-    // dependency closure. Show what the planner would include on manual review.
-    state.request.components = [...componentDependencyClosure(manifest, previous.components)];
+    // Keep the actual retained receipt IDs and candidate required roots.
+    // A newly declared dependency of a retained optional root is only a
+    // projected choice until the Rust planner has admitted that root.
+    state.request.components = [...new Set([...previous.components, ...requiredComponentRoots(manifest)])];
     state.request.shortcuts = previous.shortcuts;
   }
   state.step = 'welcome';
@@ -827,7 +829,7 @@ function changeComponentSelection(manifest, current, id, checked) {
   const component = components.find((item) => item.id === id);
   if (!component) return current;
   const required = requiredComponentIds(manifest);
-  const roots = new Set([...current, ...required]);
+  const roots = new Set([...current, ...requiredComponentRoots(manifest)]);
   if (!required.has(id)) {
     if (checked) {
       // Availability is based on the displayed closure, but only the optional

@@ -308,7 +308,8 @@ try {
       await page.locator(primary).click();
       await page.waitForFunction(() => testCalls.some(([cmd]) => cmd === 'start_install'));
       const manual = await page.evaluate(() => testCalls.find(([cmd]) => cmd === 'start_install')[1].request);
-      assert.deepEqual(manual.components.sort(), ['core', 'support']);
+      // Support stays visibly locked as a dependency; the planner expands core.
+      assert.deepEqual(manual.components.sort(), ['core']);
       assert.deepEqual(manual.explicitShortcutChanges, ['startup:Shared']);
       assert.equal(manual.shortcuts['desktop:Shared'], false);
       assert.equal(manual.shortcuts['startup:Shared'], false);

@@ -346,7 +346,7 @@ test('required/default dependency closure is initially selected, and required cl
   await f.click('next');
   await f.click('install');
   const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
-  assert.deepEqual(request.components.sort(), ['base', 'core', 'optional-data', 'support']);
+  assert.deepEqual(request.components.sort(), ['core', 'optional-data']);
 });
 
 
@@ -380,7 +380,9 @@ test('review-required upgrade displays the closure of retained selections, not n
   await f.click('next');
   await f.click('install');
   const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
-  assert.deepEqual(request.components.sort(), expected);
+  // Retained-data is newly projected from the retained root. The review still
+  // displays it; the planner adds it if that root is compatible.
+  assert.deepEqual(request.components.sort(), ['core', 'new-required', 'retained']);
   assert.deepEqual(request.shortcuts, previous.shortcuts);
 });
 
@@ -503,4 +505,66 @@ test('a remaining compatible root submits itself while the UI shows the implicit
   assert.match(f.readyHtml(), /Components<\/span><strong>4 selected/);
   await f.click('install');
   assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core', 'third']);
+});
+test('manual upgrade does not turn newly projected retained-root dependencies into receipt choices', async () => {
+  for (const compatible of [false, true]) {
+    for (const simulate of [true, false]) {
+      const f = fixture({ components: [
+        { id: 'core', required: true, default: true },
+        { id: 'new-data', default: false, condition: true },
+        { id: 'retained', default: false, condition: compatible, depends_on: ['new-data'] },
+        { id: 'new-default', default: true },
+      ] });
+      await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+        directory: 'C:/Fixture', components: ['core', 'retained'], shortcuts: {},
+      } });
+      assert.match(f.componentHtml(), /id="component-new-data"[^>]*checked/);
+      assert.doesNotMatch(f.componentHtml(), /id="component-new-default"[^>]*checked/);
+      if (simulate) {
+        await f.click('simulate');
+      } else {
+        await toPath(f);
+        await f.click('next');
+        assert.match(f.readyHtml(), /Components<\/span><strong>3 selected/);
+        await f.click('install');
+      }
+      // Rust adds new-data when retained is compatible, and filters retained
+      // without its unrequested new-data when it is incompatible.
+      assert.deepEqual(f.calls.find(([cmd]) => cmd === (simulate ? 'preview_install' : 'start_install'))[1].request.components.sort(), ['core', 'retained']);
+    }
+  }
+});
+
+test('genuinely retained compatible receipt ID stays independent of incompatible retained root', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'prior-data', default: false, condition: true },
+    { id: 'retained', default: false, condition: false, depends_on: ['prior-data'] },
+    { id: 'new-default', default: true },
+  ] });
+  await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+    directory: 'C:/Fixture', components: ['core', 'retained', 'prior-data'], shortcuts: {},
+  } });
+  await f.click('simulate');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'preview_install')[1].request.components.sort(), ['core', 'prior-data', 'retained']);
+});
+
+test('manual unchecking retained root removes only newly implicit dependencies, not prior receipt IDs', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'new-data', default: false },
+    { id: 'prior-data', default: false },
+    { id: 'retained', default: false, depends_on: ['new-data', 'prior-data'] },
+  ] });
+  await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+    directory: 'C:/Fixture', components: ['core', 'retained', 'prior-data'], shortcuts: {},
+  } });
+  await f.click('next');
+  f.selectComponent('retained', false);
+  assert.doesNotMatch(f.componentHtml(), /id="component-new-data"[^>]*checked/);
+  assert.match(f.componentHtml(), /id="component-prior-data"[^>]*checked/);
+  await f.click('next');
+  await f.click('next');
+  await f.click('install');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core', 'prior-data']);
 });
