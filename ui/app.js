@@ -354,13 +354,24 @@ function componentDependencyClosure(manifest, ids) {
   }
   return selected;
 }
-function requiredComponentIds(manifest) {
-  return componentDependencyClosure(manifest, (manifest.components || [])
-    .filter((component) => component.required).map((component) => component.id));
+function requiredComponentRoots(manifest) {
+  return (manifest.components || []).filter((component) => component.required).map((component) => component.id);
 }
+function requiredComponentIds(manifest) {
+  return componentDependencyClosure(manifest, requiredComponentRoots(manifest));
+}
+// Setup requests carry the author's selected roots, not their implicit
+// dependencies. The Rust planner alone evaluates target conditions before
+// expanding those roots. Required dependencies stay locked in the display.
+function defaultInstallComponentRoots(manifest) {
+  return (manifest.components || []).filter((component) => component.required || component.default).map((component) => component.id);
+}
+// Studio's declaration preview still projects the whole default closure.
 function defaultComponentIds(manifest) {
-  return [...componentDependencyClosure(manifest, (manifest.components || [])
-    .filter((component) => component.required || component.default).map((component) => component.id))];
+  return [...componentDependencyClosure(manifest, defaultInstallComponentRoots(manifest))];
+}
+function selectedComponentIds(manifest = state.manifest, roots = state.request.components) {
+  return componentDependencyClosure(manifest, roots);
 }
 function scopeValue(value) { return value === 'per_machine' ? 'per_machine' : 'per_user'; }
 function defaultInstallDirectory(manifest, scope) {
@@ -555,7 +566,7 @@ async function showInstaller(pkg) {
   const launch = manifest.install.launch_after_install ?? true;
   state.request = {
     installer: '', installRoot: directory, directory,
-    scope, components: [...(defaultComponentIds(manifest) || [])],
+    scope, components: defaultInstallComponentRoots(manifest),
     shortcuts: Object.fromEntries((manifest.install.shortcuts || []).map((shortcut) => [shortcutChoiceKey(shortcut), shortcut.default_enabled ?? true])),
     explicitShortcutChanges: [],
     createDesktop: true, createStartMenu: true, launchAfterInstall: launch,
@@ -568,9 +579,10 @@ async function showInstaller(pkg) {
     state.request.directory = previous.directory;
     state.request.installRoot = previous.directory;
     state.request.overrideDirectory = true;
-    // Preferences already include candidate required roots, but not their
-    // dependency closure. Show what the planner would include on manual review.
-    state.request.components = [...componentDependencyClosure(manifest, previous.components)];
+    // Keep the actual retained receipt IDs and candidate required roots.
+    // A newly declared dependency of a retained optional root is only a
+    // projected choice until the Rust planner has admitted that root.
+    state.request.components = [...new Set([...previous.components, ...requiredComponentRoots(manifest)])];
     state.request.shortcuts = previous.shortcuts;
   }
   state.step = 'welcome';
@@ -735,14 +747,15 @@ function refreshLicenseGate() {
   }
 }
 function renderComponents() {
-  const selected = new Set(state.request.components);
+  const selected = selectedComponentIds();
+  const roots = new Set(state.request.components);
   const required = requiredComponentIds(state.manifest);
   const cards = (state.manifest.components || []).map((component) => {
     const checked = selected.has(component.id);
     const locked = required.has(component.id);
-    const disabled = locked || (!checked && !canSelectComponent(component));
-    const reasons = disabled && !locked ? dependencyExplanation(component) : component.description || (component.files?.length ? `${component.files.length} files` : '');
-    const requiredLabel = component.required ? ' <span class="help">Required</span>' : locked ? ' <span class="help">Required dependency</span>' : '';
+    const disabled = locked || (!checked && !canSelectComponent(component, selected));
+    const reasons = disabled && !locked ? dependencyExplanation(component, selected) : component.description || (component.files?.length ? `${component.files.length} files` : '');
+    const requiredLabel = component.required ? ' <span class="help">Required</span>' : locked ? ' <span class="help">Required dependency</span>' : checked && !roots.has(component.id) ? ' <span class="help">Included dependency</span>' : '';
     return `<div class="component-card"><input id="component-${escapeHtml(component.id)}" type="checkbox" data-component="${escapeHtml(component.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}><label for="component-${escapeHtml(component.id)}"><strong>${escapeHtml(component.name || component.id)}</strong>${requiredLabel}<small>${escapeHtml(reasons)}</small></label></div>`;
   }).join('');
   return shell('Choose components', `<p class="lede">Required components and OS/architecture conditions are enforced by the Rust planner.</p><div class="component-list">${cards || '<p class="muted">This package has no optional components.</p>'}</div>`, `<button class="button primary" type="button" data-action="next">${escapeHtml(t('next', 'Next'))}</button>`);
@@ -755,7 +768,7 @@ function renderReady() {
   const manifest = state.manifest;
   const privileged = (manifest.actions || []).filter((action) => action.require_approval || !['invoker', undefined].includes(action.run_as));
   const plugins = manifest.plugins || [];
-  return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${state.request.components.length} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
+  return shell('Ready to install', `<p class="lede">Review the planned changes. Actions require your explicit trust; none run until you select Install.</p><div class="summary-grid"><div class="summary-item"><span>Application</span><strong>${escapeHtml(manifest.package.name)} ${escapeHtml(manifest.package.version)}</strong></div><div class="summary-item"><span>Scope</span><strong>${state.request.scope === 'per_machine' ? 'All users (administrator)' : 'Current user'}</strong></div><div class="summary-item"><span>Location</span><strong>${escapeHtml(state.request.directory)}</strong></div><div class="summary-item"><span>Components</span><strong>${selectedComponentIds().size} selected</strong></div></div><h2>Actions requiring trust</h2>${privileged.length ? `<div class="action-list">${privileged.map((action, index) => `<div class="action-card"><input id="action-${index}" type="checkbox" data-approve-action="${escapeHtml(action.id || action.name || String(index))}" ${state.request.approvedActions.includes(action.id || action.name || String(index)) ? 'checked' : ''}><label for="action-${index}"><strong>${escapeHtml(action.name || action.id || action.kind)}</strong><small>${escapeHtml(action.kind?.type || action.kind)} · ${escapeHtml(action.run_as || 'invoker')} · Review the package author and signing identity before approving.</small></label></div>`).join('')}</div>` : '<p class="muted">No privileged actions are configured.</p>'}${plugins.length ? `<h2>Plugins</h2><div class="action-list">${plugins.map((plugin) => `<div class="action-card"><input id="plugin-${escapeHtml(plugin.id)}" type="checkbox" data-approve-plugin="${escapeHtml(plugin.id)}" ${state.request.approvedPlugins.includes(plugin.id) ? 'checked' : ''}><label for="plugin-${escapeHtml(plugin.id)}"><strong>${escapeHtml(plugin.name || plugin.id)}</strong><small>${escapeHtml(plugin.path || '')} · ABI ${escapeHtml(plugin.abi_version || '1')}</small></label></div>`).join('')}</div>` : ''}<label class="check-row"><input id="verbose-install" type="checkbox" ${state.verbose ? 'checked' : ''}> Verbose logging (logs stay local)</label>`, `<button class="button primary" type="button" data-action="install">${escapeHtml(t('install', 'Install'))}</button>`);
 }
 function renderProgress() {
   const label = state.ribbonSimulation ? 'Simulation progress' : 'Installation progress';
@@ -808,37 +821,42 @@ function renderFinish() {
   return shell(title, `<div class="finish-hero"><div class="finish-check" aria-hidden="true">${success ? '✓' : '!'}</div><div><p class="lede">${heroText}</p></div></div>${completionRibbon}${!success && summary?.failureMessage ? `<p class="error" role="alert">${escapeHtml(summary.failureMessage)}</p>` : ''}${summary?.restartWarning ? `<p class="warning" role="alert">${escapeHtml(summary.restartWarning)}</p>` : ''}${dryRun ? renderDryRunPlan(summary?.plannedActions) : ''}${summary && Number.isFinite(summary.installedFiles) ? `<div class="summary-grid"><div class="summary-item"><span>${dryRun ? 'Files that would be installed' : 'Installed files'}</span><strong>${summary.installedFiles}</strong></div><div class="summary-item"><span>${dryRun ? 'Bytes that would be written' : 'Bytes written'}</span><strong>${bytes(summary.installedBytes)}</strong></div><div class="summary-item"><span>Duration</span><strong>${formatDuration(summary.profile?.total_ms ? summary.profile.total_ms / 1000 : 0)}</strong></div><div class="summary-item"><span>Rollback</span><strong>${dryRun ? 'Not needed — nothing was applied' : summary.rolledBack ? 'Completed' : 'Not needed'}</strong></div></div>` : ''}${success && !state.progressUpgrade && actions.length ? `<h2>Finish actions</h2><div class="finish-actions">${actions.map(({ action, index }, actionIndex) => `<div class="action-card"><button class="button secondary small" type="button" data-finish-action="${index}" data-finish-index="${actionIndex}">${escapeHtml(action.description || action.target || action.url || action.path || 'Run action')}</button><div class="help">${escapeHtml(action.type || '')}</div></div>`).join('')}</div>` : ''}${success && !dryRun && !state.progressUpgrade ? '<label class="check-row"><input id="launch-finish" type="checkbox" ' + (state.request.launchAfterInstall ? 'checked' : '') + '> Launch the application now</label>' : ''}`, success ? `<button class="button primary" type="button" data-action="finish">${escapeHtml(t('finish', 'Finish'))}</button>` : `<button class="button secondary" type="button" data-action="finish">Close</button>`);
 }
 
-function canSelectComponent(component) { return (component.depends_on || []).every((id) => state.request.components.includes(id)); }
+function canSelectComponent(component, selected = selectedComponentIds()) {
+  return (component.depends_on || []).every((id) => selected.has(id));
+}
 function changeComponentSelection(manifest, current, id, checked) {
   const components = manifest.components || [];
   const component = components.find((item) => item.id === id);
   if (!component) return current;
   const required = requiredComponentIds(manifest);
-  const selected = new Set([...current, ...required]);
+  const roots = new Set([...current, ...requiredComponentRoots(manifest)]);
   if (!required.has(id)) {
     if (checked) {
-      // An eligible optional component is not a selected one. Only the
-      // explicitly checked component can enter the selection here.
-      if ((component.depends_on || []).every((dependency) => selected.has(dependency))) selected.add(id);
+      // Availability is based on the displayed closure, but only the optional
+      // component the user chooses becomes an explicit request root.
+      if (canSelectComponent(component, selectedComponentIds(manifest, roots))) roots.add(id);
     } else {
-      selected.delete(id);
-      // Removing a prerequisite invalidates only selected dependents.
-      // Repeat removal to a fixed point; do not resurrect them on reselect.
-      let removed;
+      // Remove the selected roots which need this prerequisite, including
+      // transitively. Other explicitly chosen roots remain independent;
+      // dependencies with no remaining root disappear from the display.
+      const removed = new Set([id]);
+      let changed;
       do {
-        removed = false;
+        changed = false;
         for (const item of components) {
-          if (!required.has(item.id) && !(item.depends_on || []).every((dependency) => selected.has(dependency))) {
-            if (selected.delete(item.id)) removed = true;
+          if (!removed.has(item.id) && (item.depends_on || []).some((dependency) => removed.has(dependency))) {
+            removed.add(item.id);
+            changed = true;
           }
         }
-      } while (removed);
+      } while (changed);
+      for (const item of removed) roots.delete(item);
     }
   }
-  return [...selected];
+  return [...roots];
 }
-function dependencyExplanation(component) {
-  const missing = (component.depends_on || []).filter((id) => !state.request.components.includes(id));
+function dependencyExplanation(component, selected = selectedComponentIds()) {
+  const missing = (component.depends_on || []).filter((id) => !selected.has(id));
   return missing.length ? `Requires: ${missing.join(', ')}` : 'Not available on this system';
 }
 function rememberInstallLocation() {

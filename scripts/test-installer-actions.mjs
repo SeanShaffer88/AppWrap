@@ -73,13 +73,14 @@ function fixture({ installError, publisherKeyError, pendingInstall, components =
       if (command === 'verify_publisher_key' && publisherKeyError) throw new Error(publisherKeyError);
       return { success: true, installedFiles: args.request?.simulate ? 0 : 1 };
     } } },
-    draw: (step, request, verbose) => {
+    draw: (step, request, verbose, componentMarkup) => {
       for (const id of transient) nodes.delete(id);
       scopes = [];
       componentControls = [];
       approved = [];
       if (step === 'components') {
-        componentControls = components.map(({ id }) => new Control({ dataset: { component: id }, checked: request.components.includes(id) }));
+        const checkedIds = new Set([...componentMarkup.matchAll(/id="component-([^"]+)"[^>]*\bchecked\b/g)].map(match => match[1]));
+        componentControls = components.map(({ id }) => new Control({ dataset: { component: id }, checked: checkedIds.has(id) }));
       }
       if (step === 'welcome') {
         nodes.set('installer-publisher-key', new Control({ value: '' }));
@@ -97,7 +98,7 @@ function fixture({ installError, publisherKeyError, pendingInstall, components =
     },
   });
   vm.runInContext(ribbonSource, context);
-  vm.runInContext(installer + '\nrenderStep = () => { draw(state.step, state.request, state.verbose); wireStep(); };', context);
+  vm.runInContext(installer + '\nrenderStep = () => { draw(state.step, state.request, state.verbose, state.step === "components" ? renderComponents() : ""); wireStep(); };', context);
   const show = async (install = {}, upgradeReview) => {
     context.input = {
       manifest: { package: { id: 'demo', name: 'Demo', version: '1.0.0' }, install, components, files: [] },
@@ -116,8 +117,9 @@ function fixture({ installError, publisherKeyError, pendingInstall, components =
     dispatch: (event) => { context.progressEvent = event; vm.runInContext('updateHealth(progressEvent)', context); },
     view: () => vm.runInContext('({step:state.step,busy:state.busy,html:renderFinish()})', context),
     selectScope: (i) => scopes[i].change(),
-    selectedComponents: () => JSON.parse(vm.runInContext('JSON.stringify(state.request.components)', context)),
+    selectedComponents: () => [...vm.runInContext('renderComponents()', context).matchAll(/id="component-([^"]+)"[^>]*\bchecked\b/g)].map(match => match[1]),
     componentHtml: () => vm.runInContext('renderComponents()', context),
+    readyHtml: () => vm.runInContext('renderReady()', context),
     selectComponent: (id, checked) => {
       const control = componentControls.find((node) => node.dataset.component === id);
       assert.ok(control, 'component control must exist');
@@ -344,7 +346,7 @@ test('required/default dependency closure is initially selected, and required cl
   await f.click('next');
   await f.click('install');
   const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
-  assert.deepEqual(request.components.sort(), ['base', 'core', 'optional-data', 'support']);
+  assert.deepEqual(request.components.sort(), ['core', 'optional-data']);
 });
 
 
@@ -378,6 +380,191 @@ test('review-required upgrade displays the closure of retained selections, not n
   await f.click('next');
   await f.click('install');
   const request = f.calls.find(([cmd]) => cmd === 'start_install')[1].request;
-  assert.deepEqual(request.components.sort(), expected);
+  // Retained-data is newly projected from the retained root. The review still
+  // displays it; the planner adds it if that root is compatible.
+  assert.deepEqual(request.components.sort(), ['core', 'new-required', 'retained']);
   assert.deepEqual(request.shortcuts, previous.shortcuts);
+});
+
+test('untouched incompatible optional default sends only roots; implicit dependencies remain display-only', async () => {
+  const components = [
+    { id: 'core', required: true, default: true },
+    { id: 'extra-data', default: false, condition: true },
+    { id: 'optional', default: true, condition: false, depends_on: ['extra-data'] },
+  ];
+  for (const simulate of [true, false]) {
+    const f = fixture({ components });
+    await f.show();
+    // The wizard is a declaration view. The Rust planner evaluates conditions.
+    assert.match(f.componentHtml(), /id="component-extra-data"[^>]*checked/);
+    if (simulate) {
+      await f.click('simulate');
+    } else {
+      await toPath(f);
+      await f.click('next');
+      await f.click('install');
+    }
+    const [command, { request }] = f.calls.find(([cmd]) => ['preview_install', 'start_install'].includes(cmd));
+    assert.equal(command, simulate ? 'preview_install' : 'start_install');
+    assert.deepEqual(request.components.sort(), ['core', 'optional']);
+    // Exact Rust planner test for this input excludes both optional and extra-data.
+  }
+});
+
+test('explicitly selecting an orphaned prerequisite creates its own root', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'extra-data', default: false, condition: true },
+    { id: 'optional', default: true, condition: false, depends_on: ['extra-data'] },
+  ] });
+  await f.show();
+  await f.click('next');
+  f.selectComponent('optional', false);
+  assert.doesNotMatch(f.componentHtml(), /id="component-extra-data"[^>]*checked/);
+  f.selectComponent('extra-data', true);
+  assert.match(f.componentHtml(), /id="component-extra-data"[^>]*checked/);
+  f.selectComponent('optional', true);
+  f.selectComponent('optional', false);
+  assert.match(f.componentHtml(), /id="component-extra-data"[^>]*checked/);
+  // Selecting the incompatible default again must not erase the separately
+  // chosen compatible root when the backend filters that default.
+  f.selectComponent('optional', true);
+  await f.click('next');
+  await f.click('next');
+  assert.match(f.readyHtml(), /Components<\/span><strong>3 selected/);
+  await f.click('install');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core', 'extra-data', 'optional']);
+});
+
+test('shared implicit transitive dependencies follow selected roots without becoming independent choices', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'base', default: false },
+    { id: 'shared', default: false, depends_on: ['base'] },
+    { id: 'first', default: true, condition: false, depends_on: ['shared'] },
+    { id: 'second', default: true, condition: true, depends_on: ['shared'] },
+    { id: 'third', default: false, depends_on: ['shared'] },
+  ] });
+  await f.show();
+  await f.click('next');
+  f.selectComponent('first', false);
+  assert.match(f.componentHtml(), /id="component-shared"[^>]*checked/);
+  f.selectComponent('third', true);
+  f.selectComponent('second', false);
+  assert.match(f.componentHtml(), /id="component-shared"[^>]*checked/);
+  // Unchecking a transitive dependency removes every root which needs it.
+  f.selectComponent('base', false);
+  for (const id of ['first', 'second', 'third', 'shared', 'base']) {
+    assert.doesNotMatch(f.componentHtml(), new RegExp('id="component-' + id + '"[^>]*checked'));
+  }
+  await f.click('next');
+  await f.click('next');
+  await f.click('install');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core']);
+});
+
+test('retained compatible receipt components remain explicit on manual upgrade', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'extra-data', default: false, condition: true },
+    { id: 'retained', default: false, condition: false, depends_on: ['extra-data'] },
+    { id: 'new-default', default: true },
+  ] });
+  await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+    directory: 'C:/Fixture', components: ['core', 'retained', 'extra-data'], shortcuts: {},
+  } });
+  await f.click('next');
+  f.selectComponent('retained', false);
+  assert.match(f.componentHtml(), /id="component-extra-data"[^>]*checked/);
+  assert.doesNotMatch(f.componentHtml(), /id="component-new-default"[^>]*checked/);
+  await f.click('next');
+  await f.click('next');
+  await f.click('install');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core', 'extra-data']);
+});
+test('a remaining compatible root submits itself while the UI shows the implicit shared closure', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'base', default: false },
+    { id: 'shared', default: false, depends_on: ['base'] },
+    { id: 'first', default: true, condition: false, depends_on: ['shared'] },
+    { id: 'second', default: true, condition: true, depends_on: ['shared'] },
+    { id: 'third', default: false, depends_on: ['shared'] },
+  ] });
+  await f.show();
+  await f.click('next');
+  f.selectComponent('third', true);
+  f.selectComponent('first', false);
+  f.selectComponent('second', false);
+  for (const id of ['third', 'shared', 'base']) {
+    assert.match(f.componentHtml(), new RegExp('id="component-' + id + '"[^>]*checked'));
+  }
+  assert.match(f.componentHtml(), /Included dependency/);
+  await f.click('next');
+  await f.click('next');
+  assert.match(f.readyHtml(), /Components<\/span><strong>4 selected/);
+  await f.click('install');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core', 'third']);
+});
+test('manual upgrade does not turn newly projected retained-root dependencies into receipt choices', async () => {
+  for (const compatible of [false, true]) {
+    for (const simulate of [true, false]) {
+      const f = fixture({ components: [
+        { id: 'core', required: true, default: true },
+        { id: 'new-data', default: false, condition: true },
+        { id: 'retained', default: false, condition: compatible, depends_on: ['new-data'] },
+        { id: 'new-default', default: true },
+      ] });
+      await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+        directory: 'C:/Fixture', components: ['core', 'retained'], shortcuts: {},
+      } });
+      assert.match(f.componentHtml(), /id="component-new-data"[^>]*checked/);
+      assert.doesNotMatch(f.componentHtml(), /id="component-new-default"[^>]*checked/);
+      if (simulate) {
+        await f.click('simulate');
+      } else {
+        await toPath(f);
+        await f.click('next');
+        assert.match(f.readyHtml(), /Components<\/span><strong>3 selected/);
+        await f.click('install');
+      }
+      // Rust adds new-data when retained is compatible, and filters retained
+      // without its unrequested new-data when it is incompatible.
+      assert.deepEqual(f.calls.find(([cmd]) => cmd === (simulate ? 'preview_install' : 'start_install'))[1].request.components.sort(), ['core', 'retained']);
+    }
+  }
+});
+
+test('genuinely retained compatible receipt ID stays independent of incompatible retained root', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'prior-data', default: false, condition: true },
+    { id: 'retained', default: false, condition: false, depends_on: ['prior-data'] },
+    { id: 'new-default', default: true },
+  ] });
+  await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+    directory: 'C:/Fixture', components: ['core', 'retained', 'prior-data'], shortcuts: {},
+  } });
+  await f.click('simulate');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'preview_install')[1].request.components.sort(), ['core', 'prior-data', 'retained']);
+});
+
+test('manual unchecking retained root removes only newly implicit dependencies, not prior receipt IDs', async () => {
+  const f = fixture({ components: [
+    { id: 'core', required: true, default: true },
+    { id: 'new-data', default: false },
+    { id: 'prior-data', default: false },
+    { id: 'retained', default: false, depends_on: ['new-data', 'prior-data'] },
+  ] });
+  await f.show({}, { status: 'reviewRequired', reason: 'Review', previous: {
+    directory: 'C:/Fixture', components: ['core', 'retained', 'prior-data'], shortcuts: {},
+  } });
+  await f.click('next');
+  f.selectComponent('retained', false);
+  assert.doesNotMatch(f.componentHtml(), /id="component-new-data"[^>]*checked/);
+  assert.match(f.componentHtml(), /id="component-prior-data"[^>]*checked/);
+  await f.click('next');
+  await f.click('next');
+  await f.click('install');
+  assert.deepEqual(f.calls.find(([cmd]) => cmd === 'start_install')[1].request.components.sort(), ['core', 'prior-data']);
 });
