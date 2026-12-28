@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.SeanShaffer88/appwrap",
+  "title": "AppWrap",
+  "description": "Windows installer tools: build, inspect and manage installations with explicit local authorization.",
+  "repository": {
+    "url": "https://github.com/SeanShaffer88/AppWrap",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/SeanShaffer88/AppWrap/blob/main/docs/MCP-REGISTRY.md",
+  "version": "1.17.1"
+}

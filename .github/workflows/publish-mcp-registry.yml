@@ -1,0 +1,61 @@
+name: Publish MCP Registry metadata
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: mcp-registry-appwrap-1.17.1
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'SeanShaffer88/AppWrap' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify exact public release and listing
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -e '
+            .name == "io.github.SeanShaffer88/appwrap" and
+            .version == "1.17.1" and
+            .repository.url == "https://github.com/SeanShaffer88/AppWrap" and
+            .websiteUrl == "https://github.com/SeanShaffer88/AppWrap/blob/main/docs/MCP-REGISTRY.md" and
+            (has("packages") | not) and (has("remotes") | not)
+          ' server.json
+          test "$(git ls-remote https://github.com/SeanShaffer88/AppWrap.git refs/tags/v1.17.1 | cut -f1)" = "306d8cda469d7f1d4f555a703db43b425fc1c53a"
+          curl --fail --silent --show-error --max-time 30 \
+            https://api.github.com/repos/SeanShaffer88/AppWrap/releases/tags/v1.17.1 |
+            jq -e '
+              .tag_name == "v1.17.1" and .draft == false and .prerelease == false and
+              any(.assets[]; .name == "AppWrap-v1.17.1-x64-Setup.msi" and .state == "uploaded" and .digest == "sha256:35ad346e642d98bb425617a89837a05a50bc0034c92a745c1218d913094fb5af") and
+              any(.assets[]; .name == "AppWrap-v1.17.1-x64-Portable.paf.exe" and .state == "uploaded" and .digest == "sha256:0193882a87fe2c272b4b2ceb0c6e78e74fc4d4e06daa6a9082f74a40c50abaab")
+            '
+          curl --fail --silent --show-error --max-time 30 \
+            'https://registry.modelcontextprotocol.io/v0.1/servers?search=AppWrap' |
+            jq -e '[.servers[].server | select((.name | ascii_downcase) == "io.github.seanshaffer88/appwrap" and .version == "1.17.1")] | length == 0'
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Verify pinned publisher and publish metadata
+        shell: bash
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.1
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl --fail --location --silent --show-error --max-time 60 --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --max-time 60 --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          echo "a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc  $archive" | sha256sum --check
+          echo "016ad629f6a5ac26e38eadb30c3ac9b5b88e0142534806203294bc6c6bf5f9f9  $archive.sigstore.json" | sha256sum --check
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$archive"
+          tar xzf "$archive" mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
