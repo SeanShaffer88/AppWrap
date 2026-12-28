@@ -44,15 +44,15 @@ jobs:
       - name: Verify pinned publisher and publish metadata
         shell: bash
         env:
-          MCP_PUBLISHER_VERSION: v1.8.1
+          MCP_PUBLISHER_VERSION: v1.8.47
         run: |
           set -euo pipefail
           archive=mcp-publisher_linux_amd64.tar.gz
           base_url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
           curl --fail --location --silent --show-error --max-time 60 --output "$archive" "$base_url/$archive"
           curl --fail --location --silent --show-error --max-time 60 --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
-          echo "a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc  $archive" | sha256sum --check
-          echo "016ad629f6a5ac26e38eadb30c3ac9b5b88e0142534806203294bc6c6bf5f9f9  $archive.sigstore.json" | sha256sum --check
+          echo "3c85748eb18d1cc31b12c306e50cecf5a5b61eb8e501e57732cea5f361648917  $archive" | sha256sum --check
+          echo "48922045d0e2b11e486c7deeaae220ee323165af38224bdd5f9cc8a2501a8c70  $archive.sigstore.json" | sha256sum --check
           cosign verify-blob --bundle "$archive.sigstore.json" \
             --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$archive"
