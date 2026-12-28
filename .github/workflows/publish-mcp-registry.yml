@@ -1,13 +1,25 @@
 name: Publish MCP Registry metadata
 on:
   workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type: publish io.github.SeanShaffer88/appwrap@1.17.1'
+        required: true
+        type: string
 permissions: {}
 concurrency:
   group: mcp-registry-appwrap-1.17.1
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'SeanShaffer88/AppWrap' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: >-
+      github.repository == 'SeanShaffer88/AppWrap' &&
+      github.repository_owner == 'SeanShaffer88' &&
+      github.actor == 'SeanShaffer88' &&
+      github.triggering_actor == 'SeanShaffer88' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirmation == 'publish io.github.SeanShaffer88/appwrap@1.17.1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -36,9 +48,20 @@ jobs:
               any(.assets[]; .name == "AppWrap-v1.17.1-x64-Setup.msi" and .state == "uploaded" and .digest == "sha256:35ad346e642d98bb425617a89837a05a50bc0034c92a745c1218d913094fb5af") and
               any(.assets[]; .name == "AppWrap-v1.17.1-x64-Portable.paf.exe" and .state == "uploaded" and .digest == "sha256:0193882a87fe2c272b4b2ceb0c6e78e74fc4d4e06daa6a9082f74a40c50abaab")
             '
-          curl --fail --silent --show-error --max-time 30 \
-            'https://registry.modelcontextprotocol.io/v0.1/servers?search=AppWrap' |
-            jq -e '[.servers[].server | select((.name | ascii_downcase) == "io.github.seanshaffer88/appwrap" and .version == "1.17.1")] | length == 0'
+          # Exact version and latest, not catalog search (which can omit active records).
+          # This first-publication workflow refuses every existing record, including
+          # the lowercase owner alias; only an explicit HTTP 404 permits proceeding.
+          for name in io.github.SeanShaffer88%2Fappwrap io.github.seanshaffer88%2Fappwrap; do
+            for version in 1.17.1 latest; do
+              status="$(curl --silent --show-error --max-time 30 --output /dev/null \
+                --write-out '%{http_code}' \
+                "https://registry.modelcontextprotocol.io/v0.1/servers/$name/versions/$version")"
+              if [ "$status" != 404 ]; then
+                echo "Registry absence not confirmed ($name/$version: HTTP $status); refusing publication." >&2
+                exit 1
+              fi
+            done
+          done
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Verify pinned publisher and publish metadata
