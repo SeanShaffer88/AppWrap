@@ -4,6 +4,21 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.17.2] - 2026-12-29
+
+### Added
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+
+### Security
+- Update the locked curve25519-dalek dependency from 4.1.3 to 4.1.4 to include the fix for [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html). This maintenance update does not establish that a previous AppWrap binary used the affected backend.
+
 ## [1.17.1] - 2026-12-26
 
 ### Added
