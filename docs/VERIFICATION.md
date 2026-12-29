@@ -1,10 +1,18 @@
 # Verification status
 
-## Unreleased candidate: AppWrap 1.17.1
+## Unreleased candidate: AppWrap 1.17.2
+
+The candidate updates the locked curve25519-dalek dependency to 4.1.4 for RUSTSEC-2026-0620 and aligns the workspace and Studio patch version. Exact candidate CI, staging and native Windows 11 x64 qualification remain required before publication. Evidence for the dependency-only predecessor is not qualification of the versioned candidate or its installers.
+
+## Current stable: AppWrap 1.17.1
+
+[Published release and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.1).
+
+## Historical prepublication assessment: AppWrap 1.17.1
 
 Source includes the explicit optional-component and dependency-admission fixes and the Studio file-declaration preview and validation-snapshot fixes. Exact candidate staging and native Windows 11 qualification remain required before publication; the 1.17.0 record below is not candidate evidence.
 
-## Current stable: AppWrap 1.17.0 (2026-12-24)
+## Prior stable: AppWrap 1.17.0 (2026-12-24)
 
 [Published release and SHA-256 values](https://github.com/SeanShaffer88/AppWrap/releases/tag/v1.17.0). Exact staged source [5544d33](https://github.com/SeanShaffer88/AppWrap/commit/5544d33840987a9bf97cee55fd4ecc42129b1cb2), [CI 51567443253](https://github.com/SeanShaffer88/AppWrap/actions/runs/51567443253) and [CI 51567450932](https://github.com/SeanShaffer88/AppWrap/actions/runs/51567450932), [official stage 51569851883](https://github.com/SeanShaffer88/AppWrap/actions/runs/51569851883), and [published release verification 51618033669](https://github.com/SeanShaffer88/AppWrap/actions/runs/51618033669) passed. The three anonymous public downloads matched the tested stage SHA-256 values and lengths. Exact staged runtime SHA-256: `c2d5a2ea0464300db7ec7a86868e5e72c0b625c152e8a00a0af3b38ee78ce36c`.
 
