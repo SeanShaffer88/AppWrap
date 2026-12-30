@@ -542,7 +542,7 @@ publisher = "Example"
     fn compares_existing_mode_plans_without_changing_the_project_or_disclosing_paths() {
         let mut data = document();
         data["manifest"]["text"] = json!(format!(
-            "{MANIFEST}\n[install]\nretain_on_uninstall = ['Data']\n\n[[install.shortcuts]]\nname = 'sensitive-shortcut'\ntarget = 'file.txt'\nlocation = 'desktop'\n\n[[files]]\nsource = 'sensitive-source-file.txt'\ndestination = '{{app}}/file.txt'\n"
+            "{MANIFEST}\n[install]\nretain_on_uninstall = ['Data']\n\n[[install.shortcuts]]\nname = 'sensitive-shortcut'\ntarget = 'file.txt'\nlocation = 'desktop'\n\n[[components]]\nid = 'core'\nname = 'Core'\n\n[[files]]\nsource = 'sensitive-source-file.txt'\ndestination = '{{app}}/file.txt'\ncomponent = 'core'\n"
         ));
         data["build"] = json!({
             "sourceRoot": "sensitive-source",
@@ -558,6 +558,11 @@ publisher = "Example"
             "launcherIni": "sensitive-ini",
             "toolPins": "sensitive-pins"
         }});
+        PackageManifest::parse(
+            data["manifest"]["text"].as_str().unwrap(),
+            ManifestFormat::Toml,
+        )
+        .expect("comparison fixture must be a valid declared package");
         let original = snapshot(data.clone());
         let before = serde_json::to_vec(&original).unwrap();
         let report = compare_modes(&original).unwrap();
