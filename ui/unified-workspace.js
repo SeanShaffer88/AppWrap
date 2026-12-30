@@ -150,16 +150,20 @@
       }).catch(() => { $('unified-source-status').textContent = 'Drag and drop is unavailable. Choose a folder instead.'; });
     }
     const checks = $('validation-result'), inline = $('unified-inline');
+    const versionInput = $('package-version');
+    versionInput.setAttribute('aria-describedby', [versionInput.getAttribute('aria-describedby'), inline.id].filter(Boolean).join(' '));
     new MutationObserver(() => {
-      const error = checks.classList.contains('error') && Boolean($('source-root').value.trim());
-      inline.hidden = !error;
-      const message = checks.textContent;
-      const version = $('package-version').value.trim();
-      const needsVersion = !version && /version must be non-empty ASCII/i.test(message);
-      inline.textContent = error
-        ? (needsVersion ? 'Enter the app version, for example 1.0.0.' : message)
-        : '';
-    }).observe(checks, { attributes:true, attributeFilter:['class'], childList:true, subtree:true });
+      const explicitVisibility = checks.dataset.unifiedFeedback;
+      const error = checks.classList.contains('error');
+      const hasSource = Boolean($('source-root').value.trim() || $('paf-folder').value.trim());
+      const visible = explicitVisibility === 'visible' || (!explicitVisibility && error && hasSource);
+      inline.hidden = !visible;
+      inline.textContent = visible ? checks.textContent : '';
+      if (visible && error) inline.dataset.invalid = 'true';
+      else delete inline.dataset.invalid;
+      if (explicitVisibility === 'visible' && error) versionInput.setAttribute('aria-invalid', 'true');
+      else versionInput.removeAttribute('aria-invalid');
+    }).observe(checks, { attributes:true, attributeFilter:['class','data-unified-feedback'], childList:true, subtree:true });
     host.hidden = false;
     sync('setup');
   }
@@ -181,6 +185,24 @@
     const parts = core.split('.');
     return parts.length <= 4 && parts.every(part =>
       part && !/[^0-9]/.test(part) && BigInt(part) <= 18446744073709551615n);
+  }
+  // Translate only a known version-validation failure in Visual Setup. Keep
+  // the engine's diagnostic in Code view, and never mark invalid data valid.
+  function validationFeedback(message, explicit) {
+    if (!mounted || $('visual-panel').hidden) return null;
+    const version = $('package-version').value.trim();
+    if (isVersion(version) ||
+        !/version must be non-empty ASCII|version must contain one to four numeric parts|invalid numeric version part|version part is too large|invalid prerelease suffix|version contains more than one build suffix/i.test(message)) return null;
+    const meaningful = Boolean($('source-root').value.trim() || $('paf-folder').value.trim() ||
+        $('package-name').value.trim() || $('package-publisher').value.trim() || version);
+    const incomplete = !version && !explicit;
+    return {
+      message: !meaningful && incomplete ? 'Choose a folder, then enter the app name and version.' :
+        !version ? 'Enter the app version, for example 1.0.0.' :
+          'Enter a valid app version, for example 1.0.0 or 1.0.0-beta.1.',
+      incomplete,
+      showInline: explicit || meaningful,
+    };
   }
   const labels = {name: 120, version: 120, publisher: 120, description: 200};
   const originLabels = {
@@ -642,5 +664,5 @@
     open.hidden = !path;
   }
 
-  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, capabilities, metadataOverrides, restoreMetadataOverrides, get mounted() { return mounted; } };
+  window.AppWrapUnified = { mount, reveal, sync, showCandidates, showOutcome, within, ready, resetSource, capabilities, metadataOverrides, restoreMetadataOverrides, validationFeedback, get mounted() { return mounted; } };
 })();

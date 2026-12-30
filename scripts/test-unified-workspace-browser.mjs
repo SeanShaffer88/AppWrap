@@ -15,7 +15,7 @@ const browser = await chromium.launch({ executablePath: process.env.APPWRAP_CHRO
   args: ['--disable-background-networking', '--disable-component-update', '--no-first-run'] });
 
 try {
-  for (const [width, height, scale] of [[820,600,1],[760,560,1],[550,400,1.5],[430,330,2]]) {
+  for (const [width, height, scale] of [[1920,1080,1],[1366,768,1],[820,600,1],[760,560,1],[550,400,1.5],[430,330,2]]) {
     const ctx = await browser.newContext({viewport:{width,height},deviceScaleFactor:scale});
     await ctx.route('**/*', async (route) => {
       try {
@@ -60,6 +60,7 @@ try {
               if (args.format !== 'json') return app;
               const inspected = JSON.parse(args.manifestText);
               if (inspected.package?.version === '') throw 'JSON error: version must be non-empty ASCII at line 6 column 17';
+              if (inspected.package?.version === '1.2.3.4.5') throw 'JSON error: version must contain one to four numeric parts at line 6 column 21';
               return {...app,...inspected};
             }
             case 'system_appearance':return {};
@@ -142,6 +143,71 @@ try {
     assert.equal(await page.locator('#package-name').getAttribute('placeholder'),'e.g. MyApp');
     assert.equal(await page.locator('#output-build-button').getAttribute('title'),'Select app folder first');
     assert.equal(await page.locator('#include-files').isVisible(),false);
+    // Fresh project is incomplete, not a failing build. An explicit check
+    // produces plain guidance, without authorizing a build or a native write.
+    await page.waitForFunction(() => document.querySelector('#validation-result').textContent === 'Choose a folder, then enter the app name and version.');
+    assert.equal(await page.locator('#validation-result').getAttribute('class'),'validation-result');
+    assert.equal(await page.locator('#unified-inline').isVisible(),false);
+    const explicitMessage = await page.evaluate(() => validateManifest().catch(error => error.message));
+    assert.equal(explicitMessage,'Enter the app version, for example 1.0.0.');
+    await page.waitForFunction(() => document.querySelector('#unified-inline').textContent === 'Enter the app version, for example 1.0.0.');
+    assert.equal(await page.locator('#unified-inline').getAttribute('data-invalid'),'true');
+    assert.equal(await page.locator('#package-version').getAttribute('aria-invalid'),'true');
+    await page.evaluate(() => validateManifest(true).catch(() => {}));
+    await page.waitForFunction(() => document.querySelector('#unified-inline').hidden);
+    assert.equal(await page.evaluate(() => calls.some(([name]) => name === 'compile_package')),false);
+    assert.equal(await page.locator('#package-version').getAttribute('aria-invalid'),null);
+    if(evidence) await page.screenshot({path:path.join(evidence,'fresh-'+width+'.png')});
+
+    // The workspace grows on maximized windows, but the footer stays aligned.
+    const geometry = await page.evaluate(() => {
+      const shell = document.querySelector('#unified-workspace').getBoundingClientRect();
+      const drop = document.querySelector('#unified-drop-zone').getBoundingClientRect();
+      const build = document.querySelector('#output-build-button').getBoundingClientRect();
+      return {shell:shell.width,drop:drop.width,outerLeft:shell.left,dropRight:drop.right,buildRight:build.right,viewport:innerWidth,
+        contentWidth:document.querySelector('#main-content').scrollWidth};
+    });
+    assert.ok(geometry.shell <= width && geometry.outerLeft >= 0 && geometry.contentWidth <= width + 1);
+    if (width >= 1366) assert.ok(geometry.drop >= 1000, 'maximized workspace uses available width');
+    assert.ok(Math.abs(geometry.dropRight - geometry.buildRight) <= 4, 'aligned workspace and footer');
+
+    // Menu labels stay left, shortcuts align to the right and are reachable
+    // by the existing keyboard navigation across both small and large widths.
+    const fileMenu = page.locator('.menu[data-menu="file"] .menu-button');
+    await fileMenu.focus();
+    await page.keyboard.press('ArrowDown');
+    const menuItems = page.locator('.menu[data-menu="file"] .menu-item:has(.menu-key)');
+    await menuItems.first().waitFor();
+    const menuGeometry = await menuItems.evaluateAll(items => items.map(item => {
+      const label = item.querySelector('.menu-label').getBoundingClientRect();
+      const key = item.querySelector('.menu-key').getBoundingClientRect();
+      const bounds = item.getBoundingClientRect();
+      return {left:label.left,labelRight:label.right,keyLeft:key.left,right:key.right,itemRight:bounds.right};
+    }));
+    assert.equal(menuGeometry.length,4);
+    for (const row of menuGeometry) {
+      assert.ok(row.labelRight + 7 <= row.keyLeft && row.right <= row.itemRight && row.itemRight <= width);
+      assert.ok(Math.abs(row.right - menuGeometry[0].right) <= 1);
+      assert.ok(Math.abs(row.left - menuGeometry[0].left) <= 1);
+    }
+    assert.equal(await menuItems.first().getAttribute('aria-keyshortcuts'),'Control+N');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'menu-file-new');
+    const keyContrast = await menuItems.first().evaluate(item => {
+      const c = getComputedStyle(item.querySelector('.menu-key')).color;
+      const bg = getComputedStyle(item).backgroundColor;
+      const lum = value => value.match(/\d+/g).slice(0,3).map(Number).map(i => {
+        const x = i/255; return x <= 0.04045 ? x/12.92 : ((x+0.055)/1.055)**2.4;
+      }).reduce((n,x,i)=>n+x*[.2126,.7152,.0722][i],0);
+      const a = lum(c), b = lum(bg);
+      return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    });
+    assert.ok(keyContrast >= 4.5, 'focused shortcut text contrast');
+    if(evidence) await page.screenshot({path:path.join(evidence,'file-menu-'+width+'.png')});
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'menu-file-open');
+    await page.keyboard.press('Escape');
+    assert.equal(await fileMenu.getAttribute('aria-expanded'),'false');
+    assert.equal(await fileMenu.evaluate(node=>node===document.activeElement),true);
     const dropZone = page.locator('#unified-drop-zone');
     await dropZone.hover();
     await page.waitForFunction(()=>getComputedStyle(document.querySelector('#unified-drop-zone')).backgroundColor==='rgb(35, 35, 38)');
@@ -312,10 +378,22 @@ try {
     await page.waitForFunction(()=>document.querySelector('#unified-build-outcome').dataset.status==='success');
     assert.equal(await page.evaluate(()=>JSON.parse(calls.findLast(([name])=>name==='compile_package')[1].request.manifestText).package.version),'1.2.3+build.41');
     await page.locator('#package-version').fill('1.2.3.4.5');
+    await page.waitForFunction(()=>document.querySelector('#unified-inline').textContent === 'Enter a valid app version, for example 1.0.0 or 1.0.0-beta.1.');
+    assert.equal(await page.locator('#package-version').getAttribute('aria-invalid'),'true');
+    assert.equal(await page.evaluate(()=>state.manifest),null);
     const compileCount = await page.evaluate(()=>calls.filter(([name])=>name==='compile_package').length);
     await button.click();
     await page.waitForFunction(()=>document.activeElement?.id==='package-version');
     assert.equal(await page.evaluate(()=>calls.filter(([name])=>name==='compile_package').length),compileCount);
+    // Advanced Code view retains exact engine diagnostics when requested.
+    await page.evaluate(()=>setEditorMode('toml'));
+    const diagnostic = await page.evaluate(()=>validateManifest().catch(error=>String(error)));
+    assert.match(diagnostic,/version must contain one to four numeric parts/);
+    await page.evaluate(()=>setEditorMode('visual'));
+    await page.locator('#package-version').fill('2.0.1');
+    await page.waitForFunction(()=>Boolean(state.manifest?.package?.version === '2.0.1'));
+    await page.waitForFunction(()=>document.querySelector('#unified-inline').hidden);
+    assert.equal(await page.locator('#package-version').getAttribute('aria-invalid'),null);
     assert.deepEqual(errors,[]);
     console.log(`PASS unified workspace ${width}×${height} @ ${scale}x`);
     await ctx.close();

@@ -249,6 +249,7 @@ function invalidateManifestValidation() {
   state.virtualPreview = null;
   renderPreview();
   $('recommendations').innerHTML = '<p class="empty-state">Validate the current package definition to review recommendations.</p>';
+  if ($('validation-result').dataset) delete $('validation-result').dataset.unifiedFeedback;
   $('validation-result').className = 'validation-result';
   $('validation-result').textContent = 'Validation pending';
   $('preview-validation').className = 'validation-banner dry-run';
@@ -275,6 +276,7 @@ function setValidatedManifestPreview(manifest) {
   state.fileBodies = {};
   state.virtualPreview = buildVirtualPreview(manifest);
   renderPreview();
+  if ($('validation-result').dataset) delete $('validation-result').dataset.unifiedFeedback;
   $('validation-result').className = 'validation-result';
   $('validation-result').textContent = `${manifest.package.name} ${manifest.package.version} · ${plural(manifest.files.length, 'file')} · ${plural(manifest.components.length, 'component')} · ${plural(manifest.actions.length, 'action')}`;
   $('preview-validation').className = 'validation-banner';
@@ -288,7 +290,7 @@ function supersededManifestValidation() {
   return new Error('The package definition changed during validation. Review again.');
 }
 
-async function validateManifest(quiet = false) {
+async function validateManifest(quiet = false, explicit = !quiet) {
   const text = $('manifest-editor').value;
   const format = $('manifest-format').value;
   clearTimeout(manifestValidationTimer);
@@ -302,10 +304,10 @@ async function validateManifest(quiet = false) {
   // may update the validated manifest, preview, recommendations or banner.
   let request = pendingManifestValidation;
   if (!request || request.text !== text || request.format !== format || !manifestValidationCurrent(request)) {
-    request = { text, format, generation: ++manifestValidationGeneration };
+    request = { text, format, explicit, generation: ++manifestValidationGeneration };
     pendingManifestValidation = request;
     request.promise = validateManifestSnapshot(request);
-  }
+  } else if (explicit) { request.explicit = true; }
   try {
     const manifest = await request.promise;
     if (!manifestValidationCurrent(request)) throw supersededManifestValidation();
@@ -334,13 +336,21 @@ async function validateManifestSnapshot(request) {
     state.virtualPreview = null;
     renderPreview();
     $('recommendations').innerHTML = '<p class="empty-state">Validate the package definition to review recommendations.</p>';
-    $('validation-result').className = 'validation-result error';
-    $('validation-result').textContent = errorMessage(error);
-    $('preview-validation').className = 'validation-banner invalid';
-    $('preview-validation').innerHTML = '<span class="note-check" aria-hidden="true">!</span><span><strong>Configuration needs attention</strong><small>Review the package definition.</small></span>';
-    $('compiler-status').textContent = 'Changes need review';
+    const feedback = window.AppWrapUnified?.validationFeedback?.(errorMessage(error), request.explicit);
+    const result = $('validation-result');
+    if (result.dataset) {
+      if (feedback) result.dataset.unifiedFeedback = feedback.showInline ? 'visible' : 'hidden';
+      else delete result.dataset.unifiedFeedback;
+    }
+    result.className = feedback?.incomplete ? 'validation-result' : 'validation-result error';
+    result.textContent = feedback?.message || errorMessage(error);
+    $('preview-validation').className = feedback?.incomplete ? 'validation-banner dry-run' : 'validation-banner invalid';
+    $('preview-validation').innerHTML = feedback?.incomplete
+      ? '<span>Complete the package details to validate the definition.</span>'
+      : '<span class="note-check" aria-hidden="true">!</span><span><strong>Configuration needs attention</strong><small>Review the package definition.</small></span>';
+    $('compiler-status').textContent = feedback?.incomplete ? 'Complete package details' : 'Changes need review';
     window.AppWrapStudio?.refreshGuide?.();
-    throw error;
+    throw feedback ? new Error(feedback.message) : error;
   }
 }
 
@@ -1162,11 +1172,20 @@ function initMenuBar() {
   const menus = [...document.querySelectorAll('.menu[data-menu]')];
   if (!menus.length) return;
   let openMenu = null;
+  const positionPopup = (menu) => {
+    const popup = menu.querySelector('.menu-popup');
+    popup.style.left = '0px';
+    const bounds = popup.getBoundingClientRect();
+    popup.style.left = Math.min(0, Math.max(8 - bounds.left, window.innerWidth - 8 - bounds.right)) + 'px';
+    popup.style.maxHeight = Math.max(0, window.innerHeight - bounds.top - 8) + 'px';
+  };
   const setOpen = (menu, open) => {
     menu.classList.toggle('open', open);
     menu.querySelector('.menu-button').setAttribute('aria-expanded', String(open));
     menu.querySelector('.menu-popup').hidden = !open;
+    if (open) positionPopup(menu);
   };
+  window.addEventListener('resize', () => { if (openMenu) positionPopup(openMenu); });
   const closeAll = (refocus = false) => {
     const wasOpen = openMenu;
     for (const menu of menus) setOpen(menu, false);
@@ -1348,7 +1367,7 @@ async function boot() {
   wireManifestValidation();
   $('validate-button').addEventListener('click', () => validateManifest().catch((error) => toast(errorMessage(error), true)));
   $('preview-button').addEventListener('click', async () => {
-    try { await validateManifest(true); toast('Virtual preview updated. It does not write to the destination.'); }
+    try { await validateManifest(true, true); toast('Virtual preview updated. It does not write to the destination.'); }
     catch (error) { toast(errorMessage(error), true); }
   });
   $('verbose-log').addEventListener('change', () => { state.verbose = $('verbose-log').checked; if (state.verbose && !$('log-output').textContent) $('log-output').textContent = 'Verbose logging enabled.\n'; });
