@@ -842,10 +842,14 @@ mod tests {
         let reviewed = ReviewSourceRoot::open(root.to_str().unwrap()).unwrap();
         assert!(reviewed.open_file(Path::new("../outside.txt")).is_err());
         assert!(reviewed.open_file(Path::new("nested/App.exe")).is_err());
-        assert!(reviewed.open_file(Path::new("nested/../banner.txt")).is_err());
+        assert!(reviewed
+            .open_file(Path::new("nested/../banner.txt"))
+            .is_err());
         // Some Windows test accounts lack directory symlink permission.
         if link_made {
-            assert!(reviewed.open_file(Path::new("redirected/outside.txt")).is_err());
+            assert!(reviewed
+                .open_file(Path::new("redirected/outside.txt"))
+                .is_err());
         }
         drop(reviewed);
         if link_made {
