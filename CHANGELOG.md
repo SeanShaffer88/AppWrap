@@ -4,6 +4,23 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.17.4] - 2026-12-30
+
+### Added
+- Compare the declared Windows installer and PortableApps project settings from Advanced Options without changing the package type or building anything. The report shows common and separate review requirements, written path relationships and declared installer entries. Changed project settings clear the report. Actual files, installation, upgrades and retained data still need separate checks.
+
+### Changed
+
+### Deprecated
+
+### Removed
+
+### Fixed
+- Reject selected-file totals that exceed the supported size instead of overflowing in install plans.
+
+### Security
+- Restrict declared source and artwork review to ordinary files held inside the selected source folder. Refuse linked or substituted paths rather than reading outside the selected source.
+
 ## [1.17.3] - 2026-12-29
 
 ### Added
