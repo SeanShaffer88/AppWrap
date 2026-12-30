@@ -916,6 +916,7 @@ pub fn run() {
             system_appearance,
             studio::analyze_package,
             studio::studio_project_build_plan,
+            studio::studio_compare_build_modes,
             studio::scan_source_folder,
             studio::discover_source_metadata,
             studio::inspect_studio_source,

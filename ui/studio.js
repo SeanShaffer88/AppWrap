@@ -641,6 +641,7 @@
     syncVisualFromEditor(); syncInstallFields(); scheduleVisualValidation(); markUnsaved();
   }
   function resetDerivedProjectState() {
+    clearModeComparison('Not compared.');
     studio.fileEdits = {}; studio.sourceScan = null; studio.selectedFile = null;
     window.AppWrapUnified.resetSource();
     studio.currentReceipt = null; studio.receiptPath = ''; studio.analysis = null; studio.reviewError = null;
@@ -759,6 +760,90 @@
       if (unlisten) {
         try { await unlisten(); } catch { /* The compile result still takes precedence. */ }
       }
+    }
+  }
+
+  // A comparison is only a description of one captured project snapshot.
+  // Never use its result for build authorization or retain a stale report.
+  let modeComparisonGeneration = 0;
+  let modeComparisonSnapshot = null;
+  const modeRequirementLabels = {
+    setup_source: 'Windows installer source folder', setup_output: 'Windows installer output',
+    signing_key: 'Local signing key', runtime_template: 'Installer runtime',
+    portable_source: 'PortableApps source folder', portable_output: 'PortableApps output',
+    pinned_installer_toolchain: 'Reviewed PortableApps Installer tools',
+    pinned_launcher_toolchain: 'Reviewed PortableApps Launcher tools',
+    shared_source_for_both: 'Shared source folder', distinct_outputs_and_receipts: 'Separate output files and build receipts',
+    output_replacement_review: 'Review existing output before replacement',
+  };
+  const declarationLabels = {
+    files: 'Files', prerequisites: 'Prerequisites', registry: 'Registry entries',
+    environment: 'Environment variables', associations: 'File associations', shortcuts: 'Shortcuts',
+    services: 'Services', firewall_rules: 'Firewall rules', actions: 'Custom actions', plugins: 'Plugins',
+    finish_actions: 'Finish actions', install_finish_actions: 'Installer finish actions', retained_directories: 'Retained folders',
+  };
+  const spellingLabels = {
+    missing: 'One or both paths are missing', same_trimmed_spelling: 'Same written path',
+    different_trimmed_spelling: 'Different written paths',
+  };
+  function clearModeComparison(message = 'Project changed. Compare again.') {
+    ++modeComparisonGeneration;
+    modeComparisonSnapshot = null;
+    const status = $('compare-build-modes-status');
+    const report = $('compare-build-modes-report');
+    const button = $('compare-build-modes');
+    if (status) status.textContent = message;
+    if (report) { report.replaceChildren(); report.hidden = true; }
+    if (button) button.disabled = false;
+  }
+  function checkModeComparisonSnapshot() {
+    if (modeComparisonSnapshot !== null && modeComparisonSnapshot !== JSON.stringify(window.AppWrapProject?.captureProject?.())) {
+      clearModeComparison();
+    }
+  }
+  async function compareBuildModes() {
+    const button = $('compare-build-modes');
+    const status = $('compare-build-modes-status');
+    const report = $('compare-build-modes-report');
+    if (!button || !status || !report || button.disabled) return;
+    clearModeComparison('Comparing current project settings...');
+    const generation = modeComparisonGeneration;
+    button.disabled = true;
+    try {
+      const snapshot = JSON.stringify(window.AppWrapProject?.captureProject?.());
+      if (!snapshot) throw new Error('No project snapshot');
+      modeComparisonSnapshot = snapshot;
+      const project = JSON.parse(snapshot);
+      const result = await invoke('studio_compare_build_modes', { project });
+      if (generation !== modeComparisonGeneration) return;
+      checkModeComparisonSnapshot();
+      if (generation !== modeComparisonGeneration) return;
+      if (result?.schemaVersion !== 1 || result.originalMode !== studio.portableMode ||
+          result.buildAuthorized !== false || result.upgradeVerified !== false || result.relocationVerified !== false ||
+          result.setupPlan?.mode !== 'setup' || result.pafPlan?.mode !== 'paf') throw new Error('Unexpected comparison result');
+      const requirements = values => {
+        if (!Array.isArray(values) || values.some(value => !Object.hasOwn(modeRequirementLabels, value))) throw new Error('Unknown review requirement');
+        return values.length ? values.map(value => modeRequirementLabels[value]).join('; ') : 'None';
+      };
+      const declarations = result.setupDeclarations;
+      if (!Array.isArray(declarations) || declarations.some(item => !Object.hasOwn(declarationLabels, item.category) || !Number.isSafeInteger(item.count) || item.count < 0) ||
+          !Object.hasOwn(spellingLabels, result.sourceSpelling) || !Object.hasOwn(spellingLabels, result.outputSpelling)) throw new Error('Unexpected comparison detail');
+      const rows = [
+        'Both package types: ' + requirements(result.commonRequirements),
+        'Windows installer only: ' + requirements(result.setupOnlyRequirements),
+        'PortableApps only: ' + requirements(result.pafOnlyRequirements),
+        'When building both: ' + requirements(result.bothOnlyRequirements),
+        'Source folders: ' + spellingLabels[result.sourceSpelling] + '. Output files: ' + spellingLabels[result.outputSpelling] + '. Written paths do not prove file identity.',
+        'Declared Windows installer entries (not actual installed items): ' + (declarations.filter(item => item.count).map(item => declarationLabels[item.category] + ': ' + item.count).join('; ') || 'None'),
+        'Not checked: actual files, PortableApps behavior, output identity, permissions, installation changes, ownership, retained data, upgrades or relocation.',
+      ];
+      report.replaceChildren(...rows.map(text => { const item = document.createElement('li'); item.textContent = text; return item; }));
+      report.hidden = false;
+      status.textContent = 'Comparison complete. Package type unchanged. No build was authorized.';
+    } catch {
+      if (generation === modeComparisonGeneration) clearModeComparison('Could not compare. Enter valid app details and check the manifest, then try again. No build was authorized.');
+    } finally {
+      if (generation === modeComparisonGeneration) button.disabled = false;
     }
   }
 
@@ -2167,6 +2252,9 @@
       updateGuidance();
     });
     $('paf-readiness')?.addEventListener('click', checkPortableReadiness);
+    $('compare-build-modes')?.addEventListener('click', compareBuildModes);
+    document.addEventListener('input', checkModeComparisonSnapshot);
+    document.addEventListener('change', checkModeComparisonSnapshot);
     $('sandboxie-capability')?.addEventListener('click', checkSandboxieCapability);
     $('sandboxie-capture')?.addEventListener('click', captureSandboxie);
     for (const [button, input, filter] of [['paf-browse-icon', 'paf-icon', 'Icons (*.ico)|*.ico'], ['paf-browse-banner', 'paf-banner', 'Bitmap artwork (*.bmp)|*.bmp']]) $(button)?.addEventListener('click', async () => {
@@ -2218,8 +2306,9 @@
   }
   window.AppWrapStudio = {
     init, go, requestBuild, build, refreshReview, refreshGuide, setupPreview, resetDerivedProjectState,
-    onPreviewUpdate: updateConfigureSummary,
+    onPreviewUpdate() { updateConfigureSummary(); checkModeComparisonSnapshot(); },
     onDocumentEdited() {
+      checkModeComparisonSnapshot();
       if (!state.busy) { studio.analysis = null; studio.reviewError = null; }
       if (!studio.currentReceipt || state.busy) return;
       $('build-state').textContent = 'Edits pending';

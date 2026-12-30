@@ -1,0 +1,7 @@
+# Compare package types in Studio
+
+Open Advanced Options, then Compare package types. Select Compare package types to review which current project declarations need attention for a Windows installer, a PortableApps package or both. The comparison does not change the selected package type or build a package.
+
+The report uses the same in-memory project snapshot and planner as the standard build-plan review. It includes common and mode-specific review requirements, written-path relationships and counts of authored Windows installer entries. A matching written path is not proof that two filesystem objects match. Counts do not represent effective or selected files, and do not prove matching PortableApps behavior. The report never opens paths, reads actual payloads, runs tools, authorizes a build or verifies upgrades or relocation. It omits path values, local key names, tool pins and script contents. A changed project invalidates the report. Malformed project data produces plain guidance rather than exposure of raw errors.
+
+The initial source-only comparison model was developed independently against the exact same service-file preimage and ported as a narrow change. The ordinary build guard is unchanged. Native Studio interaction and actual Windows package lifecycle qualification remain release requirements. Hosted browser tests mock the native response and do not replace those checks.

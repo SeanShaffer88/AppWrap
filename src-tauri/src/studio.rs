@@ -211,6 +211,22 @@ pub async fn studio_project_build_plan(
     .map_err(|error| error.to_string())?
 }
 
+/// Opt-in declaration comparison only: no compiler, file inspection, or build authorization.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn studio_compare_build_modes(
+    project: appwrap_core::studio_project::StudioProject,
+    startup: tauri::State<'_, crate::startup_window::StartupWindow>,
+) -> Result<appwrap_service::project_build::ProjectModeComparison, String> {
+    if startup.mode != crate::startup_window::Mode::Studio {
+        return Err("Build mode comparison is available in Studio only.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        appwrap_service::project_build::compare_modes(&project).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "The build mode comparison did not finish.".to_string())?
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
