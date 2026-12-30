@@ -4,6 +4,23 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 
 ## [Unreleased]
 
+## [1.17.3] - 2026-12-29
+
+### Added
+
+### Changed
+- Let the Studio workspace grow on larger windows, with the build controls aligned to the content. Keep narrow windows and high display scaling usable.
+
+### Deprecated
+
+### Removed
+
+### Fixed
+- Separate File menu commands and keyboard shortcuts into left and right columns, keep shortcut text legible on focus, and constrain menus to the window.
+- Treat a new, incomplete app version as guidance instead of a raw JSON error. When a version needs correction or the user requests validation, explain what to enter; keep invalid definitions blocked and retain exact diagnostics in Code view.
+
+### Security
+
 ## [1.17.2] - 2026-12-29
 
 ### Added

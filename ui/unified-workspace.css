@@ -1,6 +1,7 @@
 /* Applies to the authoring workspace only. Generated installers keep their UI. */
 body[data-authoring="unified"][data-mode="compiler"] {
   color-scheme: dark;
+  --studio-width: clamp(740px, 82vw, 1280px);
   /* Zinc Dark Minimal, from the five supplied swatches. */
   --zinc-950: #0b0b0d; --zinc-900: #18181b; --zinc-800: #27272a;
   --zinc-600: #52525b; --zinc-400: #a1a1aa;
@@ -44,7 +45,7 @@ body[data-authoring="unified"][data-mode="compiler"] #main-content { overflow: a
 body[data-authoring="unified"][data-mode="compiler"] #compiler-view { display: block; min-height: 0; overflow: visible; }
 body[data-authoring="unified"][data-mode="compiler"] .output-bar {
   min-height: 58px; background: var(--zinc-900); color: #fff; border-top: 1px solid var(--zinc-600);
-  flex: 0 0 auto; justify-content: flex-end; padding: 8px max(16px, calc((100% - 720px) / 2)); gap: 12px;
+  flex: 0 0 auto; justify-content: flex-end; padding: 8px max(16px, calc((100% - var(--studio-width)) / 2 + 18px)); gap: 12px;
 }
 body[data-authoring="unified"][data-mode="compiler"] .output-bar .output-title,
 body[data-authoring="unified"][data-mode="compiler"] .output-bar .output-divider,
@@ -59,7 +60,7 @@ body[data-authoring="unified"][data-mode="compiler"] .output-bar::before {
 }
 #unified-cancel-build { flex: 0 0 auto; }
 #unified-cancel-build[hidden] { display: none !important; }
-.unified-shell { font: 14px/1.42 "Segoe UI", system-ui, sans-serif; max-width: 740px; margin: 0 auto; padding: 16px 18px 20px; color: #fff; }
+.unified-shell { font: 14px/1.42 "Segoe UI", system-ui, sans-serif; width: min(100%, var(--studio-width)); margin: 0 auto; padding: 16px 18px 20px; color: #fff; }
 .unified-shell [hidden] { display: none !important; }
 .unified-drop { border: 1px dashed var(--zinc-600); border-radius: 12px; background: var(--zinc-900); padding: 13px 16px; display: grid; gap: 5px; grid-template-columns: minmax(0,1fr) auto; align-items: center; }
 .unified-drop.drop-active { border-color: var(--focus-ring); background: var(--zinc-800); }
@@ -68,9 +69,12 @@ body[data-authoring="unified"][data-mode="compiler"] .output-bar::before {
 #unified-source-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #unified-source-status { grid-column: 1 / -1; }
 .unified-shell .help { color: var(--zinc-400); }
+#unified-inline[data-invalid="true"] { color: var(--danger); }
 #unified-identity { display: grid; grid-template-columns: minmax(0,2fr) minmax(140px,1fr); gap: 12px; margin: 10px 0 6px; }
 #unified-identity label { display: grid; gap: 3px; font-weight: 600; }
 #unified-identity small { display: none; }
+#unified-identity > label { min-width: 0; }
+.unified-shell :is(.help, .panel-heading p) { overflow-wrap: anywhere; }
 .unified-choice { border: 0; margin: 9px 0 6px; padding: 0; min-inline-size: 0; }
 .unified-choice legend { font-weight: 600; padding: 0 0 5px; }
 #unified-modes .segmented { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); width: 100%; min-height: 34px; border: 1px solid var(--zinc-600); background: var(--zinc-900); border-radius: 8px; }
@@ -101,7 +105,7 @@ body:not([data-authoring="unified"]) #unified-preferences { display: none; }
 #unified-preferences { margin: 0 2px; }
 @media (max-width: 550px) {
   .unified-drop { grid-template-columns: 1fr; }
-  #unified-identity { grid-template-columns: 1fr 1fr; }
+  #unified-identity { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 }
 body[data-authoring="unified"][data-mode="compiler"] .unified-shell .button.secondary {
   background: var(--zinc-800); border-color: var(--zinc-400); color: #fff;
