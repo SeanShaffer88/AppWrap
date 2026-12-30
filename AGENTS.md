@@ -4,6 +4,14 @@ AppWrap is an offline-first Windows installer compiler and generated-installer
 runtime, packaged as a Rust/Tauri desktop app. This guide is for local AI
 agents (and humans driving them) that want to use or develop AppWrap.
 
+## Read-on-entry map
+
+Before changing a subsystem, read the relevant context below in addition to this guide. For cross-subsystem work, read each applicable context. These are navigation aids, not replacements for the rules, specifications, or release gates.
+
+- Studio and generated installer interface: [ui/CONTEXT.md](ui/CONTEXT.md).
+- Release packaging, signatures, and output files: [packaging/CONTEXT.md](packaging/CONTEXT.md).
+- Test runners, fixtures, and qualification: [scripts/CONTEXT.md](scripts/CONTEXT.md). Start here for changes in `scripts/` or `tests/`.
+
 ## Using the product headlessly
 
 Two equivalent surfaces; everything else is sugar on top of both:
