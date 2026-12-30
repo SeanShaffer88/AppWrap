@@ -167,7 +167,11 @@ fn create_plan_with_admission(
         .filter(|item| selected(&item.component, &components, context, &item.condition))
         .cloned()
         .collect();
-    let estimated_bytes = files.iter().map(|file| file.size.unwrap_or(0)).sum();
+    let estimated_bytes = files.iter().try_fold(0_u64, |total, file| {
+        total.checked_add(file.size.unwrap_or(0)).ok_or_else(|| {
+            Error::Validation("The total declared size of selected files is too large.".into())
+        })
+    })?;
     Ok(InstallPlan {
         components,
         files,
@@ -532,6 +536,46 @@ mod tests {
         assert!(error.to_string().contains(
             "selected component 'dependent' requires incompatible component 'extras': false"
         ));
+    }
+
+    #[test]
+    fn selected_declared_size_overflow_is_a_validation_error() {
+        // Each number fits a TOML signed integer. Their selected sum does not
+        // fit u64. This reproduces the declaration path without creating files.
+        let declarations = crate::tests::MINIMAL_MANIFEST
+            .replace("size = 1024", "size = 9223372036854775807")
+            .replace("size = 10", "size = 9223372036854775807");
+        let text = format!(
+            "{declarations}\n[[files]]\nsource = 'boundary.txt'\ndestination = '{{app}}/boundary.txt'\ncomponent = 'core'\nsize = 1\n\n[[files]]\nsource = 'unknown.txt'\ndestination = '{{app}}/unknown.txt'\ncomponent = 'core'\n"
+        );
+        let mut manifest: PackageManifest = toml::from_str(&text).unwrap();
+        manifest.validate().unwrap();
+        let context = EvaluationContext::default();
+        let both = BTreeSet::from(["core".into(), "extras".into()]);
+
+        // Exact maximum is representable, and missing sizes still count as zero.
+        let active = create_install_plan(&manifest, &context, Some(&both)).unwrap();
+        let historical = create_plan(&manifest, &context, Some(&both)).unwrap();
+        assert_eq!(active.estimated_bytes, u64::MAX);
+        assert_eq!(historical.estimated_bytes, u64::MAX);
+
+        manifest.files[2].size = Some(2);
+        for result in [
+            create_install_plan(&manifest, &context, Some(&both)),
+            create_plan(&manifest, &context, Some(&both)),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, Error::Validation(_)));
+            assert!(error
+                .to_string()
+                .contains("The total declared size of selected files is too large."));
+        }
+
+        // The large optional file is not in a core-only plan.
+        let core = BTreeSet::from(["core".into()]);
+        let active = create_install_plan(&manifest, &context, Some(&core)).unwrap();
+        assert_eq!(active.estimated_bytes, i64::MAX as u64 + 2);
+        assert_eq!(active.files.len(), 3);
     }
 
     #[test]
