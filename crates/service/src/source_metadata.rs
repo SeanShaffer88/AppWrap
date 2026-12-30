@@ -373,6 +373,61 @@ pub(crate) fn ordinary_name(name: &OsStr) -> bool {
         })
 }
 
+/// Hold the reviewed source root and each ordinary ancestor while inspecting
+/// one declared payload or asset. This is a read-only authoring check, not
+/// a guarantee about the bytes used by a later compiler invocation.
+pub(crate) struct ReviewSourceRoot {
+    root: PathBuf,
+    _held: Vec<File>,
+}
+
+pub(crate) struct ReviewSourceFile<'a> {
+    pub(crate) file: File,
+    pub(crate) size: u64,
+    _parents: Vec<File>,
+    _root: &'a ReviewSourceRoot,
+}
+
+impl ReviewSourceRoot {
+    pub(crate) fn open(source_root: &str) -> Result<Self, String> {
+        let root = PathBuf::from(source_root);
+        let held = retain_root(&root, source_root)?;
+        Ok(Self { root, _held: held })
+    }
+
+    pub(crate) fn open_file(&self, relative: &Path) -> std::io::Result<ReviewSourceFile<'_>> {
+        let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+        let text = relative.to_str().ok_or_else(invalid)?;
+        if text.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS {
+            return Err(invalid());
+        }
+        let parts: Vec<_> = text.split(['/', '\\']).take(MAX_SOURCE_DEPTH + 2).collect();
+        if parts.len() > MAX_SOURCE_DEPTH + 1
+            || parts
+                .iter()
+                .any(|part| matches!(*part, "." | "..") || !ordinary_name(OsStr::new(part)))
+        {
+            return Err(invalid());
+        }
+        let (name, folders) = parts.split_last().ok_or_else(invalid)?;
+        let mut path = self.root.clone();
+        let mut parents = Vec::with_capacity(folders.len());
+        for folder in folders {
+            path.push(folder);
+            parents.push(open_ordinary(&path, true)?);
+        }
+        path.push(name);
+        let file = open_ordinary(&path, false)?;
+        let size = file.metadata()?.len();
+        Ok(ReviewSourceFile {
+            file,
+            size,
+            _parents: parents,
+            _root: self,
+        })
+    }
+}
+
 fn retain_root(root: &Path, text: &str) -> Result<Vec<File>, String> {
     let invalid = || "Select an absolute source folder on a fixed local Windows drive.".to_string();
     if text.encode_utf16().take(MAX_PATH_UNITS + 1).count() > MAX_PATH_UNITS

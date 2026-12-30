@@ -46,3 +46,22 @@ install a prerequisite. Inspect the same guarded metadata directly with:
   selection](https://learn.microsoft.com/en-us/dotnet/core/versions/selection),
   [WebView2 distribution](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution),
   and [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
+
+## Declared file review
+
+The shared package analysis used by Studio, CLI and MCP now opens the selected
+absolute fixed-local source root and each declared file or asset through the
+same ordinary-file policy as the guarded source inspection. Links, reparse
+points, offline entries, device aliases, and multiply linked files are refused.
+A blocked input or asset is reported under the existing error codes
+`missing-input` or `missing-asset`; a failed payload hash is a blocking
+`input-unreadable` issue. No fallback reads a linked target.
+
+Directories are held while their selected file is inspected. The payload size,
+SHA-256 and bounded UTF-8 credential scan use the same opened file handle; the
+credential scan is limited to files at most 1 MiB. Assets use the same source
+scope and text limit. This review does not run, copy, build, or write the source.
+It is not a filesystem sandbox, an exhaustive security scan, a proof of ACL
+ownership, a stable snapshot of all files, a guarantee against every concurrent
+or privileged writer, or proof of the bytes later used by a compiler. Explicit
+runtime/key/output locations retain their existing independent checks.

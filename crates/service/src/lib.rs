@@ -7,17 +7,19 @@ pub mod sandboxie;
 pub mod sandboxie_capture;
 
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use appwrap_core::condition::EvaluationContext;
-use appwrap_core::integrity::sha256_file;
+use appwrap_core::integrity::{sha256_file, sha256_range};
 use appwrap_core::manifest::{ManifestFormat, PackageManifest};
 use appwrap_core::planner::create_plan;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use appwrap_core::{Error, Result};
+use source_metadata::{ReviewSourceFile, ReviewSourceRoot};
 
 pub mod source_inspection;
 pub mod source_metadata;
@@ -85,15 +87,20 @@ fn secret_issues(text: &str, setting: &str, issues: &mut Vec<serde_json::Value>)
     }
 }
 
-fn safe_source(root: &Path, relative: &Path) -> PathBuf {
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
-        return root.to_path_buf();
+/// Preserve the existing bounded, UTF-8-only credential scan using the same
+/// held file handle used for the payload hash. Non-text content is ignored.
+fn review_text(source: &mut ReviewSourceFile<'_>) -> Option<String> {
+    const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+    if source.size > MAX_TEXT_BYTES {
+        return None;
     }
-    root.join(relative)
+    source.file.seek(SeekFrom::Start(0)).ok()?;
+    let mut text = String::new();
+    (&mut source.file)
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 == source.size).then_some(text)
 }
 
 fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Error {
@@ -142,20 +149,24 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
             "Select a source folder, then make sure each file listed in Package exists beneath it.",
         ));
     } else {
-        match fs::canonicalize(&request.source_root) {
-            Ok(root) if root.is_dir() => {
+        match ReviewSourceRoot::open(&request.source_root) {
+            Ok(root) => {
                 for file in &plan.files {
-                    let source = safe_source(&root, &file.source);
-                    match fs::metadata(&source) {
-                        Ok(metadata) if metadata.is_file() => {
+                    match root.open_file(&file.source) {
+                        Ok(mut source) => {
+                            let size = source.size;
+                            let hash = sha256_range(&mut source.file, 0, size)
+                                .map(hex::encode)
+                                .ok()
+                                .filter(|_| {
+                                    source.file.metadata().is_ok_and(|meta| meta.len() == size)
+                                });
                             let size_matches =
-                                file.size.map(|expected| expected == metadata.len()).unwrap_or(true);
-                            let hash_matches = match &file.sha256 {
-                                Some(expected) => sha256_file(&source)
-                                    .map(|actual| hex::encode(actual) == expected.to_ascii_lowercase())
-                                    .unwrap_or(false),
-                                None => true,
-                            };
+                                file.size.is_none_or(|expected| expected == size);
+                            let hash_matches = file.sha256.as_ref().is_none_or(|expected| {
+                                hash.as_ref()
+                                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                            });
                             if !size_matches || !hash_matches {
                                 issues.push(issue(
                                     "error",
@@ -168,66 +179,72 @@ pub fn analyze_package(request: StudioAnalysisRequest) -> Result<serde_json::Val
                                     "Rebuild the package definition from the current files, or update its declared size and SHA-256.",
                                 ));
                             }
-                            if metadata.len() <= 1024 * 1024 {
-                                if let Ok(text) = fs::read_to_string(&source) {
-                                    secret_issues(
-                                        &text,
-                                        &format!("package.files.{}", file.source.display()),
-                                        &mut issues,
-                                    );
-                                }
+                            if hash.is_none() {
+                                issues.push(issue(
+                                    "error",
+                                    "input-unreadable",
+                                    &format!("AppWrap could not verify the bytes of '{}'.", file.source.display()),
+                                    "package.files",
+                                    "Make sure the source file is readable and retry the review.",
+                                ));
+                            } else if let Some(text) = review_text(&mut source) {
+                                secret_issues(
+                                    &text,
+                                    &format!("package.files.{}", file.source.display()),
+                                    &mut issues,
+                                );
                             }
-                            total_bytes = total_bytes.saturating_add(metadata.len());
+                            total_bytes = total_bytes.saturating_add(size);
                             files.push(serde_json::json!({
                                 "source": file.source.display().to_string(),
                                 "destination": file.destination,
-                                "size": metadata.len(), "exists": true,
-                                "sha256": sha256_file(&source).map(hex::encode).ok(),
+                                "size": size, "exists": true,
+                                "sha256": hash,
                                 "component": file.component
                             }));
                         }
-                        _ => issues.push(issue(
+                        Err(_) => issues.push(issue(
                             "error",
                             "missing-input",
                             &format!(
-                                "The build machine cannot find '{}' in the selected source folder.",
+                                "The build machine cannot find or safely read '{}' in the selected source folder.",
                                 file.source.display()
                             ),
                             "configure.sourceRoot",
-                            "Select the correct source folder or update this file's Source path.",
+                            "Choose the correct folder and an ordinary local file, not a linked or offline entry.",
                         )),
                     }
                 }
                 for asset in manifest.all_relative_assets() {
-                    let source = safe_source(&root, &asset);
-                    if !source.is_file() {
-                        issues.push(issue(
+                    match root.open_file(&asset) {
+                        Ok(mut source) => {
+                            if let Some(text) = review_text(&mut source) {
+                                secret_issues(
+                                    &text,
+                                    &format!("package.asset.{}", asset.display()),
+                                    &mut issues,
+                                );
+                            }
+                        }
+                        Err(_) => issues.push(issue(
                             "error",
                             "missing-asset",
                             &format!(
-                                "The package asset '{}' is missing from the build machine.",
+                                "The package asset '{}' is missing or cannot be safely read on the build machine.",
                                 asset.display()
                             ),
                             "package.branding",
-                            "Add the asset beneath the source folder or remove its package setting.",
-                        ));
-                    } else if fs::metadata(&source).map(|m| m.len()).unwrap_or(0) <= 1024 * 1024 {
-                        if let Ok(text) = fs::read_to_string(&source) {
-                            secret_issues(
-                                &text,
-                                &format!("package.asset.{}", asset.display()),
-                                &mut issues,
-                            );
-                        }
+                            "Add an ordinary local asset beneath the selected source folder or remove its package setting.",
+                        )),
                     }
                 }
             }
-            _ => issues.push(issue(
+            Err(_) => issues.push(issue(
                 "error",
                 "source-folder-missing",
-                "The selected source folder does not exist or cannot be read on this build machine.",
+                "Choose an existing ordinary source folder on a fixed local drive. Linked or offline folders cannot be reviewed.",
                 "configure.sourceRoot",
-                "Choose an existing folder. This path is not the folder on the user's PC.",
+                "This path is the build machine's source folder, not the folder on the user's PC.",
             )),
         }
     }
@@ -759,6 +776,82 @@ pub fn import_template(template_text: &str) -> Result<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_uses_held_ordinary_files_and_refuses_linked_payloads_and_assets() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("source");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let payload = nested.join("App.exe");
+        let asset = root.join("banner.txt");
+        let outside = work.path().join("outside.txt");
+        fs::write(&payload, b"password = x").unwrap();
+        fs::write(&asset, b"ordinary banner").unwrap();
+        fs::write(&outside, b"ghp_synthetic_fixture").unwrap();
+
+        let manifest = include_str!("../../../ui/examples/minimal.toml")
+            .replace("source = \"App.exe\"", "source = \"nested/App.exe\"")
+            + "\n[branding]\nbanner = 'banner.txt'\n";
+        let request = |source: &Path| StudioAnalysisRequest {
+            manifest_text: manifest.clone(),
+            format: "toml".into(),
+            source_root: source.to_str().unwrap().into(),
+            output: work.path().join("result.exe").to_str().unwrap().into(),
+            runtime_template: String::new(),
+            signing_key: String::new(),
+            hardware_id: None,
+            overwrite: false,
+        };
+        let has_issue = |report: &Value, code: &str| {
+            report["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["code"] == code)
+        };
+        let ordinary = analyze_package(request(&root)).unwrap();
+        let files = ordinary["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["size"].as_u64(), Some(12));
+        let expected_hash = hex::encode(sha256_file(&payload).unwrap());
+        assert_eq!(files[0]["sha256"].as_str(), Some(expected_hash.as_str()));
+        assert_eq!(ordinary["totalBytes"].as_u64(), Some(12));
+        assert!(has_issue(&ordinary, "possible-credential"));
+        assert!(!has_issue(&ordinary, "missing-input"));
+        assert!(!has_issue(&ordinary, "missing-asset"));
+        assert_eq!(fs::read(&payload).unwrap(), b"password = x");
+
+        // Hard links are an actual cross-scope alias even without symlink
+        // creation privilege. Neither aliased declaration may be read.
+        fs::remove_file(&payload).unwrap();
+        fs::remove_file(&asset).unwrap();
+        fs::hard_link(&outside, &payload).unwrap();
+        fs::hard_link(&outside, &asset).unwrap();
+        let refused = analyze_package(request(&root)).unwrap();
+        assert!(has_issue(&refused, "missing-input"));
+        assert!(has_issue(&refused, "missing-asset"));
+        assert!(!has_issue(&refused, "embedded-credential"));
+        assert!(refused["files"].as_array().unwrap().is_empty());
+        assert_eq!(refused["totalBytes"].as_u64(), Some(0));
+        assert_eq!(fs::read(&outside).unwrap(), b"ghp_synthetic_fixture");
+        assert!(!work.path().join("result.exe").exists());
+
+        let redirected = root.join("redirected");
+        let link_made = std::os::windows::fs::symlink_dir(work.path(), &redirected).is_ok();
+        let reviewed = ReviewSourceRoot::open(root.to_str().unwrap()).unwrap();
+        assert!(reviewed.open_file(Path::new("../outside.txt")).is_err());
+        assert!(reviewed.open_file(Path::new("nested/App.exe")).is_err());
+        assert!(reviewed.open_file(Path::new("nested/../banner.txt")).is_err());
+        // Some Windows test accounts lack directory symlink permission.
+        if link_made {
+            assert!(reviewed.open_file(Path::new("redirected/outside.txt")).is_err());
+        }
+        drop(reviewed);
+        if link_made {
+            fs::remove_dir(&redirected).unwrap();
+        }
+    }
 
     #[test]
     fn atomic_output_replaces_only_after_complete_write() {
