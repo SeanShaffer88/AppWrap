@@ -545,7 +545,10 @@ mod tests {
         let declarations = crate::tests::MINIMAL_MANIFEST
             .replace("size = 1024", "size = 9223372036854775807")
             .replace("size = 10", "size = 9223372036854775807")
-            .replace("name = \"Optional extras\"", "name = \"Optional extras\"\nrequired = false");
+            .replace(
+                "name = \"Optional extras\"",
+                "name = \"Optional extras\"\nrequired = false",
+            );
         let text = format!(
             "{declarations}\n[[files]]\nsource = 'boundary.txt'\ndestination = '{{app}}/boundary.txt'\ncomponent = 'core'\nsize = 1\n\n[[files]]\nsource = 'unknown.txt'\ndestination = '{{app}}/unknown.txt'\ncomponent = 'core'\n"
         );
