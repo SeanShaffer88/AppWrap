@@ -77,6 +77,19 @@ try {
             case 'studio_open_project':return structuredClone(globalThis.savedVersionFixture);
             case 'recommendations':return [];
             case 'create_signing_key':return {path:'C:\\Key\\appwrap.key',created:true};
+            case 'studio_compare_build_modes': {
+              if (globalThis.failComparison) throw new Error('Private fixture error C:/hidden/path');
+              const result = {schemaVersion:1,originalMode:args.project.studio.portable.outputMode,
+                setupPlan:{mode:'setup'},pafPlan:{mode:'paf'},commonRequirements:['output_replacement_review'],
+                setupOnlyRequirements:['setup_source','setup_output','signing_key','runtime_template'],
+                pafOnlyRequirements:['portable_source','portable_output','pinned_installer_toolchain'],
+                bothOnlyRequirements:['shared_source_for_both','distinct_outputs_and_receipts'],
+                sourceSpelling:'different_trimmed_spelling',outputSpelling:'different_trimmed_spelling',
+                setupDeclarations:[{category:'files',count:6},{category:'registry',count:0}],
+                buildAuthorized:false,upgradeVerified:false,relocationVerified:false};
+              if (globalThis.delayComparison) return new Promise(resolve=>{globalThis.completeComparison=()=>resolve(result);});
+              return result;
+            }
             case 'studio_project_build_plan': {
               const snapshot = args.project;
               const manifest = JSON.parse(snapshot.manifest.text);
@@ -325,6 +338,40 @@ try {
     await page.locator('#unified-choose-output').click();
     assert.match(await page.locator('#paf-output').inputValue(),/Fixture-Tool-2\.0\.0\.17\.paf\.exe$/);
     assert.match(await page.locator('#output-path').inputValue(),/Fixture-Tool-2\.0\.0\.17-Setup\.exe$/);
+    if (width === 820) {
+      // Read-only UI: the selected mode and entire saved-project snapshot must not move.
+      const before = await page.evaluate(()=>JSON.stringify(AppWrapProject.captureProject()));
+      await page.locator('#unified-advanced > summary').click();
+      await page.locator('#disclosure-compare-modes > summary').click();
+      const compare = page.locator('#compare-build-modes');
+      const status = page.locator('#compare-build-modes-status');
+      const report = page.locator('#compare-build-modes-report');
+      await compare.focus();
+      await page.keyboard.press('Enter');
+      await report.waitFor();
+      assert.match(await status.textContent(),/Package type unchanged/);
+      assert.match(await report.textContent(),/Files: 6/);
+      assert.match(await report.textContent(),/Not checked: actual files/);
+      assert.equal(await page.evaluate(()=>JSON.stringify(AppWrapProject.captureProject())),before);
+      assert.equal(await page.locator('#output-mode-both').getAttribute('aria-pressed'),'true');
+      assert.equal(await page.evaluate(()=>calls.some(([c])=>c==='compile_package'||c==='compile_portable')),false);
+      await page.evaluate(()=>{globalThis.delayComparison=true;});
+      await compare.click();
+      await page.waitForFunction(()=>typeof globalThis.completeComparison==='function');
+      await page.locator('#output-mode-paf').click();
+      await page.evaluate(()=>{globalThis.completeComparison();globalThis.delayComparison=false;});
+      assert.equal(await report.isVisible(),false);
+      assert.match(await status.textContent(),/Compare again/);
+      await page.locator('#output-mode-both').click();
+      await page.evaluate(()=>{globalThis.failComparison=true;});
+      await compare.click();
+      await page.waitForFunction(()=>document.querySelector('#compare-build-modes-status').textContent.startsWith('Could not compare'));
+      assert.doesNotMatch(await status.textContent(),/Private fixture|hidden\/path/);
+      assert.equal(await report.isVisible(),false);
+      await page.evaluate(()=>{globalThis.failComparison=false;});
+      await page.locator('#disclosure-compare-modes > summary').click();
+      await page.locator('#unified-advanced > summary').click();
+    }
     await page.locator('#output-mode-setup').click();
     assert.equal(await page.locator('#paf-folder').inputValue(),'C:/PortableFixtureReady');
     assert.match(await page.locator('#unified-source-path').textContent(),/Fixtures.Application$/);
