@@ -780,6 +780,12 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         InstallScope::PerUser,
         false,
     )?;
+    if !manifest.install.shortcut_renames.is_empty() {
+        backup_metadata::admit_guarded_alias_history(
+            &paths.rollback,
+            Some(&paths.version_backup(&receipt.version)),
+        )?;
+    }
     let old = &previous.manifest;
     // Only the simple, owned desktop installer path is admitted. New external
     // side effects, scripts, plugins, prerequisite or migration consent need a
@@ -1589,6 +1595,16 @@ fn install_inner(
             None => native_receipt,
         }
     };
+    if !loaded.manifest.install.shortcut_renames.is_empty() && !dry_run {
+        let reserved = if request.resume {
+            None
+        } else {
+            previous_receipt
+                .as_ref()
+                .map(|prior| paths.version_backup(&prior.version))
+        };
+        backup_metadata::admit_guarded_alias_history(&paths.rollback, reserved.as_deref())?;
+    }
     if request.resume
         && !loaded.manifest.install.shortcut_renames.is_empty()
         && previous_receipt.is_some()
@@ -1927,9 +1943,21 @@ fn install_inner(
             let backup = paths.version_backup(version);
             install_journal::reject_linked_path(&backup)?;
             if backup.exists() {
+                if !loaded.manifest.install.shortcut_renames.is_empty() {
+                    return Err(preparation_error(
+                        "Existing rollback backup was not replaced during shortcut migration",
+                    ));
+                }
                 executor.remove_dir_all(&backup)?;
             }
-            backup_metadata::mark_pending(executor.as_ref(), &backup)?;
+            if !loaded.manifest.install.shortcut_renames.is_empty() && !dry_run {
+                backup_metadata::admit_guarded_alias_history(&paths.rollback, Some(&backup))?;
+            }
+            if loaded.manifest.install.shortcut_renames.is_empty() {
+                backup_metadata::mark_pending(executor.as_ref(), &backup)?;
+            } else {
+                backup_metadata::reserve_guarded_pending(executor.as_ref(), &backup)?;
+            }
             profiler.measure("backup", 1, || executor.copy_tree(&paths.root, &backup))?;
             root_backup = Some(backup);
         }
@@ -3626,10 +3654,19 @@ pub fn list_rollback_versions(
 ) -> Result<Vec<Version>> {
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
     install_journal::reject_linked_path(&paths.receipt())?;
-    if policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
-        .is_some_and(|receipt| !receipt.guarded_shortcut_identities.is_empty())
+    if let Some(receipt) = policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
     {
-        return Ok(Vec::new());
+        if !install_journal::same_recorded_version(&receipt.version, current) {
+            return Err(preparation_error(
+                "The current rollback version and receipt do not match exactly",
+            ));
+        }
+        if !receipt.guarded_shortcut_identities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut paths = paths.clone();
+        paths.root = receipt.install_root.clone();
+        require_terminal_rollback_journal(&paths, &receipt, app_id, scope)?;
     }
     let mut versions = Vec::new();
     if paths.rollback.exists() {
@@ -3649,6 +3686,32 @@ pub fn list_rollback_versions(
     versions.sort();
     versions.dedup();
     Ok(versions)
+}
+
+fn require_terminal_rollback_journal(
+    paths: &InstallPaths,
+    receipt: &InstallReceipt,
+    app_id: &str,
+    scope: InstallScope,
+) -> Result<()> {
+    install_journal::reject_linked_path(&paths.journal())?;
+    let journal = InstallJournal::load(paths.journal())?
+        .ok_or_else(|| preparation_error("Resolve unfinished recovery before rollback: the current installation journal is missing"))?;
+    if !terminal_journal_matches(&journal, app_id, paths) {
+        return Err(preparation_error(
+            "Resolve unfinished recovery before rollback. No installation files were changed.",
+        ));
+    }
+    install_journal::select_attempt(
+        Some(journal),
+        paths,
+        Some(receipt),
+        app_id,
+        &receipt.version,
+        scope,
+        false,
+    )?;
+    Ok(())
 }
 
 fn reject_guarded_explicit_rollback(
@@ -3697,8 +3760,14 @@ pub fn rollback_to(
     let receipt: InstallReceipt =
         policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
             .ok_or_else(|| Error::message("installation receipt not found"))?;
+    if !install_journal::same_recorded_version(&receipt.version, current) {
+        return Err(preparation_error(
+            "The current rollback version and receipt do not match exactly",
+        ));
+    }
     paths.root = receipt.install_root.clone();
     install_journal::reject_linked_path(&paths.root)?;
+    require_terminal_rollback_journal(&paths, &receipt, app_id, scope)?;
     // Prove the metadata belongs to this backup before closing an app or
     // touching its files. Pending or invalid new metadata cannot fall back.
     let snapshot = backup_metadata::load(&source)?;
@@ -5050,6 +5119,114 @@ component = "optional"
         fs::remove_dir(root).unwrap();
         fs::remove_dir(state).unwrap();
         fs::remove_dir(base).unwrap();
+    }
+    #[test]
+    fn earlier_ordinary_backup_cannot_admit_alias_or_successor_rollback_after_failed_recovery() {
+        let base = owned_fixture_directory("alias-legacy-history");
+        let root = base.join("App");
+        let state = base.join("State");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&state).unwrap();
+        let paths = InstallPaths {
+            per_machine: false,
+            root: root.clone(),
+            staging: state.join("Staging"),
+            state: state.clone(),
+            rollback: state.join("Versions"),
+            logs: state.join("Logs"),
+        };
+        fs::create_dir(&paths.rollback).unwrap();
+        let older = Version::parse("1.0.0").unwrap();
+        let current = Version::parse("1.5.0").unwrap();
+        let next = Version::parse("1.6.0").unwrap();
+        let prior_uninstaller = state.join("Uninstall-1.exe");
+        fs::write(&prior_uninstaller, b"synthetic prior uninstaller").unwrap();
+        let mut prior: InstallReceipt = serde_json::from_value(serde_json::json!({
+            "schema_version":1,"app_id":"fixture","name":"Fixture","version":"1.0.0",
+            "publisher":"Fixture","install_root":&root,"scope":"per-user",
+            "installed_at":1,"uninstaller":&prior_uninstaller,"estimated_size":1,
+            "component_ids":[],"rollback_available":false
+        }))
+        .unwrap();
+        let backup = paths.version_backup(&older);
+        fs::create_dir(&backup).unwrap();
+        let saved_payload = backup.join("owned.dat");
+        fs::write(&saved_payload, b"earlier version").unwrap();
+        let snapshot: IntegrationSnapshot = serde_json::from_value(serde_json::json!({
+            "registry":{},"environment":{},"associations":{},"shortcuts":[],
+            "services":[],"firewall":[],"arp":&prior
+        }))
+        .unwrap();
+        let prior_bytes = serde_json::to_vec(&prior).unwrap();
+        let executor = from_mode(ExecutionMode::Live);
+        backup_metadata::save(executor.as_ref(), &backup, &snapshot).unwrap();
+        backup_metadata::save_predecessor(
+            executor.as_ref(),
+            &backup,
+            &prior_bytes,
+            &prior_uninstaller,
+        )
+        .unwrap();
+        assert!(!backup_metadata::load(&backup)
+            .unwrap()
+            .has_guarded_shortcuts());
+        let (_, bytes) = backup_metadata::load_predecessor(&backup).unwrap();
+        assert_eq!(bytes, prior_bytes);
+        prior.version = current.clone();
+        let current_bytes = serde_json::to_vec(&prior).unwrap();
+        fs::write(paths.receipt(), &current_bytes).unwrap();
+        let active_payload = root.join("owned.dat");
+        fs::write(&active_payload, b"current version").unwrap();
+        let mut journal = InstallJournal::new(
+            "fixture",
+            current.clone(),
+            Some(older),
+            root.clone(),
+            paths.staging.clone(),
+            state.join("integration-before.json"),
+        );
+        journal.stage = JournalStage::Complete;
+        write_json_atomic(executor.as_ref(), &paths.journal(), &journal).unwrap();
+        assert!(require_terminal_rollback_journal(
+            &paths,
+            &prior,
+            "fixture",
+            InstallScope::PerUser
+        )
+        .is_ok());
+        assert!(backup_metadata::admit_guarded_alias_history(
+            &paths.rollback,
+            Some(&paths.version_backup(&current))
+        )
+        .is_err());
+        // Model the prior vulnerable runtime's retained ordinary backup
+        // during failed alias recovery. Current runtime refuses its own
+        // ordinary rollback entrypoint even though the earlier backup parses.
+        journal.version = next;
+        journal.previous_version = Some(current.clone());
+        journal.stage = JournalStage::Failed;
+        journal.recovery = Some(appwrap_core::journal::RecoveryRecord {
+            reason: "synthetic guarded recovery hold".into(),
+            backup_path: None,
+            failed_steps: vec!["foreign old".into()],
+        });
+        write_json_atomic(executor.as_ref(), &paths.journal(), &journal).unwrap();
+        assert!(require_terminal_rollback_journal(
+            &paths,
+            &prior,
+            "fixture",
+            InstallScope::PerUser
+        )
+        .is_err());
+        assert_eq!(fs::read(paths.receipt()).unwrap(), current_bytes);
+        assert_eq!(fs::read(&active_payload).unwrap(), b"current version");
+        assert_eq!(fs::read(&saved_payload).unwrap(), b"earlier version");
+        assert_eq!(
+            backup_metadata::load_predecessor(&backup).unwrap().1,
+            prior_bytes
+        );
+        // This whole folder is the newly created, app-owned synthetic fixture.
+        fs::remove_dir_all(&base).unwrap();
     }
     #[test]
     fn terminal_journal_reuse_requires_matching_owned_paths_and_no_recovery() {

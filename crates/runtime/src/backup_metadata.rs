@@ -30,6 +30,151 @@ fn metadata_dir(backup: &Path) -> Result<PathBuf> {
     Ok(backup.with_file_name(name))
 }
 
+/// An older AppWrap rollback entrypoint may ignore a failed installation
+/// journal and use an earlier ordinary backup. Do not start an alias
+/// transaction while such a target exists. Read only: no backup is retired,
+/// renamed, deleted or converted. An existing same-version backup must also
+/// never be replaced by an alias transaction.
+pub(crate) fn admit_guarded_alias_history(
+    versions: &Path,
+    reserved_new_backup: Option<&Path>,
+) -> Result<()> {
+    let refuse = || {
+        Error::Validation(
+        "Shortcut migration cannot safely preserve earlier ordinary or unverified rollback backups with this installed runtime. No backup was changed. Keep the existing installation until a compatible migration is available.".into())
+    };
+    if let Some(reserved) = reserved_new_backup {
+        if reserved.parent() != Some(versions)
+            || !reserved
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.is_ascii()
+                        && !name.ends_with([' ', '.'])
+                        && !name.ends_with(".integration")
+                })
+        {
+            return Err(refuse());
+        }
+    }
+    reject_linked_path(versions)?;
+    match fs::symlink_metadata(versions) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context(versions),
+        Ok(metadata) if metadata.is_dir() => (),
+        Ok(_) => return Err(refuse()),
+    }
+    let mut entries = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(versions).context(versions)? {
+        let entry = entry.context(versions)?;
+        let path = entry.path();
+        reject_linked_path(&path)?;
+        let metadata = fs::symlink_metadata(&path).context(&path)?;
+        if !metadata.is_dir() {
+            return Err(refuse());
+        }
+        let name = entry.file_name().into_string().map_err(|_| refuse())?;
+        if !name.is_ascii() || !seen.insert(name.to_ascii_lowercase()) {
+            return Err(refuse());
+        }
+        entries.insert(path);
+    }
+    if reserved_new_backup.is_some_and(|reserved| {
+        entries.iter().any(|path| {
+            path.to_string_lossy()
+                .eq_ignore_ascii_case(&reserved.to_string_lossy())
+                || metadata_dir(reserved).is_ok_and(|sidecar| {
+                    path.to_string_lossy()
+                        .eq_ignore_ascii_case(&sidecar.to_string_lossy())
+                })
+        })
+    }) {
+        return Err(refuse());
+    }
+    let mut matched = std::collections::BTreeSet::new();
+    for path in &entries {
+        // Sidecars are admitted only as the exact pair of a real payload.
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".integration"))
+        {
+            continue;
+        }
+        let sidecar = metadata_dir(path)?;
+        if !entries.contains(&sidecar) {
+            return Err(refuse());
+        }
+        // load requires schema 2 for guarded snapshots, refuses legacy
+        // guarded fallback, and fails on missing/corrupted metadata.
+        let snapshot = load(path).map_err(|_| refuse())?;
+        if !snapshot.guarded_alias_contract
+            || snapshot.guarded_alias_choices.is_empty()
+            || !snapshot.has_guarded_shortcuts()
+        {
+            return Err(refuse());
+        }
+        matched.insert(path.clone());
+        matched.insert(sidecar);
+    }
+    if matched != entries {
+        return Err(refuse());
+    }
+    Ok(())
+}
+
+/// Reserve both alias backup directories with create-new semantics. Publish
+/// the guarded schema marker before copying any payload; old runtimes refuse
+/// either the marker without a snapshot or completed schema-two metadata.
+pub(crate) fn reserve_guarded_pending(
+    executor: &dyn InstallerExecutor,
+    backup: &Path,
+) -> Result<()> {
+    use std::io::Write;
+    if executor.mode().is_dry_run() {
+        return mark_pending(executor, backup);
+    }
+    let parent = backup
+        .parent()
+        .ok_or_else(|| Error::Validation("version backup parent missing".into()))?;
+    executor.ensure_dir(parent)?;
+    reject_linked_path(parent)?;
+    let directory = metadata_dir(backup)?;
+    reject_linked_path(&directory)?;
+    reject_linked_path(backup)?;
+    // Reserve the payload first: an existing historical payload must
+    // never receive a new sidecar that changes its legacy lookup behavior.
+    for path in [backup, directory.as_path()] {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context(path),
+            Ok(_) => {
+                return Err(Error::Validation(
+                    "An existing backup or sidecar was preserved".into(),
+                ))
+            }
+        }
+    }
+    // create_dir cannot replace even an empty existing directory. A failed
+    // reservation preserves any newly created empty directory for review.
+    fs::create_dir(backup).context(backup)?;
+    fs::create_dir(&directory).context(&directory)?;
+    let path = directory.join("snapshot.json");
+    let bytes = serde_json::to_vec_pretty(&Metadata::<IntegrationSnapshot> {
+        schema_version: 2,
+        snapshot: None,
+    })?;
+    let mut marker = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .context(&path)?;
+    marker.write_all(&bytes).context(&path)?;
+    marker.sync_all().context(&path)?;
+    Ok(())
+}
+
 pub(crate) fn mark_pending(executor: &dyn InstallerExecutor, backup: &Path) -> Result<()> {
     write_snapshot(executor, backup, None)
 }
@@ -209,6 +354,66 @@ mod tests {
             firewall: Vec::new(),
             arp: None,
         }
+    }
+
+    #[test]
+    fn guarded_history_refuses_earlier_ordinary_backup_and_never_replaces_reserved_pair() {
+        let fixture = Fixture::new();
+        let executor = from_mode(ExecutionMode::Live);
+        let old = fixture.backup();
+        let next = fixture.0.join("1.5.0");
+        assert!(admit_guarded_alias_history(&fixture.0, Some(&next)).is_ok());
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("known.dat"), b"earlier ordinary payload").unwrap();
+        save(executor.as_ref(), &old, &snapshot()).unwrap();
+        let sidecar = metadata_dir(&old).unwrap().join("snapshot.json");
+        let old_bytes = fs::read(&sidecar).unwrap();
+        assert!(!load(&old).unwrap().has_guarded_shortcuts());
+        assert!(admit_guarded_alias_history(&fixture.0, Some(&next)).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), old_bytes);
+        assert_eq!(
+            fs::read(old.join("known.dat")).unwrap(),
+            b"earlier ordinary payload"
+        );
+        assert!(!next.exists());
+        let legacy = fixture.0.join("0.9.0");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(
+            legacy.join("integration.json"),
+            serde_json::to_vec(&snapshot()).unwrap(),
+        )
+        .unwrap();
+        let legacy_bytes = fs::read(legacy.join("integration.json")).unwrap();
+        assert!(reserve_guarded_pending(executor.as_ref(), &legacy).is_err());
+        assert!(!metadata_dir(&legacy).unwrap().exists());
+        assert_eq!(
+            fs::read(legacy.join("integration.json")).unwrap(),
+            legacy_bytes
+        );
+        // An independent fixture proves the accepted guarded history shape;
+        // do not erase or convert the ordinary history even in this test.
+        let guarded = Fixture::new();
+        let prior = guarded.backup();
+        let following = guarded.0.join("1.5.0");
+        reserve_guarded_pending(executor.as_ref(), &prior).unwrap();
+        let pending = metadata_dir(&prior).unwrap().join("snapshot.json");
+        let pending_bytes = fs::read(&pending).unwrap();
+        let observed: serde_json::Value = serde_json::from_slice(&pending_bytes).unwrap();
+        assert_eq!(observed["schema_version"], 2);
+        assert!(observed["snapshot"].is_null());
+        assert!(admit_guarded_alias_history(&guarded.0, Some(&following)).is_err());
+        assert!(reserve_guarded_pending(executor.as_ref(), &prior).is_err());
+        assert_eq!(fs::read(&pending).unwrap(), pending_bytes);
+        let mut guarded_snapshot = snapshot();
+        guarded_snapshot.guarded_alias_contract = true;
+        guarded_snapshot
+            .guarded_alias_choices
+            .insert("desktop:Fixture".into(), false);
+        save(executor.as_ref(), &prior, &guarded_snapshot).unwrap();
+        let committed = fs::read(&pending).unwrap();
+        assert!(admit_guarded_alias_history(&guarded.0, Some(&following)).is_ok());
+        assert!(admit_guarded_alias_history(&guarded.0, Some(&prior)).is_err());
+        assert_eq!(fs::read(&pending).unwrap(), committed);
     }
 
     #[test]
