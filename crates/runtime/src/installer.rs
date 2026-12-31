@@ -1887,6 +1887,20 @@ fn install_inner(
     // backups exist. Fence only the exact audited TrayPad predecessor, before
     // closing its process, creating a backup, or touching installed state.
     let legacy_fence = if legacy_fence_required {
+        // This version-bounded compatibility path permits the reviewed
+        // normal/hidden app lifecycle, not arbitrary passthrough arguments
+        // or user-provided execution/plugin/trust overrides.
+        if request.allow_untrusted
+            || !request.passthrough_arguments.is_empty()
+            || !request.approved_actions.is_empty()
+            || !request.approved_plugins.is_empty()
+            || request.hardware_secret.is_some()
+            || request.retained_evidence.is_some()
+        {
+            return Err(preparation_error(
+                "The exact TrayPad recovery fence does not support execution or trust overrides",
+            ));
+        }
         let prior = previous_receipt
             .as_ref()
             .ok_or_else(|| preparation_error("guarded predecessor missing"))?;

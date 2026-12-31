@@ -35,6 +35,17 @@ fn harmless_traypad_manifest(manifest: &PackageManifest, version: &str) -> bool 
         && manifest.package.main_executable.as_deref() == Some("TrayPad.exe")
         && manifest.install.default_scope == InstallScope::PerUser
         && manifest.install.default_dir == "{localappdata}/Programs/TrayPad"
+        && manifest.install.allow_path_edit
+        && manifest.install.allowed_roots.is_empty()
+        && manifest.install.min_windows.is_none()
+        && manifest.install.launch_after_install
+        && manifest.install.upgrade_close_window_class.as_deref() == Some("TrayPadWindow")
+        && manifest.install.upgrade_hidden_restart_flag.as_deref() == Some("--tray")
+        && manifest.install.keep_previous_versions == 0
+        && !manifest.telemetry.opt_in
+        && manifest.telemetry.local_only
+        && manifest.telemetry.crash_reports
+        && manifest.telemetry.retention_days == 30
         && manifest.security.require_payload_signature
         && manifest.security.trusted_public_keys.len() == 1
         && manifest
@@ -61,70 +72,26 @@ fn harmless_traypad_manifest(manifest: &PackageManifest, version: &str) -> bool 
             if target == "{app}/TrayPad.exe" && arguments.is_empty())
 }
 
-const SUCCESSOR_PAYLOAD: &str = "25dcae9457e9da79e1371b370201264303baaabcaa6023203153e50e6af7ec85";
-const LICENSE_HASH: &str = "1e14fe013d2915938dc3ffc78968e3b3e30e45a02cf8c18632bddc2fd4a50771";
+// Source-only projected bytes from the exact verified public 1.5.0
+// manifest, corrected 1.6.0 TOML, this compiler's only CLI manifest
+// normalization (payload SHA/size), and the exact already qualified EXE.
+// The independently built signed Setup must match these bytes/hash later;
+// no actual generated Setup has been claimed.
+const SUCCESSOR_MANIFEST: &str = "5f230330f97f5caad23fe30527aa29414e3d3931356eb86c6cf56c793e26e2d7";
+const SUCCESSOR_MANIFEST_BYTES: &[u8] = include_bytes!("traypad-1.6-pinned-manifest.json");
+const OVERLAY_KEY_ID: &str = "traypad-release";
 
 fn exact_fenced_successor(manifest: &PackageManifest) -> bool {
-    let file_matches = |name: &str, digest: &str, size: u64, executable: bool| {
-        manifest
-            .files
-            .iter()
-            .filter(|f| {
-                f.source.as_path() == Path::new(name)
-                    && f.destination == format!("{{app}}/{name}")
-                    && f.component.as_deref() == Some("core")
-                    && f.condition == appwrap_core::Condition::Always(true)
-                    && f.sha256
-                        .as_deref()
-                        .is_some_and(|hash| hash.eq_ignore_ascii_case(digest))
-                    && f.size == Some(size)
-                    && f.executable == executable
-                    && !f.overwrite
-            })
-            .count()
-            == 1
-    };
-    let shortcut_matches = |location: ShortcutLocation, name: &str, args: &str, enabled: bool| {
-        manifest
-            .install
-            .shortcuts
-            .iter()
-            .filter(|s| {
-                s.location == location
-                    && s.name == name
-                    && s.target == "{app}/TrayPad.exe"
-                    && s.arguments == args
-                    && s.working_dir.is_none()
-                    && s.icon.is_none()
-                    && s.condition == appwrap_core::Condition::Always(true)
-                    && s.default_enabled == enabled
-            })
-            .count()
-            == 1
-    };
     harmless_traypad_manifest(manifest, "1.6.0")
-        && matches!(manifest.install.shortcut_renames.as_slice(), [alias]
-            if alias.location == ShortcutLocation::Desktop && alias.previous_name == "TrayPad Desktop" && alias.name == "TrayPad")
-        && manifest.install.architectures.as_slice() == [appwrap_core::condition::Architecture::X64]
-        && manifest.install.webview2.is_none()
-        && manifest.components.len() == 1
-        && manifest.components[0].id == "core"
-        && manifest.components[0].required
-        && manifest.components[0].default
-        && manifest.components[0].condition == appwrap_core::Condition::Always(true)
-        && manifest.components[0].depends_on.is_empty()
-        && manifest.files.len() == 2
-        && file_matches("TrayPad.exe", SUCCESSOR_PAYLOAD, 506368, true)
-        && file_matches("LICENSE", LICENSE_HASH, 1090, false)
-        && manifest.install.shortcuts.len() == 3
-        && shortcut_matches(ShortcutLocation::Desktop, "TrayPad", "", true)
-        && shortcut_matches(ShortcutLocation::StartMenu, "TrayPad", "", true)
-        && shortcut_matches(
-            ShortcutLocation::Startup,
-            "Start TrayPad at login",
-            "--tray",
-            false,
-        )
+        && appwrap_core::integrity::sha256_hex(SUCCESSOR_MANIFEST_BYTES) == SUCCESSOR_MANIFEST
+        && serde_json::to_vec(manifest)
+            .is_ok_and(|actual| actual.as_slice() == SUCCESSOR_MANIFEST_BYTES)
+}
+
+fn exact_successor_overlay(overlay: &OverlayInfo) -> bool {
+    hex::encode(overlay.manifest_hash) == SUCCESSOR_MANIFEST
+        && hex::encode(overlay.public_key.as_bytes()) == PUBLISHER_PIN
+        && overlay.key_id == OVERLAY_KEY_ID
 }
 
 /// Old 1.16.4 ordinary install/progress/uninstall/rollback paths refuse the
@@ -147,10 +114,7 @@ pub(super) fn admit_history(
     let Err(strict_error) = strict else {
         return Ok(false);
     };
-    if resume
-        || !exact_fenced_successor(incoming)
-        || hex::encode(overlay.public_key.as_bytes()) != PUBLISHER_PIN
-    {
+    if resume || !exact_fenced_successor(incoming) || !exact_successor_overlay(overlay) {
         return Err(strict_error);
     }
     let Some(prior) = prior else {
@@ -193,6 +157,7 @@ pub(super) fn admit_history(
         || hex::encode(old_overlay.archive_hash) != PRIOR_ARCHIVE
         || hex::encode(old_overlay.manifest_hash) != PRIOR_MANIFEST
         || hex::encode(old_overlay.public_key.as_bytes()) != PUBLISHER_PIN
+        || old_overlay.key_id != OVERLAY_KEY_ID
         || !old.trusted
         || old_overlay.public_key != overlay.public_key
         || !old_overlay.verify_signature(&[*overlay.public_key.as_bytes()])?
@@ -305,6 +270,7 @@ impl Fence {
         let (locked_incoming, _, locked_overlay) = load_verified_installer(&incoming.path, &[])?;
         if !locked_incoming.trusted
             || !exact_fenced_successor(&locked_incoming.manifest)
+            || !exact_successor_overlay(&locked_overlay)
             || locked_overlay.signature_message() != overlay.signature_message()
             || locked_overlay.public_key != overlay.public_key
             || locked_overlay.signature != overlay.signature
@@ -516,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn distinct_marker_fences_old_paths_and_never_adopts_foreign_marker_or_crash_records() {
+    fn distinct_marker_records_refuse_successor_reentry_and_never_adopt_foreign_or_crash_records() {
         let paths = paths();
         let old = paths.state.join(FENCE_NAME);
         let companion = paths.state.join(RECORD_NAME);
@@ -545,6 +511,17 @@ mod tests {
         assert!(retained_install::reject_pending(&paths).is_err());
         assert!(crate::retained_directory::recovery::recorded_time(&old).is_err());
         assert!(FenceRecords::create(&paths, &state, marker()).is_err());
+        // A marker-only state is possible after interrupted ordered creation
+        // (old marker first) or ordered cleanup (old marker last). This test
+        // exercises the successor predicate, not an old-runtime invocation.
+        let companion_bytes = fs::read(&companion).unwrap();
+        fs::remove_file(&companion).unwrap();
+        assert!(retained_install::reject_pending(&paths).is_err());
+        assert!(FenceRecords::create(&paths, &state, marker()).is_err());
+        // Companion-only cannot naturally result from either ordered path.
+        // Simulate external tampering solely to prove successor refusal; the
+        // old 1.16.4 source does not recognize this companion-only fence.
+        fs::write(&companion, &companion_bytes).unwrap();
         fs::remove_file(&old).unwrap();
         assert!(reject_companion(&paths).is_err());
         assert!(FenceRecords::create(&paths, &state, marker()).is_err());
@@ -566,51 +543,19 @@ mod tests {
 
     #[test]
     fn fenced_successor_is_version_and_signature_bound_with_no_mutating_finish_actions() {
-        let mut manifest = PackageManifest::parse(
-            include_str!("../../../../ui/examples/minimal.toml"),
-            ManifestFormat::Toml,
+        let manifest = PackageManifest::parse(
+            std::str::from_utf8(SUCCESSOR_MANIFEST_BYTES).unwrap(),
+            ManifestFormat::Json,
         )
         .unwrap();
-        manifest.package.id = "traypad".into();
-        manifest.package.name = "TrayPad".into();
-        manifest.package.publisher = "Sean Shaffer".into();
-        manifest.package.version = Version::parse("1.6.0").unwrap();
-        manifest.package.main_executable = Some("TrayPad.exe".into());
-        manifest.install.default_scope = InstallScope::PerUser;
-        manifest.install.default_dir = "{localappdata}/Programs/TrayPad".into();
-        manifest.security.require_payload_signature = true;
-        manifest.security.trusted_public_keys = vec![PUBLISHER_PIN.into()];
-        manifest.install.finish = vec![FinishAction::Run {
-            target: "{app}/TrayPad.exe".into(),
-            arguments: vec![],
-            description: "Launch".into(),
-        }];
-        manifest.install.shortcut_renames = vec![appwrap_core::manifest::ShortcutRename {
-            location: ShortcutLocation::Desktop,
-            previous_name: "TrayPad Desktop".into(),
-            name: "TrayPad".into(),
-        }];
-        manifest.components.retain(|c| c.id == "core");
-        manifest.components[0].depends_on.clear();
-        manifest.files = [
-            ("TrayPad.exe", SUCCESSOR_PAYLOAD, 506368, true),
-            ("LICENSE", LICENSE_HASH, 1090, false),
-        ]
-        .into_iter()
-        .map(|(name, hash, size, executable)| {
-            serde_json::from_value(serde_json::json!({
-                "source":name, "destination":format!("{{app}}/{name}"),"component":"core",
-                "sha256":hash,"size":size,"executable":executable
-            }))
-            .unwrap()
-        })
-        .collect();
-        manifest.install.shortcuts = [
-            ("desktop","TrayPad","",true), ("start_menu","TrayPad","",true),
-            ("startup","Start TrayPad at login","--tray",false)
-        ].into_iter().map(|(loc,name,args,enabled)| serde_json::from_value(serde_json::json!({
-            "name":name,"target":"{app}/TrayPad.exe","location":loc,"arguments":args,"default_enabled":enabled
-        })).unwrap()).collect();
+        assert_eq!(
+            serde_json::to_vec(&manifest).unwrap().as_slice(),
+            SUCCESSOR_MANIFEST_BYTES
+        );
+        assert_eq!(
+            appwrap_core::integrity::sha256_hex(SUCCESSOR_MANIFEST_BYTES),
+            SUCCESSOR_MANIFEST
+        );
         assert!(exact_fenced_successor(&manifest));
         let mut wrong = manifest.clone();
         wrong.package.version = Version::parse("1.6.1").unwrap();
@@ -635,6 +580,33 @@ mod tests {
         assert!(!exact_fenced_successor(&wrong));
         let mut wrong = manifest.clone();
         wrong.install.shortcut_renames[0].previous_name = "Other".into();
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.telemetry.opt_in = true;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.telemetry.local_only = false;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.install.upgrade_close_window_class = None;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.install.upgrade_hidden_restart_flag = Some("--other".into());
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.install.launch_after_install = false;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.install.allow_path_edit = false;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.install.keep_previous_versions = 1;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.update.automatic_check = false;
+        assert!(!exact_fenced_successor(&wrong));
+        let mut wrong = manifest.clone();
+        wrong.theme.name = "other".into();
         assert!(!exact_fenced_successor(&wrong));
     }
 }
