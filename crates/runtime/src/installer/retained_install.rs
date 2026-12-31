@@ -8,6 +8,7 @@ fn pending_path(paths: &InstallPaths) -> PathBuf {
 }
 
 pub(super) fn reject_pending(paths: &InstallPaths) -> Result<()> {
+    super::legacy_alias_fence::reject_companion(paths)?;
     let path = pending_path(paths);
     transaction::validate_no_links(&path)?;
     match fs::symlink_metadata(&path) {
@@ -66,6 +67,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     if manifest.install.default_scope != InstallScope::PerUser
         || manifest.install.launch_after_install
         || !manifest.install.shortcuts.is_empty()
+        || !manifest.install.shortcut_renames.is_empty()
         || !manifest.registry.is_empty()
         || !manifest.associations.is_empty()
         || !manifest.environment.is_empty()
@@ -137,6 +139,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     }
 
     let _mutex = platform::acquire_instance_mutex(&package.id, false)?;
+    super::legacy_alias_fence::reject_companion(&paths)?;
     let state = HeldLocation::open_for_publish(&paths.state, true)?;
     let marker_path = pending_path(&paths);
     let resumable = inventory.len() == 1;
@@ -214,6 +217,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         rollback_available: false,
         license_accepted: true,
         shortcut_choices: None,
+        guarded_shortcut_identities: Default::default(),
     };
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
     if let Some((name, signed)) = inventory.first_key_value().filter(|_| resumable) {

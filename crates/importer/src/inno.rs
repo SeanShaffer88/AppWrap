@@ -1915,6 +1915,7 @@ impl Converter {
             architectures: self.architectures.clone(),
             min_windows: self.min_windows.clone(),
             shortcuts: self.shortcuts,
+            shortcut_renames: Vec::new(),
             launch_after_install: self.launch_after_install,
             finish: self.finish,
             webview2: None,

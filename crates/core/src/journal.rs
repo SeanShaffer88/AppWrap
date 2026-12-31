@@ -138,6 +138,18 @@ pub struct InstallReceipt {
     /// receipts have no reliable choice history and must not invent one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut_choices: Option<BTreeMap<String, bool>>,
+    /// Identity of a guarded shortcut (None records an explicit unowned/off
+    /// choice). A later installer must not infer ownership from its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub guarded_shortcut_identities: BTreeMap<String, Option<ShortcutFileIdentity>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ShortcutFileIdentity {
+    pub volume: u32,
+    pub index: u64,
+    pub sha256: String,
 }
 
 fn is_false(value: &bool) -> bool {

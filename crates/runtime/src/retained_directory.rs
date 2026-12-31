@@ -597,6 +597,35 @@ impl StateFile {
         self.0.file.sync_all().context(&self.0.path)
     }
 
+    /// Read this same create-new, exclusively held object back before
+    /// releasing a distinct guarded transaction marker.
+    pub(crate) fn attest(
+        &mut self,
+        expected: &[u8],
+    ) -> Result<appwrap_core::journal::ShortcutFileIdentity> {
+        use std::io::{Seek, SeekFrom};
+        let identity = HeldEntry::inspect(&self.0.file, EntryKind::CreatedFile, &self.0.path)?;
+        if Some(identity) != self.0.identity
+            || self.0.file.metadata().context(&self.0.path)?.len() != expected.len() as u64
+        {
+            return Err(refuse("the held state record identity or length differs"));
+        }
+        self.0.file.seek(SeekFrom::Start(0)).context(&self.0.path)?;
+        let mut actual = Vec::new();
+        (&mut self.0.file)
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut actual)
+            .context(&self.0.path)?;
+        if actual != expected {
+            return Err(refuse("the held state record bytes differ"));
+        }
+        Ok(appwrap_core::journal::ShortcutFileIdentity {
+            volume: identity.volume,
+            index: identity.index,
+            sha256: appwrap_core::integrity::sha256_hex(&actual),
+        })
+    }
+
     pub(crate) fn remove(self) -> Result<()> {
         remove_held_payload(&self.0)
     }

@@ -244,6 +244,7 @@ mod tests {
             rollback_available: false,
             license_accepted: true,
             shortcut_choices: None,
+            guarded_shortcut_identities: Default::default(),
         };
         let mut journal = InstallJournal::new(
             "demo",
