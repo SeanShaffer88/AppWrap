@@ -8,6 +8,7 @@ fn pending_path(paths: &InstallPaths) -> PathBuf {
 }
 
 pub(super) fn reject_pending(paths: &InstallPaths) -> Result<()> {
+    super::legacy_alias_fence::reject_companion(paths)?;
     let path = pending_path(paths);
     transaction::validate_no_links(&path)?;
     match fs::symlink_metadata(&path) {
@@ -138,6 +139,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     }
 
     let _mutex = platform::acquire_instance_mutex(&package.id, false)?;
+    super::legacy_alias_fence::reject_companion(&paths)?;
     let state = HeldLocation::open_for_publish(&paths.state, true)?;
     let marker_path = pending_path(&paths);
     let resumable = inventory.len() == 1;

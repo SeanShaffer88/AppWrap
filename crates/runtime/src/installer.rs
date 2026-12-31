@@ -37,6 +37,7 @@ use crate::transaction::{self, IntegrationSnapshot};
 use crate::{backup_metadata, install_journal, migration};
 
 mod interactive_uninstall;
+mod legacy_alias_fence;
 mod retained_install;
 mod uninstall_progress;
 pub use interactive_uninstall::{registered_user_uninstall_target, InteractiveUninstallTarget};
@@ -781,9 +782,12 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         false,
     )?;
     if !manifest.install.shortcut_renames.is_empty() {
-        backup_metadata::admit_guarded_alias_history(
-            &paths.rollback,
-            Some(&paths.version_backup(&receipt.version)),
+        legacy_alias_fence::admit_history(
+            &paths,
+            Some(&receipt),
+            manifest,
+            &incoming_overlay,
+            false,
         )?;
     }
     let old = &previous.manifest;
@@ -1595,16 +1599,18 @@ fn install_inner(
             None => native_receipt,
         }
     };
-    if !loaded.manifest.install.shortcut_renames.is_empty() && !dry_run {
-        let reserved = if request.resume {
-            None
-        } else {
-            previous_receipt
-                .as_ref()
-                .map(|prior| paths.version_backup(&prior.version))
-        };
-        backup_metadata::admit_guarded_alias_history(&paths.rollback, reserved.as_deref())?;
-    }
+    let legacy_fence_required = if !loaded.manifest.install.shortcut_renames.is_empty() && !dry_run
+    {
+        legacy_alias_fence::admit_history(
+            &paths,
+            previous_receipt.as_ref(),
+            &loaded.manifest,
+            &overlay,
+            request.resume,
+        )?
+    } else {
+        false
+    };
     if request.resume
         && !loaded.manifest.install.shortcut_renames.is_empty()
         && previous_receipt.is_some()
@@ -1877,6 +1883,27 @@ fn install_inner(
     if let Some(snapshot) = &resumed_snapshot {
         require_saved_alias_choices(snapshot, &guarded_effective, previous_receipt.is_none())?;
     }
+    // The older runtime can ignore a failed journal when ordinary historical
+    // backups exist. Fence only the exact audited TrayPad predecessor, before
+    // closing its process, creating a backup, or touching installed state.
+    let legacy_fence = if legacy_fence_required {
+        let prior = previous_receipt
+            .as_ref()
+            .ok_or_else(|| preparation_error("guarded predecessor missing"))?;
+        let bytes = native_receipt_bytes
+            .as_deref()
+            .ok_or_else(|| preparation_error("guarded predecessor receipt bytes missing"))?;
+        Some(legacy_alias_fence::Fence::create(
+            &paths,
+            prior,
+            &loaded,
+            &overlay,
+            &guarded_effective,
+            bytes,
+        )?)
+    } else {
+        None
+    };
     let previous_state = if let Some(expected) = progress {
         if backup_version.is_none() || dry_run {
             return Err(preparation_error(
@@ -1951,7 +1978,18 @@ fn install_inner(
                 executor.remove_dir_all(&backup)?;
             }
             if !loaded.manifest.install.shortcut_renames.is_empty() && !dry_run {
-                backup_metadata::admit_guarded_alias_history(&paths.rollback, Some(&backup))?;
+                if legacy_fence.is_some() {
+                    let prior = previous_receipt
+                        .as_ref()
+                        .ok_or_else(|| preparation_error("fenced predecessor missing"))?;
+                    backup_metadata::admit_fenced_traypad_history(
+                        &paths.rollback,
+                        Some(&backup),
+                        prior,
+                    )?;
+                } else {
+                    backup_metadata::admit_guarded_alias_history(&paths.rollback, Some(&backup))?;
+                }
             }
             if loaded.manifest.install.shortcut_renames.is_empty() {
                 backup_metadata::mark_pending(executor.as_ref(), &backup)?;
@@ -2168,6 +2206,7 @@ fn install_inner(
     write_json_atomic(executor.as_ref(), &paths.journal(), &journal)
         .map_err(|error| update_error_after_close(error, was_running))?;
     let mut completed_actions = Vec::new();
+    let mut fenced_commit_receipt = None;
     let mut receipt_committed = false;
     let mut migration_receipt_bytes = None;
     let mut installed_registration = None;
@@ -2375,6 +2414,9 @@ fn install_inner(
         journal.stage = JournalStage::Complete;
         journal.profile_path = Some(paths.state.join("profile.json"));
         write_json_atomic(executor.as_ref(), &paths.journal(), &journal)?;
+        if legacy_fence.is_some() {
+            fenced_commit_receipt = Some(serde_json::to_vec_pretty(&receipt)?);
+        }
         sink.emit(InstallEvent::StepCompleted {
             step: "receipt".into(),
         });
@@ -2514,6 +2556,14 @@ fn install_inner(
         });
     }
 
+    if let Some(fence) = legacy_fence {
+        let bytes = fenced_commit_receipt.as_deref()
+            .ok_or_else(|| preparation_error("The installed update completed but its guarded receipt proof is missing; recovery remains held"))?;
+        // Do not route a post-commit fence failure into automatic rollback.
+        // Both old and new paths remain held if terminal readback is uncertain.
+        fence.release(&paths, &loaded, &overlay, bytes, &plan, &reader, &guarded_effective)
+            .map_err(|error| Error::message(format!("The update completed, but its guarded recovery fence could not be released: {error}")))?;
+    }
     let mut summary = result.expect("checked result");
     if was_running {
         // The install is durably complete. A restart error does not report an

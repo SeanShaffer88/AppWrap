@@ -39,6 +39,24 @@ pub(crate) fn admit_guarded_alias_history(
     versions: &Path,
     reserved_new_backup: Option<&Path>,
 ) -> Result<()> {
+    admit_alias_history(versions, reserved_new_backup, None)
+}
+
+/// Called only after the exact published TrayPad predecessor is authenticated
+/// and the caller will hold its known older-runtime fence before mutation.
+pub(crate) fn admit_fenced_traypad_history(
+    versions: &Path,
+    reserved_new_backup: Option<&Path>,
+    current: &InstallReceipt,
+) -> Result<()> {
+    admit_alias_history(versions, reserved_new_backup, Some(current))
+}
+
+fn admit_alias_history(
+    versions: &Path,
+    reserved_new_backup: Option<&Path>,
+    fenced_prior: Option<&InstallReceipt>,
+) -> Result<()> {
     let refuse = || {
         Error::Validation(
         "Shortcut migration cannot safely preserve earlier ordinary or unverified rollback backups with this installed runtime. No backup was changed. Keep the existing installation until a compatible migration is available.".into())
@@ -109,10 +127,40 @@ pub(crate) fn admit_guarded_alias_history(
         // load requires schema 2 for guarded snapshots, refuses legacy
         // guarded fallback, and fails on missing/corrupted metadata.
         let snapshot = load(path).map_err(|_| refuse())?;
-        if !snapshot.guarded_alias_contract
-            || snapshot.guarded_alias_choices.is_empty()
-            || !snapshot.has_guarded_shortcuts()
-        {
+        if !snapshot.has_guarded_shortcuts() {
+            let current = fenced_prior.ok_or_else(refuse)?;
+            let state = versions.parent().ok_or_else(refuse)?;
+            load_predecessor_checked(path, |prior| {
+                let expected_path =
+                    versions.join(prior.version.to_string().replace(['+', '-'], "_"));
+                expected_path == *path
+                    && prior.version < current.version
+                    && prior.app_id == current.app_id
+                    && prior.scope == current.scope
+                    && prior.install_root == current.install_root
+                    && prior.name == current.name
+                    && prior.publisher == current.publisher
+                    && prior.uninstaller.parent() == Some(state)
+                    && prior
+                        .uninstaller
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with("uninstall-") && name.ends_with(".exe")
+                        })
+                    && snapshot.arp.as_ref().is_some_and(|saved| {
+                        saved.app_id == prior.app_id
+                            && saved.scope == prior.scope
+                            && saved.install_root == prior.install_root
+                            && saved.uninstaller == prior.uninstaller
+                            && crate::install_journal::same_recorded_version(
+                                &saved.version,
+                                &prior.version,
+                            )
+                    })
+            })
+            .map_err(|_| refuse())?;
+        } else if !snapshot.guarded_alias_contract || snapshot.guarded_alias_choices.is_empty() {
             return Err(refuse());
         }
         matched.insert(path.clone());
@@ -294,6 +342,13 @@ pub(crate) fn save_predecessor(
 
 /// The exact earlier receipt, only while its uninstaller is unchanged.
 pub(crate) fn load_predecessor(backup: &Path) -> Result<(InstallReceipt, Vec<u8>)> {
+    load_predecessor_checked(backup, |_| true)
+}
+
+pub(crate) fn load_predecessor_checked(
+    backup: &Path,
+    check: impl FnOnce(&InstallReceipt) -> bool,
+) -> Result<(InstallReceipt, Vec<u8>)> {
     let refusal = || {
         Error::Validation(
             "AppWrap cannot restore the earlier receipt and uninstaller for this backup. AppWrap did not start rollback."
@@ -305,6 +360,9 @@ pub(crate) fn load_predecessor(backup: &Path) -> Result<(InstallReceipt, Vec<u8>
     let bytes = fs::read(&path).map_err(|_| refusal())?;
     let saved: Predecessor = serde_json::from_slice(&bytes)?;
     let receipt: InstallReceipt = serde_json::from_slice(&saved.receipt)?;
+    if !check(&receipt) {
+        return Err(refusal());
+    }
     reject_linked_path(&receipt.uninstaller)?;
     if sha256_file(&receipt.uninstaller).map_err(|_| refusal())? != saved.uninstaller_sha256 {
         return Err(refusal());
@@ -354,6 +412,54 @@ mod tests {
             firewall: Vec::new(),
             arp: None,
         }
+    }
+
+    #[test]
+    fn fenced_history_only_admits_complete_matching_ordinary_predecessor_without_changes() {
+        let fixture = Fixture::new();
+        let executor = from_mode(ExecutionMode::Live);
+        let versions = fixture.0.join("Versions");
+        fs::create_dir(&versions).unwrap();
+        let backup = versions.join("1.4.1");
+        let reserved = versions.join("1.5.0");
+        fs::create_dir(&backup).unwrap();
+        let installer = fixture.0.join("uninstall-fixture.exe");
+        fs::write(&installer, b"synthetic prior installer").unwrap();
+        let root = fixture.0.join("TrayPad");
+        let mut prior: InstallReceipt=serde_json::from_value(serde_json::json!({
+            "schema_version":1,"app_id":"traypad","name":"TrayPad","version":"1.4.1","publisher":"Sean Shaffer",
+            "install_root":&root,"scope":"per-user","installed_at":1,"uninstaller":&installer,"estimated_size":1,
+            "component_ids":[],"rollback_available":false
+        })).unwrap();
+        fs::write(backup.join("owned.dat"), b"old content").unwrap();
+        let mut before = snapshot();
+        before.arp = Some(prior.clone());
+        let old_bytes = serde_json::to_vec_pretty(&prior).unwrap();
+        save(executor.as_ref(), &backup, &before).unwrap();
+        save_predecessor(executor.as_ref(), &backup, &old_bytes, &installer).unwrap();
+        let old_sidecar = metadata_dir(&backup).unwrap();
+        let saved_snapshot = fs::read(old_sidecar.join("snapshot.json")).unwrap();
+        let saved_predecessor = fs::read(old_sidecar.join("predecessor.json")).unwrap();
+        prior.version = appwrap_core::Version::parse("1.5.0").unwrap();
+        assert!(admit_guarded_alias_history(&versions, Some(&reserved)).is_err());
+        assert!(admit_fenced_traypad_history(&versions, Some(&reserved), &prior).is_ok());
+        let mut foreign = prior.clone();
+        foreign.install_root = fixture.0.join("Different");
+        assert!(admit_fenced_traypad_history(&versions, Some(&reserved), &foreign).is_err());
+        assert!(admit_fenced_traypad_history(&versions, Some(&backup), &prior).is_err());
+        assert!(!reserved.exists());
+        assert_eq!(
+            fs::read(old_sidecar.join("snapshot.json")).unwrap(),
+            saved_snapshot
+        );
+        assert_eq!(
+            fs::read(old_sidecar.join("predecessor.json")).unwrap(),
+            saved_predecessor
+        );
+        assert_eq!(fs::read(backup.join("owned.dat")).unwrap(), b"old content");
+        // A changed historical remover is not trusted merely by path.
+        fs::write(&installer, b"changed").unwrap();
+        assert!(admit_fenced_traypad_history(&versions, Some(&reserved), &prior).is_err());
     }
 
     #[test]
