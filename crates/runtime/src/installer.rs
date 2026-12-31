@@ -343,12 +343,10 @@ fn shortcut_alias_contract<'a>(
     };
     // Both versions must describe the same static installed command. A link
     // moved by handle keeps its exact bytes (including icon and arguments).
-    let stable_target = |v: &str| v.starts_with("{app}/") && !v[6..].contains(['{', '}']);
-    let stable_optional = |v: &Option<String>| {
-        v.as_deref()
-            .is_none_or(|s| s == "{app}" || stable_target(s))
-    };
-    if (current.is_some() && !already_migrated)
+    if old.package.id != next.package.id
+        || old.package.name != next.package.name
+        || old.package.publisher != next.package.publisher
+        || (current.is_some() && !already_migrated)
         || prior.location != new.location
         || prior.target != new.target
         || prior.arguments != new.arguments
@@ -356,9 +354,7 @@ fn shortcut_alias_contract<'a>(
         || prior.icon != new.icon
         || prior.condition != new.condition
         || prior.condition != appwrap_core::Condition::Always(true)
-        || !stable_target(&new.target)
-        || !stable_optional(&new.working_dir)
-        || !stable_optional(&new.icon)
+        || !appwrap_core::manifest::is_static_guarded_shortcut(new)
     {
         return Err(preparation_error(
             "shortcut alias does not preserve a single static signed command",
@@ -470,6 +466,92 @@ fn preserve_alias_choice(plan: &ShortcutAliasPlan, choices: &mut BTreeMap<String
     choices.remove(&plan.old_key);
     choices.insert(plan.new_key.clone(), plan.enabled);
 }
+// Only signed alias destination keys may enter the guarded choice record.
+fn alias_choices(
+    manifest: &PackageManifest,
+    choices: &BTreeMap<String, bool>,
+) -> Result<BTreeMap<String, bool>> {
+    manifest
+        .install
+        .shortcut_renames
+        .iter()
+        .map(|alias| {
+            let key = alias.key();
+            let enabled = choices
+                .get(&key)
+                .copied()
+                .ok_or_else(|| preparation_error("guarded shortcut choice missing"))?;
+            Ok((key, enabled))
+        })
+        .collect()
+}
+
+fn resolved_predecessor_alias_choices(
+    prior: &PackageManifest,
+    incoming: &PackageManifest,
+    receipt: &InstallReceipt,
+) -> Result<BTreeMap<String, bool>> {
+    let Some((old, new)) = shortcut_alias_contract(prior, incoming)? else {
+        return Ok(BTreeMap::new());
+    };
+    let enabled = receipt
+        .shortcut_choices
+        .as_ref()
+        .and_then(|choices| choices.get(&old.choice_key()))
+        .copied()
+        .ok_or_else(|| preparation_error("saved alias predecessor choice missing"))?;
+    Ok(BTreeMap::from([(new.choice_key(), enabled)]))
+}
+
+fn require_saved_alias_choices(
+    snapshot: &IntegrationSnapshot,
+    expected: &BTreeMap<String, bool>,
+    fresh: bool,
+) -> Result<()> {
+    if &snapshot.guarded_alias_choices != expected {
+        return Err(preparation_error(
+            "interrupted shortcut choices differ from the durable guarded transaction",
+        ));
+    }
+    let expected_creates = expected
+        .iter()
+        .filter(|(_, enabled)| fresh && **enabled)
+        .map(|(key, _)| key.clone())
+        .collect::<BTreeSet<_>>();
+    let mut actual = BTreeSet::new();
+    for row in &snapshot.shortcuts {
+        let key = row.definition.choice_key();
+        if row.guarded_create {
+            if !actual.insert(key.clone()) {
+                return Err(preparation_error(
+                    "saved guarded shortcut creation is duplicated",
+                ));
+            }
+        } else if expected
+            .keys()
+            .any(|expected_key| expected_key.eq_ignore_ascii_case(&key))
+        {
+            return Err(preparation_error(
+                "ordinary shortcut row overlaps the guarded destination",
+            ));
+        }
+    }
+    if actual != expected_creates {
+        return Err(preparation_error(
+            "saved guarded shortcut creation rows differ from the recorded choices",
+        ));
+    }
+    Ok(())
+}
+
+fn ordinary_shortcut_allowed(manifest: &PackageManifest, definition: &ShortcutDefinition) -> bool {
+    !manifest
+        .install
+        .shortcut_renames
+        .iter()
+        .any(|alias| alias.key().eq_ignore_ascii_case(&definition.choice_key()))
+}
+
 fn verify_saved_alias_snapshot(
     snapshot: &IntegrationSnapshot,
     incoming: &PackageManifest,
@@ -491,6 +573,18 @@ fn verify_saved_alias_snapshot(
     {
         return Err(preparation_error(
             "saved shortcut alias has no signed incoming contract",
+        ));
+    }
+    if snapshot.shortcuts.iter().any(|row| {
+        !row.guarded_create
+            && incoming.install.shortcut_renames.iter().any(|a| {
+                a.previous_key()
+                    .eq_ignore_ascii_case(&row.definition.choice_key())
+                    || a.key().eq_ignore_ascii_case(&row.definition.choice_key())
+            })
+    }) {
+        return Err(preparation_error(
+            "ordinary recovery row overlaps a guarded shortcut name",
         ));
     }
     for row in snapshot.shortcuts.iter().filter(|r| r.guarded_create) {
@@ -543,12 +637,15 @@ fn verify_saved_alias_snapshot(
                 "saved guarded shortcut has no matching predecessor contract",
             ));
         };
-        let enabled = receipt
-            .shortcut_choices
-            .as_ref()
-            .and_then(|c| c.get(&prior.choice_key()))
-            .copied()
-            .ok_or_else(|| preparation_error("saved alias predecessor choice missing"))?;
+        let expected_choices =
+            resolved_predecessor_alias_choices(&old.manifest, incoming, receipt)?;
+        require_saved_alias_choices(snapshot, &expected_choices, false)?;
+        let enabled = expected_choices[&next.choice_key()];
+        if prior.choice_key() == next.choice_key() {
+            // An already migrated predecessor must retain the exact owned
+            // identity (or exact disabled record), not just its new name.
+            verified_shortcut_alias(&old.manifest, incoming, receipt, &paths.root)?;
+        }
         let expected_rename = enabled && prior.choice_key() != next.choice_key();
         if snapshot.guarded_renames.len() != (if expected_rename { 1 } else { 0 }) {
             return Err(preparation_error(
@@ -568,10 +665,14 @@ fn verify_saved_alias_snapshot(
                 "saved migration unexpectedly contains a fresh shortcut creation",
             ));
         }
-    } else if !snapshot.guarded_renames.is_empty() {
-        return Err(preparation_error(
-            "fresh installation has a saved predecessor rename",
-        ));
+    } else {
+        if !snapshot.guarded_renames.is_empty() {
+            return Err(preparation_error(
+                "fresh installation has a saved predecessor rename",
+            ));
+        }
+        let recorded = alias_choices(incoming, &snapshot.guarded_alias_choices)?;
+        require_saved_alias_choices(snapshot, &recorded, true)?;
     }
     Ok(())
 }
@@ -1756,25 +1857,9 @@ fn install_inner(
     } else {
         BTreeSet::new()
     };
-    if request.resume && !loaded.manifest.install.shortcut_renames.is_empty() {
-        for alias in &loaded.manifest.install.shortcut_renames {
-            if let Some(old_choice) = previous_receipt
-                .as_ref()
-                .and_then(|r| r.shortcut_choices.as_ref())
-                .and_then(|c| c.get(&alias.previous_key()))
-            {
-                if before_effective.get(&alias.key()) != Some(old_choice)
-                    || (*old_choice
-                        && !shortcut_renames
-                            .iter()
-                            .any(|r| r.new.choice_key() == alias.key()))
-                {
-                    return Err(preparation_error(
-                        "interrupted shortcut rename does not match the prior recorded choice",
-                    ));
-                }
-            }
-        }
+    let guarded_effective = alias_choices(&loaded.manifest, &before_effective)?;
+    if let Some(snapshot) = &resumed_snapshot {
+        require_saved_alias_choices(snapshot, &guarded_effective, previous_receipt.is_none())?;
     }
     let previous_state = if let Some(expected) = progress {
         if backup_version.is_none() || dry_run {
@@ -1956,6 +2041,11 @@ fn install_inner(
     };
     let shortcut_choices =
         effective_shortcut_choices(&loaded.manifest, &chosen, remembered_choices);
+    if alias_choices(&loaded.manifest, &shortcut_choices)? != guarded_effective {
+        return Err(preparation_error(
+            "guarded shortcut choices changed after admission",
+        ));
+    }
     let mut shortcuts = selected_shortcuts(
         &loaded.manifest,
         &runtime_context.evaluation,
@@ -1964,9 +2054,8 @@ fn install_inner(
     // An owned rename keeps exact link bytes. Do not also create/overwrite
     // that path through the generic shortcut writer.
     shortcuts.retain(|shortcut| {
-        !guarded_choices
-            .get(&shortcut.choice_key())
-            .is_some_and(|id| id.is_some())
+        ordinary_shortcut_allowed(&loaded.manifest, shortcut)
+            || guarded_create_keys.contains(&shortcut.choice_key())
     });
     executor.set_step("integration");
     // Snapshot the Windows integrations before any of them are touched.
@@ -1987,6 +2076,7 @@ fn install_inner(
                 rename: &shortcut_renames,
                 guarded_create_keys: &guarded_create_keys,
                 alias_contract: !loaded.manifest.install.shortcut_renames.is_empty(),
+                alias_choices: &guarded_effective,
             },
             &paths.state.join("ShortcutBackup"),
             if legacy_registration.is_some() {
@@ -2092,7 +2182,10 @@ fn install_inner(
                     "guarded shortcut path differs from snapshot".into(),
                 ));
             }
-            if platform::guarded_shortcut_creation_complete(
+            if platform::verify_guarded_shortcut_command(
+                &paths.root,
+                &definition,
+                &loaded.manifest.package.version,
                 &path,
                 snapshot.shortcuts[i].created_identity.as_ref(),
             )? {
@@ -2119,12 +2212,7 @@ fn install_inner(
         }
         let ordinary_shortcuts = shortcuts
             .iter()
-            .filter(|s| {
-                !snapshot
-                    .shortcuts
-                    .iter()
-                    .any(|row| row.guarded_create && row.definition.choice_key() == s.choice_key())
-            })
+            .filter(|s| ordinary_shortcut_allowed(&loaded.manifest, s))
             .cloned()
             .collect::<Vec<_>>();
         apply_integrations(
@@ -2187,7 +2275,10 @@ fn install_inner(
                     .ok_or_else(|| {
                         preparation_error("guarded shortcut creation identity missing")
                     })?;
-                if !platform::guarded_shortcut_creation_complete(
+                if !platform::verify_guarded_shortcut_command(
+                    &paths.root,
+                    definition,
+                    &loaded.manifest.package.version,
                     &platform::shortcut_path(definition, scope)?,
                     Some(&identity),
                 )? {
@@ -2224,7 +2315,8 @@ fn install_inner(
             previous_version: previous_receipt
                 .as_ref()
                 .map(|receipt| receipt.version.clone()),
-            rollback_available: root_backup.is_some(),
+            rollback_available: root_backup.is_some()
+                && loaded.manifest.install.shortcut_renames.is_empty(),
             license_accepted: request.license_accepted
                 || !loaded.manifest.package.license.require_acceptance,
             shortcut_choices: Some(shortcut_choices.clone()),
@@ -2589,6 +2681,14 @@ fn apply_integrations(
     shortcuts: &[ShortcutDefinition],
     sink: &dyn EventSink,
 ) -> Result<()> {
+    if shortcuts
+        .iter()
+        .any(|s| !ordinary_shortcut_allowed(manifest, s))
+    {
+        return Err(preparation_error(
+            "guarded destination cannot use the ordinary shortcut writer",
+        ));
+    }
     for entry in manifest.registry.iter().filter(|entry| {
         entry.condition.evaluate(context)
             && entry
@@ -2972,6 +3072,27 @@ fn ensure_success(outcome: &ProcessOutcome, action: &str) -> Result<()> {
 /// success, and never destroys the backup: a partially failed recovery is
 /// journaled as `Failed` with a `RecoveryRecord` instead of `RolledBack`.
 ///
+/// Persist an enforceable nonterminal hold before any guarded reverse action.
+/// Earlier runtimes already reject a Failed/recovery journal.
+fn guarded_recovery_with_durable_hold(
+    paths: &InstallPaths,
+    root_backup: Option<&Path>,
+    journal: &mut InstallJournal,
+    executor: &dyn InstallerExecutor,
+    restore: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    journal.stage = JournalStage::Failed;
+    journal.recovery = Some(appwrap_core::journal::RecoveryRecord {
+        reason: "Guarded shortcut recovery must finish before the installation can be used.".into(),
+        backup_path: root_backup.map(Path::to_path_buf),
+        failed_steps: vec!["guarded shortcut recovery pending".into()],
+    });
+    write_json_atomic(executor, &paths.journal(), journal)?;
+    restore().map_err(|error| Error::message(format!(
+        "Guarded shortcut recovery is incomplete; files and recovery records were preserved: {error}"
+    )))
+}
+
 /// `restore_files` is false when the failure happened before the install
 /// root was modified (payload extraction only touches staging), so a
 /// healthy previous installation is left alone rather than pointlessly
@@ -2996,7 +3117,18 @@ fn rollback_after_failure(
         message: "Installation failed; rolling back".into(),
     });
     if let Some(snapshot) = snapshot {
-        if let Err(error) = snapshot.restore(executor) {
+        if snapshot.has_guarded_shortcuts() && !executor.mode().is_dry_run() {
+            let version = snapshot
+                .arp
+                .as_ref()
+                .map(|prior| prior.version.clone())
+                .unwrap_or_else(|| journal.version.clone());
+            guarded_recovery_with_durable_hold(paths, root_backup, journal, executor, || {
+                snapshot
+                    .verify_guarded_shortcut_restore(executor, &paths.root, &version)
+                    .and_then(|_| snapshot.restore(executor))
+            })?;
+        } else if let Err(error) = snapshot.restore(executor) {
             failed_steps.push(format!("restore Windows integrations: {error}"));
         }
     }
@@ -3493,6 +3625,12 @@ pub fn list_rollback_versions(
     current: &Version,
 ) -> Result<Vec<Version>> {
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
+    install_journal::reject_linked_path(&paths.receipt())?;
+    if policy::load_validated_receipt(&paths.receipt(), app_id, Some(current))?
+        .is_some_and(|receipt| !receipt.guarded_shortcut_identities.is_empty())
+    {
+        return Ok(Vec::new());
+    }
     let mut versions = Vec::new();
     if paths.rollback.exists() {
         for entry in fs::read_dir(&paths.rollback).context(&paths.rollback)? {
@@ -3511,6 +3649,16 @@ pub fn list_rollback_versions(
     versions.sort();
     versions.dedup();
     Ok(versions)
+}
+
+fn reject_guarded_explicit_rollback(
+    receipt: &InstallReceipt,
+    snapshot: &IntegrationSnapshot,
+) -> Result<()> {
+    if !receipt.guarded_shortcut_identities.is_empty() || snapshot.has_guarded_shortcuts() {
+        return Err(preparation_error("Explicit rollback is not supported for a guarded shortcut migration. The installed version and retained recovery backup were not changed."));
+    }
+    Ok(())
 }
 
 pub fn rollback_to(
@@ -3535,8 +3683,6 @@ pub fn rollback_to(
         ));
     }
     let paths = InstallPaths::resolve(scope, app_id, None, current)?;
-    // Backups are copied back into the install root; secure them first.
-    executor.secure_state(&paths)?;
     let _mutex = platform::acquire_instance_mutex(app_id, scope == InstallScope::PerMachine)?;
     retained_install::reject_pending(&paths)?;
     let source = paths.version_backup(target);
@@ -3556,12 +3702,9 @@ pub fn rollback_to(
     // Prove the metadata belongs to this backup before closing an app or
     // touching its files. Pending or invalid new metadata cannot fall back.
     let snapshot = backup_metadata::load(&source)?;
-    if !receipt.guarded_shortcut_identities.is_empty() && !snapshot.guarded_alias_contract {
-        return Err(preparation_error(
-            "guarded shortcut rollback requires the matching version-two recovery metadata",
-        ));
-    }
-    snapshot.verify_guarded_shortcut_restore(executor.as_ref())?;
+    reject_guarded_explicit_rollback(&receipt, &snapshot)?;
+    // Only ordinary rollback proceeds to state/security or application changes.
+    executor.secure_state(&paths)?;
     if receipt.scope != scope.label()
         || !snapshot.arp.as_ref().is_some_and(|prior| {
             prior.app_id == app_id
@@ -3592,33 +3735,7 @@ pub fn rollback_to(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let mut loaded = load_installer(&installer, &[])?;
-    if snapshot.has_guarded_shortcuts() {
-        let (registered, _, incoming_overlay) = load_verified_installer(&receipt.uninstaller, &[])?;
-        verify_registered_uninstaller(
-            &receipt.uninstaller,
-            &paths.state,
-            &receipt.uninstaller,
-            &incoming_overlay,
-        )?;
-        if registered.manifest.package.id != receipt.app_id
-            || registered.manifest.package.version != receipt.version
-            || registered.manifest.package.id != loaded.manifest.package.id
-            || registered.manifest.package.version != loaded.manifest.package.version
-        {
-            return Err(preparation_error(
-                "guarded rollback current installer identity differs",
-            ));
-        }
-        verify_saved_alias_snapshot(
-            &snapshot,
-            &registered.manifest,
-            &incoming_overlay,
-            Some(&prior),
-            &paths,
-        )?;
-        loaded = registered;
-    }
+    let loaded = load_installer(&installer, &[])?;
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
@@ -4637,6 +4754,110 @@ component = "optional"
         assert!(shortcut_alias_contract(&next, &wrong).is_err());
     }
     #[test]
+    fn alias_resume_binds_signed_actual_key_and_fresh_rows_without_ordinary_fallback() {
+        use appwrap_core::manifest::{ManifestFormat, ShortcutRename};
+        let mut old = PackageManifest::parse(
+            include_str!("../../../ui/examples/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        let old_link: ShortcutDefinition = serde_json::from_value(serde_json::json!({
+            "name":"TrayPad Desktop", "target":"{app}/App.exe","location":"desktop"
+        }))
+        .unwrap();
+        old.install.shortcuts = vec![old_link];
+        old.security.require_payload_signature = true;
+        let mut next = old.clone();
+        next.install.shortcuts[0].name = "TrayPad".into();
+        next.install.shortcut_renames = vec![ShortcutRename {
+            location: ShortcutLocation::Desktop,
+            previous_name: "TrayPad Desktop".into(),
+            name: "TrayPad".into(),
+        }];
+        let key = "desktop:TrayPad".to_string();
+        let mut receipt: InstallReceipt = serde_json::from_value(serde_json::json!({
+            "schema_version":1, "app_id":"fixture","name":"Fixture","version":"1.5.0",
+            "publisher":"Fixture","install_root":"fixture","scope":"per-user",
+            "installed_at":1,"uninstaller":"fixture.exe","estimated_size":1,"component_ids":[],
+            "rollback_available":false,"shortcut_choices":{}
+        }))
+        .unwrap();
+        let mut snapshot: IntegrationSnapshot = serde_json::from_value(serde_json::json!({
+            "registry":{},"environment":{},"associations":{},"shortcuts":[],
+            "guarded_alias_contract":true,"services":[],"firewall":[],"arp":null
+        }))
+        .unwrap();
+        for previous in [&old, &next] {
+            for enabled in [false, true] {
+                let actual_key = previous.install.shortcuts[0].choice_key();
+                // Contradictory legacy key must not override actual signed current key.
+                receipt.shortcut_choices = Some(BTreeMap::from([
+                    ("desktop:TrayPad Desktop".into(), !enabled),
+                    (key.clone(), !enabled),
+                    (actual_key.clone(), enabled),
+                ]));
+                let expected =
+                    resolved_predecessor_alias_choices(previous, &next, &receipt).unwrap();
+                assert_eq!(expected[&key], enabled);
+                snapshot.guarded_alias_choices = expected.clone();
+                assert!(require_saved_alias_choices(&snapshot, &expected, false).is_ok());
+                let changed = BTreeMap::from([(key.clone(), !enabled)]);
+                assert!(require_saved_alias_choices(&snapshot, &changed, false).is_err());
+                receipt
+                    .shortcut_choices
+                    .as_mut()
+                    .unwrap()
+                    .remove(&actual_key);
+                assert!(resolved_predecessor_alias_choices(previous, &next, &receipt).is_err());
+            }
+        }
+        for enabled in [false, true] {
+            let expected = BTreeMap::from([(key.clone(), enabled)]);
+            snapshot.guarded_alias_choices = expected.clone();
+            snapshot.shortcuts.clear();
+            let row = transaction::ShortcutSnapshot {
+                definition: next.install.shortcuts[0].clone(),
+                path: PathBuf::from("synthetic.lnk"),
+                backup: None,
+                guarded_remove: None,
+                guarded_create: true,
+                created_identity: None,
+            };
+            assert_eq!(
+                require_saved_alias_choices(&snapshot, &expected, true).is_ok(),
+                !enabled
+            );
+            snapshot.shortcuts.push(row.clone());
+            assert_eq!(
+                require_saved_alias_choices(&snapshot, &expected, true).is_ok(),
+                enabled
+            );
+            snapshot.shortcuts.push(row.clone());
+            assert!(require_saved_alias_choices(&snapshot, &expected, true).is_err());
+            snapshot.shortcuts.pop();
+            snapshot.shortcuts[0].guarded_create = false;
+            snapshot.shortcuts[0].definition.name = "traypad".into();
+            assert!(require_saved_alias_choices(&snapshot, &expected, true).is_err());
+        }
+        assert!(!ordinary_shortcut_allowed(
+            &next,
+            &next.install.shortcuts[0]
+        ));
+        let mut menu = next.install.shortcuts[0].clone();
+        menu.location = ShortcutLocation::StartMenu;
+        assert!(ordinary_shortcut_allowed(&next, &menu));
+        assert!(reject_guarded_explicit_rollback(&receipt, &snapshot).is_err());
+        for field in ["id", "name", "publisher"] {
+            let mut changed = next.clone();
+            match field {
+                "id" => changed.package.id = "different-app".into(),
+                "name" => changed.package.name = "Different app".into(),
+                _ => changed.package.publisher = "Different publisher".into(),
+            }
+            assert!(shortcut_alias_contract(&old, &changed).is_err(), "{field}");
+        }
+    }
+    #[test]
     fn disabled_alias_does_not_inspect_or_own_legacy_or_foreign_link() {
         use appwrap_core::manifest::{ManifestFormat, ShortcutRename};
         let mut old = PackageManifest::parse(
@@ -4757,6 +4978,78 @@ component = "optional"
         assert!(unknown.exists());
         fs::remove_file(unknown).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn guarded_recovery_refusal_is_durable_before_reverse_action_and_blocks_restart() {
+        let base = owned_fixture_directory("alias-recovery-hold");
+        let root = base.join("App");
+        let state = base.join("State");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&state).unwrap();
+        let paths = InstallPaths {
+            per_machine: false,
+            root: root.clone(),
+            staging: state.join("Staging"),
+            state: state.clone(),
+            rollback: state.join("Versions"),
+            logs: state.join("Logs"),
+        };
+        let previous = Version::parse("1.0.0").unwrap();
+        let current = Version::parse("2.0.0").unwrap();
+        let mut journal = InstallJournal::new(
+            "fixture",
+            current.clone(),
+            Some(previous),
+            root.clone(),
+            paths.staging.clone(),
+            state.join("integration-before.json"),
+        );
+        journal.stage = JournalStage::Complete;
+        let payload = root.join("owned.dat");
+        let receipt = paths.receipt();
+        let raced_old = base.join("Old.lnk");
+        fs::write(&payload, b"current payload").unwrap();
+        fs::write(&receipt, b"current receipt").unwrap();
+        let executor = from_mode(ExecutionMode::Live);
+        let result = guarded_recovery_with_durable_hold(
+            &paths,
+            None,
+            &mut journal,
+            executor.as_ref(),
+            || {
+                let durable: InstallJournal =
+                    serde_json::from_slice(&fs::read(paths.journal()).unwrap()).unwrap();
+                assert_eq!(durable.stage, JournalStage::Failed);
+                assert!(durable.recovery.is_some());
+                // Inject a foreign old link after the durable recovery hold.
+                fs::write(&raced_old, b"foreign old").unwrap();
+                Err(Error::Validation("foreign destination occupied".into()))
+            },
+        );
+        assert!(result.is_err());
+        let durable: InstallJournal =
+            serde_json::from_slice(&fs::read(paths.journal()).unwrap()).unwrap();
+        assert!(!terminal_journal_matches(&durable, "fixture", &paths));
+        assert!(install_journal::select_attempt(
+            Some(durable),
+            &paths,
+            None,
+            "fixture",
+            &current,
+            InstallScope::PerUser,
+            true
+        )
+        .is_err());
+        assert_eq!(fs::read(&payload).unwrap(), b"current payload");
+        assert_eq!(fs::read(&receipt).unwrap(), b"current receipt");
+        assert_eq!(fs::read(&raced_old).unwrap(), b"foreign old");
+        fs::remove_file(payload).unwrap();
+        fs::remove_file(receipt).unwrap();
+        fs::remove_file(raced_old).unwrap();
+        fs::remove_file(paths.journal()).unwrap();
+        fs::remove_dir(root).unwrap();
+        fs::remove_dir(state).unwrap();
+        fs::remove_dir(base).unwrap();
     }
     #[test]
     fn terminal_journal_reuse_requires_matching_owned_paths_and_no_recovery() {

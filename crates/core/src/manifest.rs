@@ -792,6 +792,21 @@ pub struct ShortcutRename {
     pub name: String,
 }
 
+/// Guarded shortcut commands must not depend on version/architecture tokens.
+pub fn is_static_guarded_shortcut(shortcut: &ShortcutDefinition) -> bool {
+    let stable_target = |v: &str| {
+        v.strip_prefix("{app}/")
+            .is_some_and(|tail| !tail.is_empty() && !tail.contains(['{', '}']))
+    };
+    let stable_optional = |v: &Option<String>| {
+        v.as_deref()
+            .is_none_or(|s| s == "{app}" || stable_target(s))
+    };
+    stable_target(&shortcut.target)
+        && stable_optional(&shortcut.working_dir)
+        && stable_optional(&shortcut.icon)
+}
+
 impl ShortcutRename {
     pub fn previous_key(&self) -> String {
         format!("{}:{}", self.location.choice_prefix(), self.previous_name)
@@ -1175,9 +1190,11 @@ impl PackageManifest {
             if matching.len() != 1
                 || matching[0].name != alias.name
                 || matching[0].condition != Condition::Always(true)
+                || !is_static_guarded_shortcut(matching[0])
             {
                 return Err(Error::Validation(
-                    "shortcut rename must identify one unconditional incoming shortcut".into(),
+                    "shortcut rename must identify one unconditional static incoming shortcut"
+                        .into(),
                 ));
             }
         }
@@ -1893,6 +1910,17 @@ component = "core"
         let mut invalid = m.clone();
         invalid.install.shortcuts[0].condition = Condition::Always(false);
         assert!(invalid.validate().is_err());
+        for field in ["target", "working_dir", "icon"] {
+            let mut invalid = m.clone();
+            match field {
+                "target" => invalid.install.shortcuts[0].target = "{app}/{version}/App.exe".into(),
+                "working_dir" => {
+                    invalid.install.shortcuts[0].working_dir = Some("{app}/{arch}".into())
+                }
+                _ => invalid.install.shortcuts[0].icon = Some("{app}/{version}/App.ico".into()),
+            }
+            assert!(invalid.validate().is_err(), "{field}");
+        }
     }
     #[test]
     fn rejects_duplicate_destinations() {

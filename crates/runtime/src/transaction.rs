@@ -27,6 +27,8 @@ pub struct IntegrationSnapshot {
     pub(crate) guarded_renames: Vec<platform::GuardedShortcutRename>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) guarded_alias_contract: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) guarded_alias_choices: BTreeMap<String, bool>,
     pub services: Vec<ServiceSnapshot>,
     pub firewall: Vec<FirewallSnapshot>,
     pub arp: Option<InstallReceipt>,
@@ -67,6 +69,7 @@ pub(crate) struct ShortcutChanges<'a> {
     pub rename: &'a [platform::GuardedShortcutRename],
     pub guarded_create_keys: &'a std::collections::BTreeSet<String>,
     pub alias_contract: bool,
+    pub alias_choices: &'a BTreeMap<String, bool>,
 }
 impl IntegrationSnapshot {
     pub(crate) fn capture(
@@ -228,6 +231,7 @@ impl IntegrationSnapshot {
             shortcuts: shortcut_snapshots,
             guarded_renames: shortcuts.rename.to_vec(),
             guarded_alias_contract: shortcuts.alias_contract,
+            guarded_alias_choices: shortcuts.alias_choices.clone(),
             services,
             firewall,
             arp,
@@ -245,18 +249,21 @@ impl IntegrationSnapshot {
 
     pub(crate) fn has_guarded_shortcuts(&self) -> bool {
         self.guarded_alias_contract
+            || !self.guarded_alias_choices.is_empty()
             || !self.guarded_renames.is_empty()
             || self.shortcuts.iter().any(|row| row.guarded_create)
     }
     pub(crate) fn verify_guarded_shortcut_restore(
         &self,
         executor: &dyn InstallerExecutor,
+        root: &Path,
+        version: &appwrap_core::Version,
     ) -> Result<()> {
         if executor.mode().is_dry_run() {
             return Ok(());
         }
         for rename in &self.guarded_renames {
-            rename.verify_restore()?;
+            rename.verify_signed_command(root, version)?;
         }
         for row in self
             .shortcuts
@@ -268,7 +275,13 @@ impl IntegrationSnapshot {
                     "Guarded create restore path differs".into(),
                 ));
             }
-            platform::guarded_shortcut_creation_complete(&row.path, row.created_identity.as_ref())?;
+            platform::verify_guarded_shortcut_command(
+                root,
+                &row.definition,
+                version,
+                &row.path,
+                row.created_identity.as_ref(),
+            )?;
         }
         Ok(())
     }
@@ -294,6 +307,22 @@ impl IntegrationSnapshot {
         Ok(())
     }
     pub fn restore(&self, executor: &dyn InstallerExecutor) -> Result<()> {
+        if !executor.mode().is_dry_run() {
+            for rename in &self.guarded_renames {
+                rename.restore()?;
+            }
+            for row in self.shortcuts.iter().filter(|row| row.guarded_create) {
+                if platform::shortcut_path(&row.definition, InstallScope::PerUser)? != row.path {
+                    return Err(Error::Integrity(
+                        "Guarded create rollback path differs".into(),
+                    ));
+                }
+                platform::restore_guarded_shortcut_create(
+                    &row.path,
+                    row.created_identity.as_ref(),
+                )?;
+            }
+        }
         let mut failures = Vec::new();
         let mut attempt = |step: &str, result: Result<()>| {
             if let Err(error) = result {
@@ -335,30 +364,11 @@ impl IntegrationSnapshot {
                 }),
             );
         }
-        if !executor.mode().is_dry_run() {
-            for rename in &self.guarded_renames {
-                attempt("restore renamed shortcut", rename.restore());
-            }
-        }
         for shortcut in &self.shortcuts {
-            let result = if shortcut.guarded_create {
-                if executor.mode().is_dry_run() {
-                    Ok(())
-                } else if platform::shortcut_path(&shortcut.definition, InstallScope::PerUser)
-                    .ok()
-                    .as_ref()
-                    != Some(&shortcut.path)
-                {
-                    Err(Error::Integrity(
-                        "Guarded create rollback path differs".into(),
-                    ))
-                } else {
-                    platform::restore_guarded_shortcut_create(
-                        &shortcut.path,
-                        shortcut.created_identity.as_ref(),
-                    )
-                }
-            } else if let Some(identity) = &shortcut.guarded_remove {
+            if shortcut.guarded_create {
+                continue;
+            }
+            let result = if let Some(identity) = &shortcut.guarded_remove {
                 match &shortcut.backup {
                     Some(backup) => {
                         platform::shortcut_path(&shortcut.definition, InstallScope::PerUser)

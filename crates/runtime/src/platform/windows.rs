@@ -744,6 +744,13 @@ fn create_shortcut_inner(
     ));
     fs::create_dir(&staging).context(&staging)?;
     let pending = staging.join("Pending.lnk");
+    let staging_hold = if guarded {
+        Some(crate::retained_directory::HeldLocation::open_for_publish(
+            &staging, true,
+        )?)
+    } else {
+        None
+    };
     let mut guarded_pending_identity = None;
     let result = (|| {
         let request = serde_json::json!({
@@ -782,11 +789,17 @@ fn create_shortcut_inner(
             ));
         }
         if let Some(publish) = before_publish.as_mut() {
-            let (_, identity, _) = locked_shortcut(&pending, false)?;
+            let hold = staging_hold
+                .as_ref()
+                .ok_or_else(|| Error::Integrity("guarded staging proof missing".into()))?;
+            hold.recheck()?;
+            let identity = guarded_pending_command(root, shortcut, version, &pending)?;
+            hold.recheck()?;
             guarded_pending_identity = Some(identity.clone());
             // Durable transaction records the exact staged identity before the
             // no-replace publish. Failure leaves foreign destination untouched.
             publish(&identity)?;
+            hold.recheck()?;
             publish_verified_shortcut(&pending, &path, &identity, false)?;
         } else {
             fs::rename(&pending, &path).context(&path)?;
@@ -803,6 +816,7 @@ fn create_shortcut_inner(
             let _ = remove_verified_shortcut(&pending, &identity);
         }
     }
+    drop(staging_hold);
     let _ = fs::remove_dir(&staging); // never recursively remove unknown files
                                       // Guarded failures preserve the exact staging directory for diagnosis.
     result
@@ -920,6 +934,10 @@ fn plan_owned_shortcut_at(
     if shortcut_metadata(&path)?.is_none() {
         return Ok(None);
     }
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::Validation("shortcut parent missing".into()))?;
+    let held_parent = crate::retained_directory::HeldLocation::open_for_publish(parent, true)?;
     let (held, identity, bytes) = locked_shortcut(&path, false)?;
     let target = resolve_target(root, &shortcut.target, version, architecture())?;
     let working = shortcut
@@ -946,6 +964,7 @@ fn plan_owned_shortcut_at(
     )?;
     // Retain the original read handle through COM inspection. The mutation
     // will separately acquire the same file object by identity and digest.
+    held_parent.recheck()?;
     drop(held);
     if !result.status.success() {
         return Err(Error::Validation(format!(
@@ -1288,6 +1307,40 @@ pub(crate) fn require_shortcut_absent(
         ));
     }
     Ok(())
+}
+
+fn guarded_pending_command(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    version: &Version,
+    pending: &Path,
+) -> Result<ShortcutIdentity> {
+    plan_owned_shortcut_at(root, shortcut, version, pending.to_path_buf())?
+        .map(|owned| owned.identity)
+        .ok_or_else(|| {
+            Error::Validation(
+                "Pending shortcut does not match the full signed command; it was preserved".into(),
+            )
+        })
+}
+
+pub(crate) fn verify_guarded_shortcut_command(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    version: &Version,
+    path: &Path,
+    identity: Option<&ShortcutIdentity>,
+) -> Result<bool> {
+    if !guarded_shortcut_creation_complete(path, identity)? {
+        return Ok(false);
+    }
+    let actual = guarded_pending_command(root, shortcut, version, path)?;
+    if identity != Some(&actual) {
+        return Err(Error::Integrity(
+            "Guarded shortcut identity changed during signed command proof".into(),
+        ));
+    }
+    Ok(true)
 }
 
 pub(crate) fn guarded_shortcut_creation_complete(
@@ -3129,11 +3182,33 @@ mod tests {
         let plan = plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
             .unwrap()
             .expect("exact owned link");
+        assert_eq!(
+            guarded_pending_command(&directory, &definition, &version, &link).unwrap(),
+            plan.identity
+        );
+        assert!(verify_guarded_shortcut_command(
+            &directory,
+            &definition,
+            &version,
+            &link,
+            Some(&plan.identity)
+        )
+        .unwrap());
+
         fs::write(&backup, &plan.bytes).unwrap();
         // Replace the verified file with a genuine same-name foreign link.
         fs::remove_file(&link).unwrap();
         create(&link, &other, "--tray");
         let foreign_bytes = fs::read(&link).unwrap();
+        assert!(guarded_pending_command(&directory, &definition, &version, &link).is_err());
+        assert!(verify_guarded_shortcut_command(
+            &directory,
+            &definition,
+            &version,
+            &link,
+            Some(&plan.identity)
+        )
+        .is_err());
         assert!(remove_verified_shortcut(&link, &plan.identity).is_err());
         assert!(
             plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
@@ -3146,6 +3221,7 @@ mod tests {
         fs::remove_file(&link).unwrap();
         create(&link, &app, "--customized");
         let customized_bytes = fs::read(&link).unwrap();
+        assert!(guarded_pending_command(&directory, &definition, &version, &link).is_err());
         assert!(
             plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
                 .unwrap()

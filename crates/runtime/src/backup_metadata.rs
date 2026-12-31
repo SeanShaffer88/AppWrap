@@ -204,6 +204,7 @@ mod tests {
             shortcuts: Vec::new(),
             guarded_renames: Vec::new(),
             guarded_alias_contract: false,
+            guarded_alias_choices: std::collections::BTreeMap::new(),
             services: Vec::new(),
             firewall: Vec::new(),
             arp: None,
