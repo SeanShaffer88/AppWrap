@@ -687,13 +687,15 @@ pub(crate) fn create_guarded_shortcut(
     create_shortcut_inner(root, shortcut, scope, version, arch, Some(before_publish))
 }
 
+type ShortcutPublishHook<'a> = dyn FnMut(&ShortcutIdentity) -> Result<()> + 'a;
+
 fn create_shortcut_inner(
     root: &Path,
     shortcut: &ShortcutDefinition,
     scope: InstallScope,
     version: &Version,
     arch: Architecture,
-    mut before_publish: Option<&mut dyn FnMut(&ShortcutIdentity) -> Result<()>>,
+    mut before_publish: Option<&mut ShortcutPublishHook<'_>>,
 ) -> Result<PathBuf> {
     let guarded = before_publish.is_some();
     // Only the live writer resolves the executable. Before extraction and

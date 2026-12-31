@@ -234,6 +234,17 @@ impl FenceRecords {
     }
 }
 
+/// Inputs from the completed, guarded install transaction; all are required
+/// before either recovery fence may be released.
+pub(super) struct CompletedInstallProof<'a> {
+    pub(super) incoming: &'a LoadedInstaller,
+    pub(super) overlay: &'a OverlayInfo,
+    pub(super) expected_receipt_bytes: &'a [u8],
+    pub(super) plan: &'a InstallPlan,
+    pub(super) reader: &'a ArchiveReader,
+    pub(super) expected_choices: &'a BTreeMap<String, bool>,
+}
+
 pub(super) struct Fence {
     state: HeldLocation,
     prior_uninstaller: HeldLocation,
@@ -328,13 +339,16 @@ impl Fence {
     pub(super) fn release(
         mut self,
         paths: &InstallPaths,
-        incoming: &LoadedInstaller,
-        overlay: &OverlayInfo,
-        expected_receipt_bytes: &[u8],
-        plan: &InstallPlan,
-        reader: &ArchiveReader,
-        expected_choices: &BTreeMap<String, bool>,
+        proof: CompletedInstallProof<'_>,
     ) -> Result<()> {
+        let CompletedInstallProof {
+            incoming,
+            overlay,
+            expected_receipt_bytes,
+            plan,
+            reader,
+            expected_choices,
+        } = proof;
         self.state.recheck()?;
         self.records.attest()?;
         self.prior_uninstaller.recheck()?;

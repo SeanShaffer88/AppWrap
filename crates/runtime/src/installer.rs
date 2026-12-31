@@ -1774,7 +1774,7 @@ fn install_inner(
                 if explicit
                     .get(&plan.new_key)
                     .is_some_and(|v| *v != plan.enabled)
-                    || (plan.old_key != plan.new_key && explicit.get(&plan.old_key).is_some())
+                    || (plan.old_key != plan.new_key && explicit.contains_key(&plan.old_key))
                 {
                     return Err(preparation_error("complete the shortcut rename with its prior choice before changing that choice"));
                 }
@@ -2575,7 +2575,14 @@ fn install_inner(
             .ok_or_else(|| preparation_error("The installed update completed but its guarded receipt proof is missing; recovery remains held"))?;
         // Do not route a post-commit fence failure into automatic rollback.
         // Both old and new paths remain held if terminal readback is uncertain.
-        fence.release(&paths, &loaded, &overlay, bytes, &plan, &reader, &guarded_effective)
+        fence.release(&paths, legacy_alias_fence::CompletedInstallProof {
+            incoming: &loaded,
+            overlay: &overlay,
+            expected_receipt_bytes: bytes,
+            plan: &plan,
+            reader: &reader,
+            expected_choices: &guarded_effective,
+        })
             .map_err(|error| Error::message(format!("The update completed, but its guarded recovery fence could not be released: {error}")))?;
     }
     let mut summary = result.expect("checked result");
