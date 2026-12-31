@@ -173,6 +173,8 @@ struct ProgressUpgrade {
     previous_main: Option<String>,
     close_window_class: Option<String>,
     hidden_restart_flag: Option<String>,
+    shortcut_rename: Option<platform::GuardedShortcutRename>,
+    guarded_choice: Option<(String, Option<platform::ShortcutIdentity>)>,
 }
 
 fn previous_supports_hidden_restart(old: &PackageManifest, flag: &str) -> bool {
@@ -278,6 +280,301 @@ fn preparation_error(reason: &str) -> Error {
 /// Read-only discovery. The old registered package—not the incoming manifest's
 /// self-declared list—is the continuity anchor. This proves same-key lineage,
 /// not an independent certificate or a verified real-world publisher name.
+/// One explicit migration of a previously signed current-user shortcut. An
+/// already-migrated signed predecessor may retain the same alias declaration.
+struct ShortcutAliasPlan {
+    old_key: String,
+    new_key: String,
+    enabled: bool,
+    rename: Option<platform::GuardedShortcutRename>,
+    identity: Option<platform::ShortcutIdentity>,
+}
+
+fn shortcut_alias_contract<'a>(
+    old: &'a PackageManifest,
+    next: &'a PackageManifest,
+) -> Result<Option<(&'a ShortcutDefinition, &'a ShortcutDefinition)>> {
+    let Some(alias) = next.install.shortcut_renames.first() else {
+        return Ok(None);
+    };
+    let new = next
+        .install
+        .shortcuts
+        .iter()
+        .find(|s| s.choice_key() == alias.key())
+        .ok_or_else(|| preparation_error("shortcut alias destination definition is missing"))?;
+    let prior = old
+        .install
+        .shortcuts
+        .iter()
+        .find(|s| s.choice_key() == alias.previous_key());
+    let current = old
+        .install
+        .shortcuts
+        .iter()
+        .find(|s| s.choice_key() == alias.key());
+    if old
+        .install
+        .shortcuts
+        .iter()
+        .filter(|s| s.choice_key().eq_ignore_ascii_case(&alias.previous_key()))
+        .count()
+        != (if prior.is_some() { 1 } else { 0 })
+        || old
+            .install
+            .shortcuts
+            .iter()
+            .filter(|s| s.choice_key().eq_ignore_ascii_case(&alias.key()))
+            .count()
+            != (if current.is_some() { 1 } else { 0 })
+    {
+        return Err(preparation_error(
+            "the signed predecessor has ambiguous shortcut definitions",
+        ));
+    }
+    let already_migrated =
+        prior.is_none() && current.is_some() && old.install.shortcut_renames.contains(alias);
+    let prior = if already_migrated {
+        current.unwrap()
+    } else {
+        prior.ok_or_else(|| {
+            preparation_error("shortcut alias source is not in the verified predecessor")
+        })?
+    };
+    // Both versions must describe the same static installed command. A link
+    // moved by handle keeps its exact bytes (including icon and arguments).
+    let stable_target = |v: &str| v.starts_with("{app}/") && !v[6..].contains(['{', '}']);
+    let stable_optional = |v: &Option<String>| {
+        v.as_deref()
+            .is_none_or(|s| s == "{app}" || stable_target(s))
+    };
+    if (current.is_some() && !already_migrated)
+        || prior.location != new.location
+        || prior.target != new.target
+        || prior.arguments != new.arguments
+        || prior.working_dir != new.working_dir
+        || prior.icon != new.icon
+        || prior.condition != new.condition
+        || prior.condition != appwrap_core::Condition::Always(true)
+        || !stable_target(&new.target)
+        || !stable_optional(&new.working_dir)
+        || !stable_optional(&new.icon)
+    {
+        return Err(preparation_error(
+            "shortcut alias does not preserve a single static signed command",
+        ));
+    }
+    Ok(Some((prior, new)))
+}
+
+fn verified_shortcut_alias(
+    old: &PackageManifest,
+    next: &PackageManifest,
+    receipt: &InstallReceipt,
+    root: &Path,
+) -> Result<Option<ShortcutAliasPlan>> {
+    let Some((prior, new)) = shortcut_alias_contract(old, next)? else {
+        return Ok(None);
+    };
+    if receipt.scope != "per-user"
+        || !old.security.require_payload_signature
+        || !next.security.require_payload_signature
+    {
+        return Err(preparation_error(
+            "shortcut alias requires signed current-user ownership",
+        ));
+    }
+    let old_key = prior.choice_key();
+    let new_key = new.choice_key();
+    let enabled = receipt
+        .shortcut_choices
+        .as_ref()
+        .and_then(|choices| choices.get(&old_key))
+        .copied()
+        .ok_or_else(|| preparation_error("shortcut alias predecessor choice is not recorded"))?;
+    // A recorded false choice never authorizes reading/removing a subsequently
+    // created foreign link. No new Desktop integration is requested either.
+    let (rename, identity) = if old_key == new_key {
+        let prior_identity = receipt
+            .guarded_shortcut_identities
+            .get(&old_key)
+            .ok_or_else(|| {
+                preparation_error(
+                    "the already migrated shortcut lacks its recorded ownership identity",
+                )
+            })?;
+        if enabled {
+            let identity = prior_identity.as_ref().ok_or_else(|| {
+                preparation_error("the existing enabled guarded shortcut has no owned identity")
+            })?;
+            let owned = platform::plan_owned_shortcut_removal(root, prior, &receipt.version)?
+                .ok_or_else(|| {
+                    preparation_error("the already migrated shortcut is absent or changed")
+                })?;
+            if owned.identity != *identity {
+                return Err(preparation_error(
+                    "the already migrated shortcut was replaced",
+                ));
+            }
+            (None, Some(identity.clone()))
+        } else {
+            if prior_identity.is_some() {
+                return Err(preparation_error(
+                    "disabled guarded shortcut has an unexpected identity",
+                ));
+            }
+            (None, None)
+        }
+    } else if enabled {
+        let plan = platform::GuardedShortcutRename::plan(root, prior, new, &receipt.version)?;
+        let identity = plan.identity.clone();
+        (Some(plan), Some(identity))
+    } else {
+        (None, None)
+    };
+    Ok(Some(ShortcutAliasPlan {
+        old_key,
+        new_key,
+        enabled,
+        rename,
+        identity,
+    }))
+}
+
+fn guarded_uninstall_identity<'a>(
+    receipt: &'a InstallReceipt,
+    key: &str,
+) -> Result<Option<&'a platform::ShortcutIdentity>> {
+    let enabled = receipt
+        .shortcut_choices
+        .as_ref()
+        .and_then(|c| c.get(key))
+        .copied()
+        .ok_or_else(|| {
+            preparation_error("alias shortcut selection cannot be proved for uninstall")
+        })?;
+    let recorded = receipt
+        .guarded_shortcut_identities
+        .get(key)
+        .ok_or_else(|| preparation_error("alias shortcut ownership record missing"))?;
+    match (enabled, recorded.as_ref()) {
+        (true, Some(identity)) => Ok(Some(identity)),
+        (false, None) => Ok(None),
+        _ => Err(preparation_error(
+            "alias shortcut selection and ownership record disagree",
+        )),
+    }
+}
+
+fn preserve_alias_choice(plan: &ShortcutAliasPlan, choices: &mut BTreeMap<String, bool>) {
+    choices.remove(&plan.old_key);
+    choices.insert(plan.new_key.clone(), plan.enabled);
+}
+fn verify_saved_alias_snapshot(
+    snapshot: &IntegrationSnapshot,
+    incoming: &PackageManifest,
+    incoming_overlay: &OverlayInfo,
+    previous: Option<&InstallReceipt>,
+    paths: &InstallPaths,
+) -> Result<()> {
+    if !snapshot.has_guarded_shortcuts() {
+        if !incoming.install.shortcut_renames.is_empty() {
+            return Err(preparation_error(
+                "alias-bearing resume or rollback requires a guarded snapshot",
+            ));
+        }
+        return Ok(());
+    }
+    if incoming.install.shortcut_renames.is_empty()
+        || !snapshot.guarded_alias_contract
+        || !incoming.security.require_payload_signature
+    {
+        return Err(preparation_error(
+            "saved shortcut alias has no signed incoming contract",
+        ));
+    }
+    for row in snapshot.shortcuts.iter().filter(|r| r.guarded_create) {
+        if !incoming
+            .install
+            .shortcut_renames
+            .iter()
+            .any(|a| a.key() == row.definition.choice_key())
+            || !incoming.install.shortcuts.contains(&row.definition)
+            || platform::shortcut_path(&row.definition, InstallScope::PerUser)? != row.path
+            || row.backup.is_some()
+            || row.guarded_remove.is_some()
+        {
+            return Err(preparation_error(
+                "saved guarded shortcut creation is outside the signed contract",
+            ));
+        }
+    }
+    if let Some(receipt) = previous {
+        if receipt.scope != "per-user"
+            || receipt.install_root != paths.root
+            || receipt.uninstaller.parent() != Some(paths.state.as_path())
+        {
+            return Err(preparation_error(
+                "saved alias predecessor scope/root changed",
+            ));
+        }
+        let (old, _, prior_overlay) = load_verified_installer(&receipt.uninstaller, &[])?;
+        verify_registered_uninstaller(
+            &receipt.uninstaller,
+            &paths.state,
+            &receipt.uninstaller,
+            &prior_overlay,
+        )?;
+        if prior_overlay.public_key != incoming_overlay.public_key
+            || old.manifest.package.id != incoming.package.id
+            || old.manifest.package.name != incoming.package.name
+            || old.manifest.package.publisher != incoming.package.publisher
+            || !install_journal::same_recorded_version(
+                &old.manifest.package.version,
+                &receipt.version,
+            )
+        {
+            return Err(preparation_error(
+                "saved alias predecessor signer or application changed",
+            ));
+        }
+        let Some((prior, next)) = shortcut_alias_contract(&old.manifest, incoming)? else {
+            return Err(preparation_error(
+                "saved guarded shortcut has no matching predecessor contract",
+            ));
+        };
+        let enabled = receipt
+            .shortcut_choices
+            .as_ref()
+            .and_then(|c| c.get(&prior.choice_key()))
+            .copied()
+            .ok_or_else(|| preparation_error("saved alias predecessor choice missing"))?;
+        let expected_rename = enabled && prior.choice_key() != next.choice_key();
+        if snapshot.guarded_renames.len() != (if expected_rename { 1 } else { 0 }) {
+            return Err(preparation_error(
+                "saved guarded rename count differs from previous choice",
+            ));
+        }
+        for rename in &snapshot.guarded_renames {
+            if &rename.old != prior || &rename.new != next {
+                return Err(preparation_error(
+                    "saved guarded rename definitions differ from signed packages",
+                ));
+            }
+            rename.verify_signed_command(&paths.root, &receipt.version)?;
+        }
+        if snapshot.shortcuts.iter().any(|row| row.guarded_create) {
+            return Err(preparation_error(
+                "saved migration unexpectedly contains a fresh shortcut creation",
+            ));
+        }
+    } else if !snapshot.guarded_renames.is_empty() {
+        return Err(preparation_error(
+            "fresh installation has a saved predecessor rename",
+        ));
+    }
+    Ok(())
+}
 fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>> {
     let (incoming, mut incoming_reader, incoming_overlay) =
         load_verified_installer(installer, &[])?;
@@ -472,8 +769,15 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
     }
     // Resolve actual previous links even for receipts written before preference
     // recording. A different target or arguments must never be overwritten.
+    let alias = verified_shortcut_alias(old, manifest, &receipt, &paths.root)?;
     let mut previous_choices = BTreeMap::new();
     for shortcut in &old.install.shortcuts {
+        if alias
+            .as_ref()
+            .is_some_and(|p| p.old_key == shortcut.choice_key())
+        {
+            continue;
+        }
         let actual = platform::installed_shortcut_choice(&paths.root, shortcut, &receipt.version)?;
         let key = shortcut.choice_key();
         let remembered = receipt
@@ -504,6 +808,9 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
             }
         }
         previous_choices.insert(key, actual);
+    }
+    if let Some(plan) = &alias {
+        preserve_alias_choice(plan, &mut previous_choices);
     }
     // Previously absent definitions are never silently enabled. If an existing
     // shortcut is no longer declared, keep this narrow update manual rather than
@@ -587,6 +894,10 @@ fn prepare_progress_upgrade(installer: &Path) -> Result<Option<ProgressUpgrade>>
         previous_main,
         close_window_class: manifest.install.upgrade_close_window_class.clone(),
         hidden_restart_flag,
+        guarded_choice: alias
+            .as_ref()
+            .map(|p| (p.new_key.clone(), p.identity.clone())),
+        shortcut_rename: alias.and_then(|p| p.rename),
     }))
 }
 
@@ -674,8 +985,25 @@ fn previous_install_preferences(installer: &Path) -> Result<Option<PreviousInsta
         InstallScope::PerUser,
         false,
     )?;
+    let alias = if manifest.install.shortcut_renames.is_empty() {
+        None
+    } else {
+        let (_, _, incoming_overlay) = load_verified_installer(installer, &[])?;
+        if incoming_overlay.public_key != overlay.public_key {
+            return Err(preparation_error(
+                "shortcut rename cannot change the verified predecessor signer",
+            ));
+        }
+        verified_shortcut_alias(&previous.manifest, manifest, &receipt, &paths.root)?
+    };
     let mut observed = BTreeMap::new();
     for row in &previous.manifest.install.shortcuts {
+        if alias
+            .as_ref()
+            .is_some_and(|p| p.old_key == row.choice_key())
+        {
+            continue;
+        }
         // Preserve independent known choices even if one link cannot be read
         // or belongs to another app. Unknown legacy choices remain opt-in.
         observed.insert(
@@ -692,6 +1020,9 @@ fn previous_install_preferences(installer: &Path) -> Result<Option<PreviousInsta
     }
     if let Some(proof) = root_case {
         proof.recheck()?;
+    }
+    if let Some(plan) = &alias {
+        preserve_alias_choice(plan, &mut observed);
     }
     let shortcuts = effective_shortcut_choices(manifest, &BTreeMap::new(), Some(&observed));
     let selected = receipt.component_ids.into_iter().collect::<BTreeSet<_>>();
@@ -943,6 +1274,25 @@ fn install_inner(
             .ok_or_else(|| Error::message("the default installation directory is unavailable"))?,
     );
     let elevated = platform::is_elevated();
+    if !loaded.manifest.install.shortcut_renames.is_empty() {
+        if scope != InstallScope::PerUser
+            || migration_adoption.is_some()
+            || (!dry_run && platform::is_elevated())
+        {
+            return Err(preparation_error(
+                "shortcut rename requires an ordinary signed current-user install",
+            ));
+        }
+        for alias in &loaded.manifest.install.shortcut_renames {
+            if request.shortcuts.contains_key(&alias.name)
+                || request.shortcuts.contains_key(&alias.previous_name)
+            {
+                return Err(preparation_error(
+                    "use location-qualified shortcut choice keys for an aliased name",
+                ));
+            }
+        }
+    }
     if scope == InstallScope::PerMachine && !elevated {
         return Err(Error::ElevationRequired);
     }
@@ -983,6 +1333,8 @@ fn install_inner(
             || current.previous_main != expected.previous_main
             || current.close_window_class != expected.close_window_class
             || current.hidden_restart_flag != expected.hidden_restart_flag
+            || current.shortcut_rename != expected.shortcut_rename
+            || current.guarded_choice != expected.guarded_choice
         {
             return Err(preparation_error(
                 "the previous installation changed after discovery",
@@ -1136,9 +1488,86 @@ fn install_inner(
             None => native_receipt,
         }
     };
+    if request.resume
+        && !loaded.manifest.install.shortcut_renames.is_empty()
+        && previous_receipt.is_some()
+    {
+        // A resume may carry the durable rename snapshot. Never reconstruct
+        // a true migration from names alone after the old payload was moved.
+        if resumed_snapshot.is_none() {
+            return Err(preparation_error(
+                "shortcut rename resume needs its durable integration snapshot",
+            ));
+        }
+    }
+    if let Some(prior) = &previous_receipt {
+        // Older runtimes cannot safely reinterpret a guarded ownership record.
+        // Require the same signed alias declaration on subsequent updates.
+        if prior.guarded_shortcut_identities.keys().any(|key| {
+            !loaded
+                .manifest
+                .install
+                .shortcut_renames
+                .iter()
+                .any(|a| a.key() == *key)
+        }) {
+            return Err(preparation_error(
+                "the guarded shortcut declaration cannot be removed by this runtime",
+            ));
+        }
+    }
     let root_existed = root_backup.is_some() || paths.root.exists();
+    if !loaded.manifest.install.shortcut_renames.is_empty()
+        && previous_receipt.is_some()
+        && !root_existed
+    {
+        return Err(preparation_error(
+            "shortcut alias predecessor receipt exists without its install root",
+        ));
+    }
     let mut manual_previous_entry: Option<(String, Version)> = None;
     let mut manual_removals = Vec::new();
+    let mut shortcut_renames = progress
+        .and_then(|p| p.shortcut_rename.clone())
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut guarded_choices = progress
+        .and_then(|p| p.guarded_choice.clone())
+        .into_iter()
+        .collect::<BTreeMap<_, _>>();
+    if let Some(snapshot) = &resumed_snapshot {
+        verify_saved_alias_snapshot(
+            snapshot,
+            &loaded.manifest,
+            &overlay,
+            previous_receipt.as_ref(),
+            &paths,
+        )?;
+        if !shortcut_renames.is_empty() {
+            return Err(preparation_error(
+                "shortcut rename resume has conflicting discovery proof",
+            ));
+        }
+        shortcut_renames = snapshot.guarded_renames.clone();
+        for rename in &shortcut_renames {
+            guarded_choices.insert(rename.new.choice_key(), Some(rename.identity.clone()));
+        }
+        if let Some(prior) = &previous_receipt {
+            for (key, id) in &prior.guarded_shortcut_identities {
+                guarded_choices.insert(key.clone(), id.clone());
+            }
+        }
+        for rename in &shortcut_renames {
+            if !loaded.manifest.install.shortcut_renames.iter().any(|a| {
+                a.previous_key() == rename.old.choice_key() && a.key() == rename.new.choice_key()
+            }) {
+                return Err(preparation_error(
+                    "saved shortcut rename is outside the signed alias contract",
+                ));
+            }
+            rename.verify_restore()?;
+        }
+    }
     let mut manual_observed_choices = None;
     let backup_version = if root_existed && !request.resume {
         let receipt = previous_receipt.as_ref().ok_or_else(|| {
@@ -1151,7 +1580,7 @@ fn install_inner(
                 "the existing receipt points to a different installation folder or scope".into(),
             ));
         }
-        if desktop_manual
+        if (desktop_manual || !loaded.manifest.install.shortcut_renames.is_empty())
             && migration_adoption.is_none()
             && !dry_run
             && progress.is_none()
@@ -1179,6 +1608,7 @@ fn install_inner(
                 .manifest
                 .package
                 .main_executable
+                .clone()
                 .map(|exe| (exe, receipt.version.clone()));
             verify_registered_uninstaller(
                 &receipt.uninstaller,
@@ -1199,11 +1629,44 @@ fn install_inner(
                     "the previous shortcut owner identity changed",
                 ));
             }
+            if !loaded.manifest.install.shortcut_renames.is_empty()
+                && previous_overlay.public_key != overlay.public_key
+            {
+                return Err(preparation_error(
+                    "shortcut rename cannot change the predecessor signer",
+                ));
+            }
+            let alias = verified_shortcut_alias(
+                &previous_loaded.manifest,
+                &loaded.manifest,
+                receipt,
+                &paths.root,
+            )?;
+            if let Some(plan) = &alias {
+                let explicit = if desktop_manual {
+                    explicit_desktop_shortcut_choices(&request)
+                } else {
+                    request.shortcuts.clone()
+                };
+                if explicit
+                    .get(&plan.new_key)
+                    .is_some_and(|v| *v != plan.enabled)
+                    || (plan.old_key != plan.new_key && explicit.get(&plan.old_key).is_some())
+                {
+                    return Err(preparation_error("complete the shortcut rename with its prior choice before changing that choice"));
+                }
+            }
             let mut observed = BTreeMap::new();
             // Prefill actual known or remembered choices independently. The
             // UI sends every value for review, but only actual interactions
             // can override these prior choices or authorize removal.
             for shortcut in &previous_loaded.manifest.install.shortcuts {
+                if alias
+                    .as_ref()
+                    .is_some_and(|p| p.old_key == shortcut.choice_key())
+                {
+                    continue;
+                }
                 let choice = shortcut.choice_key();
                 let remembered = receipt
                     .shortcut_choices
@@ -1236,6 +1699,11 @@ fn install_inner(
                     sink.emit(InstallEvent::Log { level: "warning".into(), message: format!("The unchecked shortcut '{}' is customized or belongs to another app and was left untouched.", shortcut.name) });
                 }
             }
+            if let Some(plan) = alias {
+                preserve_alias_choice(&plan, &mut observed);
+                guarded_choices.insert(plan.new_key.clone(), plan.identity.clone());
+                shortcut_renames.extend(plan.rename);
+            }
             manual_observed_choices = Some(observed);
         }
         if receipt.version > loaded.manifest.package.version {
@@ -1250,6 +1718,64 @@ fn install_inner(
     } else {
         None
     };
+    // Derive the intended choices before stopping a running predecessor or
+    // staging payload bytes. Fresh alias destinations must be absent.
+    let before_choices = manual_observed_choices.as_ref().or_else(|| {
+        previous_receipt
+            .as_ref()
+            .and_then(|r| r.shortcut_choices.as_ref())
+    });
+    let before_requested = if desktop_manual && progress.is_none() && before_choices.is_some() {
+        explicit_desktop_shortcut_choices(&request)
+    } else {
+        request.shortcuts.clone()
+    };
+    let before_effective =
+        effective_shortcut_choices(&loaded.manifest, &before_requested, before_choices);
+    let guarded_create_keys = if previous_receipt.is_none() && !dry_run {
+        let keys = loaded
+            .manifest
+            .install
+            .shortcut_renames
+            .iter()
+            .filter(|a| before_effective.get(&a.key()) == Some(&true))
+            .map(|a| a.key())
+            .collect::<BTreeSet<_>>();
+        if !request.resume {
+            for definition in loaded
+                .manifest
+                .install
+                .shortcuts
+                .iter()
+                .filter(|s| keys.contains(&s.choice_key()))
+            {
+                platform::require_shortcut_absent(definition, scope)?;
+            }
+        }
+        keys
+    } else {
+        BTreeSet::new()
+    };
+    if request.resume && !loaded.manifest.install.shortcut_renames.is_empty() {
+        for alias in &loaded.manifest.install.shortcut_renames {
+            if let Some(old_choice) = previous_receipt
+                .as_ref()
+                .and_then(|r| r.shortcut_choices.as_ref())
+                .and_then(|c| c.get(&alias.previous_key()))
+            {
+                if before_effective.get(&alias.key()) != Some(old_choice)
+                    || (*old_choice
+                        && !shortcut_renames
+                            .iter()
+                            .any(|r| r.new.choice_key() == alias.key()))
+                {
+                    return Err(preparation_error(
+                        "interrupted shortcut rename does not match the prior recorded choice",
+                    ));
+                }
+            }
+        }
+    }
     let previous_state = if let Some(expected) = progress {
         if backup_version.is_none() || dry_run {
             return Err(preparation_error(
@@ -1430,11 +1956,18 @@ fn install_inner(
     };
     let shortcut_choices =
         effective_shortcut_choices(&loaded.manifest, &chosen, remembered_choices);
-    let shortcuts = selected_shortcuts(
+    let mut shortcuts = selected_shortcuts(
         &loaded.manifest,
         &runtime_context.evaluation,
         &shortcut_choices,
     );
+    // An owned rename keeps exact link bytes. Do not also create/overwrite
+    // that path through the generic shortcut writer.
+    shortcuts.retain(|shortcut| {
+        !guarded_choices
+            .get(&shortcut.choice_key())
+            .is_some_and(|id| id.is_some())
+    });
     executor.set_step("integration");
     // Snapshot the Windows integrations before any of them are touched.
     // Capture/save failures happen before the install root is modified, so
@@ -1451,6 +1984,9 @@ fn install_inner(
             transaction::ShortcutChanges {
                 create: &shortcuts,
                 remove: &manual_removals,
+                rename: &shortcut_renames,
+                guarded_create_keys: &guarded_create_keys,
+                alias_contract: !loaded.manifest.install.shortcut_renames.is_empty(),
             },
             &paths.state.join("ShortcutBackup"),
             if legacy_registration.is_some() {
@@ -1482,7 +2018,7 @@ fn install_inner(
             Ok(snapshot)
         })
     };
-    let snapshot = match snapshot_result {
+    let mut snapshot = match snapshot_result {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let recovery = rollback_after_failure(
@@ -1537,6 +2073,60 @@ fn install_inner(
             label: "Applying integrations".into(),
         });
         snapshot.apply_owned_shortcut_removals(executor.as_ref())?;
+        snapshot.apply_guarded_renames(executor.as_ref())?;
+        // Fresh alias links have a recorded absent preimage. Record the exact
+        // staged object identity durably before no-replace publication. An
+        // interrupted/failed operation can only remove that exact object.
+        let guarded_indices = snapshot
+            .shortcuts
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.guarded_create)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        for i in guarded_indices {
+            let definition = snapshot.shortcuts[i].definition.clone();
+            let path = snapshot.shortcuts[i].path.clone();
+            if platform::shortcut_path(&definition, scope)? != path {
+                return Err(Error::Integrity(
+                    "guarded shortcut path differs from snapshot".into(),
+                ));
+            }
+            if platform::guarded_shortcut_creation_complete(
+                &path,
+                snapshot.shortcuts[i].created_identity.as_ref(),
+            )? {
+                continue;
+            }
+            platform::create_guarded_shortcut(
+                &paths.root,
+                &definition,
+                scope,
+                &loaded.manifest.package.version,
+                runtime_context.evaluation.architecture,
+                &mut |identity| {
+                    snapshot.shortcuts[i].created_identity = Some(identity.clone());
+                    snapshot.save(
+                        executor.as_ref(),
+                        &paths.state.join("integration-before.json"),
+                    )?;
+                    if let Some(backup) = &root_backup {
+                        backup_metadata::save(executor.as_ref(), backup, &snapshot)?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        let ordinary_shortcuts = shortcuts
+            .iter()
+            .filter(|s| {
+                !snapshot
+                    .shortcuts
+                    .iter()
+                    .any(|row| row.guarded_create && row.definition.choice_key() == s.choice_key())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         apply_integrations(
             executor.as_ref(),
             &loaded.manifest,
@@ -1544,7 +2134,7 @@ fn install_inner(
             &paths.root,
             scope,
             &runtime_context.evaluation,
-            &shortcuts,
+            &ordinary_shortcuts,
             sink,
         )?;
         sink.emit(InstallEvent::StepCompleted {
@@ -1569,6 +2159,47 @@ fn install_inner(
             step: "actions".into(),
         });
         executor.set_step("receipt");
+        // Carry exact guarded file identity into the completed receipt. False
+        // is distinct from absence of an ownership record. Recheck every true
+        // choice before committing the receipt; even an identical command in
+        // a different file object is not silently adopted.
+        let mut guarded_shortcut_identities = BTreeMap::new();
+        for alias in &loaded.manifest.install.shortcut_renames {
+            let key = alias.key();
+            if shortcut_choices.get(&key) == Some(&true) && !dry_run {
+                let definition = loaded
+                    .manifest
+                    .install
+                    .shortcuts
+                    .iter()
+                    .find(|s| s.choice_key() == key)
+                    .ok_or_else(|| preparation_error("guarded shortcut definition missing"))?;
+                let identity = guarded_choices
+                    .get(&key)
+                    .and_then(|id| id.clone())
+                    .or_else(|| {
+                        snapshot
+                            .shortcuts
+                            .iter()
+                            .find(|row| row.guarded_create && row.definition.choice_key() == key)
+                            .and_then(|row| row.created_identity.clone())
+                    })
+                    .ok_or_else(|| {
+                        preparation_error("guarded shortcut creation identity missing")
+                    })?;
+                if !platform::guarded_shortcut_creation_complete(
+                    &platform::shortcut_path(definition, scope)?,
+                    Some(&identity),
+                )? {
+                    return Err(preparation_error(
+                        "guarded shortcut disappeared before receipt",
+                    ));
+                }
+                guarded_shortcut_identities.insert(key, Some(identity));
+            } else if !dry_run {
+                guarded_shortcut_identities.insert(key, None);
+            }
+        }
         let receipt = InstallReceipt {
             schema_version: 1,
             app_id: loaded.manifest.package.id.clone(),
@@ -1597,6 +2228,7 @@ fn install_inner(
             license_accepted: request.license_accepted
                 || !loaded.manifest.package.license.require_acceptance,
             shortcut_choices: Some(shortcut_choices.clone()),
+            guarded_shortcut_identities,
         };
         if legacy_registration.is_some() {
             migration_receipt_bytes =
@@ -2079,7 +2711,22 @@ fn effective_shortcut_choices(
                 .get(&key)
                 .or_else(|| requested.get(&shortcut.name))
                 .copied()
-                .or_else(|| previous.map(|choices| choices.get(&key).copied().unwrap_or(false)))
+                .or_else(|| {
+                    previous.map(|choices| {
+                        choices
+                            .get(&key)
+                            .copied()
+                            .or_else(|| {
+                                manifest
+                                    .install
+                                    .shortcut_renames
+                                    .iter()
+                                    .find(|a| a.key() == key)
+                                    .and_then(|a| choices.get(&a.previous_key()).copied())
+                            })
+                            .unwrap_or(false)
+                    })
+                })
                 .unwrap_or(shortcut.default_enabled);
             (key, enabled)
         })
@@ -2675,6 +3322,27 @@ fn uninstall_inner(
     // Unverified uninstall actions were refused above. No staging directory
     // is needed to remove the verified inventory.
     for shortcut in &loaded.manifest.install.shortcuts {
+        if loaded
+            .manifest
+            .install
+            .shortcut_renames
+            .iter()
+            .any(|a| a.key() == shortcut.choice_key())
+            && !dry_run
+        {
+            // Alias destination ownership is deliberately stricter than the
+            // historical uninstall route. False never authorizes deletion.
+            if let Some(identity) = guarded_uninstall_identity(&receipt, &shortcut.choice_key())? {
+                if let Some(owned) =
+                    platform::plan_owned_shortcut_removal(&paths.root, shortcut, &receipt.version)?
+                {
+                    if &owned.identity == identity {
+                        executor.remove_verified_shortcut(&owned.path, identity)?;
+                    }
+                }
+            }
+            continue;
+        }
         // Uninstall's existing proof of the selected target remains. Only
         // install snapshot planning may proceed before that target exists.
         platform::resolve_target(
@@ -2888,6 +3556,12 @@ pub fn rollback_to(
     // Prove the metadata belongs to this backup before closing an app or
     // touching its files. Pending or invalid new metadata cannot fall back.
     let snapshot = backup_metadata::load(&source)?;
+    if !receipt.guarded_shortcut_identities.is_empty() && !snapshot.guarded_alias_contract {
+        return Err(preparation_error(
+            "guarded shortcut rollback requires the matching version-two recovery metadata",
+        ));
+    }
+    snapshot.verify_guarded_shortcut_restore(executor.as_ref())?;
     if receipt.scope != scope.label()
         || !snapshot.arp.as_ref().is_some_and(|prior| {
             prior.app_id == app_id
@@ -2918,7 +3592,33 @@ pub fn rollback_to(
         path: PathBuf::from("current_exe"),
         source,
     })?;
-    let loaded = load_installer(&installer, &[])?;
+    let mut loaded = load_installer(&installer, &[])?;
+    if snapshot.has_guarded_shortcuts() {
+        let (registered, _, incoming_overlay) = load_verified_installer(&receipt.uninstaller, &[])?;
+        verify_registered_uninstaller(
+            &receipt.uninstaller,
+            &paths.state,
+            &receipt.uninstaller,
+            &incoming_overlay,
+        )?;
+        if registered.manifest.package.id != receipt.app_id
+            || registered.manifest.package.version != receipt.version
+            || registered.manifest.package.id != loaded.manifest.package.id
+            || registered.manifest.package.version != loaded.manifest.package.version
+        {
+            return Err(preparation_error(
+                "guarded rollback current installer identity differs",
+            ));
+        }
+        verify_saved_alias_snapshot(
+            &snapshot,
+            &registered.manifest,
+            &incoming_overlay,
+            Some(&prior),
+            &paths,
+        )?;
+        loaded = registered;
+    }
     if let Some(executable) = &loaded.manifest.package.main_executable {
         executor.stop_application_processes(executable, &paths.root)?;
     }
@@ -3583,6 +4283,7 @@ fn cleanup_uninstall_state(
             && snapshot.environment.is_empty()
             && snapshot.associations.is_empty()
             && snapshot.shortcuts.is_empty()
+            && !snapshot.has_guarded_shortcuts()
             && snapshot.services.is_empty()
             && snapshot.firewall.is_empty()
             && snapshot.arp.is_none()
@@ -3879,6 +4580,126 @@ component = "optional"
         );
         assert!(!changed["desktop:Shared"]);
         assert!(!changed["startup:Shared"]);
+    }
+    #[test]
+    fn shortcut_alias_preserves_old_on_off_and_only_exact_signed_command() {
+        use appwrap_core::manifest::{ManifestFormat, ShortcutRename};
+        let mut old = PackageManifest::parse(
+            include_str!("../../../ui/examples/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        let desktop:ShortcutDefinition=serde_json::from_value(serde_json::json!({"name":"TrayPad Desktop","target":"{app}/App.exe","location":"desktop"})).unwrap();
+        let mut menu = desktop.clone();
+        menu.location = ShortcutLocation::StartMenu;
+        menu.name = "TrayPad".into();
+        let mut startup = desktop.clone();
+        startup.location = ShortcutLocation::Startup;
+        startup.name = "Start TrayPad at login".into();
+        startup.arguments = "--tray".into();
+        old.install.shortcuts = vec![desktop, menu, startup];
+        old.install.default_scope = InstallScope::PerUser;
+        let mut next = old.clone();
+        next.install.shortcuts[0].name = "TrayPad".into();
+        next.install.shortcut_renames = vec![ShortcutRename {
+            location: ShortcutLocation::Desktop,
+            previous_name: "TrayPad Desktop".into(),
+            name: "TrayPad".into(),
+        }];
+        assert!(shortcut_alias_contract(&old, &next).unwrap().is_some());
+        for enabled in [false, true] {
+            let prior = BTreeMap::from([
+                ("desktop:TrayPad Desktop".into(), enabled),
+                ("start_menu:TrayPad".into(), true),
+                ("startup:Start TrayPad at login".into(), false),
+            ]);
+            let choices = effective_shortcut_choices(&next, &BTreeMap::new(), Some(&prior));
+            assert_eq!(choices["desktop:TrayPad"], enabled);
+            assert!(choices["start_menu:TrayPad"]);
+            assert!(!choices["startup:Start TrayPad at login"]);
+            assert!(!choices.contains_key("desktop:TrayPad Desktop"));
+        }
+        let fresh = effective_shortcut_choices(&next, &BTreeMap::new(), None);
+        assert!(fresh["desktop:TrayPad"]);
+        assert!(fresh["start_menu:TrayPad"]);
+        let mut wrong = next.clone();
+        wrong.install.shortcuts[0].arguments = "different".into();
+        assert!(shortcut_alias_contract(&old, &wrong).is_err());
+        let mut wrong = next.clone();
+        wrong.install.shortcuts[0].target = "{app}/{version}/App.exe".into();
+        assert!(shortcut_alias_contract(&old, &wrong).is_err());
+        let mut wrong = old.clone();
+        wrong.install.shortcuts.remove(0);
+        assert!(shortcut_alias_contract(&wrong, &next).is_err());
+        assert!(shortcut_alias_contract(&next, &next).unwrap().is_some());
+        let mut wrong = next.clone();
+        wrong.install.shortcuts[0].icon = Some("{app}/Other.ico".into());
+        assert!(shortcut_alias_contract(&next, &wrong).is_err());
+    }
+    #[test]
+    fn disabled_alias_does_not_inspect_or_own_legacy_or_foreign_link() {
+        use appwrap_core::manifest::{ManifestFormat, ShortcutRename};
+        let mut old = PackageManifest::parse(
+            include_str!("../../../ui/examples/minimal.toml"),
+            ManifestFormat::Toml,
+        )
+        .unwrap();
+        let desktop:ShortcutDefinition=serde_json::from_value(serde_json::json!({"name":"TrayPad Desktop","target":"{app}/App.exe","location":"desktop"})).unwrap();
+        old.install.shortcuts = vec![desktop];
+        old.security.require_payload_signature = true;
+        let mut next = old.clone();
+        next.install.shortcuts[0].name = "TrayPad".into();
+        next.install.shortcut_renames = vec![ShortcutRename {
+            location: ShortcutLocation::Desktop,
+            previous_name: "TrayPad Desktop".into(),
+            name: "TrayPad".into(),
+        }];
+        let mut r:InstallReceipt=serde_json::from_value(serde_json::json!({"schema_version":1,"app_id":"fixture","name":"Fixture","version":"1.5.0","publisher":"Fixture","install_root":"fixture","scope":"per-user","installed_at":1,"uninstaller":"fixture.exe","estimated_size":1,"component_ids":[],"rollback_available":false,"shortcut_choices":{"desktop:TrayPad Desktop":false}})).unwrap();
+        // A deliberately nonabsolute nonexistent root is never opened for a
+        // remembered disabled choice; a foreign link cannot be adopted by name.
+        let plan = verified_shortcut_alias(&old, &next, &r, Path::new("unopened-fixture"))
+            .unwrap()
+            .unwrap();
+        assert!(!plan.enabled);
+        assert!(plan.rename.is_none());
+        assert!(plan.identity.is_none());
+        let mut choices = r.shortcut_choices.clone().unwrap();
+        preserve_alias_choice(&plan, &mut choices);
+        assert_eq!(choices.get("desktop:TrayPad"), Some(&false));
+        assert!(!choices.contains_key("desktop:TrayPad Desktop"));
+        r.shortcut_choices = Some(choices);
+        r.guarded_shortcut_identities
+            .insert("desktop:TrayPad".into(), None);
+        assert!(guarded_uninstall_identity(&r, "desktop:TrayPad")
+            .unwrap()
+            .is_none());
+        r.shortcut_choices
+            .as_mut()
+            .unwrap()
+            .insert("desktop:TrayPad".into(), true);
+        assert!(guarded_uninstall_identity(&r, "desktop:TrayPad").is_err());
+        let recorded = platform::ShortcutIdentity {
+            volume: 1,
+            index: 2,
+            sha256: "a".repeat(64),
+        };
+        r.guarded_shortcut_identities
+            .insert("desktop:TrayPad".into(), Some(recorded.clone()));
+        assert_eq!(
+            guarded_uninstall_identity(&r, "desktop:TrayPad").unwrap(),
+            Some(&recorded)
+        );
+        assert_ne!(
+            guarded_uninstall_identity(&r, "desktop:TrayPad").unwrap(),
+            Some(&platform::ShortcutIdentity {
+                volume: 1,
+                index: 3,
+                sha256: "a".repeat(64)
+            })
+        );
+        r.shortcut_choices = None;
+        assert!(guarded_uninstall_identity(&r, "desktop:TrayPad").is_err());
+        assert!(verified_shortcut_alias(&old, &next, &r, Path::new("unopened-fixture")).is_err());
     }
     #[test]
     fn shortcut_choices_keep_independent_desktop_and_login_preferences() {

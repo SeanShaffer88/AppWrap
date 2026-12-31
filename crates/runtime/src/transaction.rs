@@ -23,6 +23,10 @@ pub struct IntegrationSnapshot {
     pub environment: BTreeMap<String, Option<RegistryValue>>,
     pub associations: BTreeMap<String, Option<RegistryValue>>,
     pub shortcuts: Vec<ShortcutSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) guarded_renames: Vec<platform::GuardedShortcutRename>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) guarded_alias_contract: bool,
     pub services: Vec<ServiceSnapshot>,
     pub firewall: Vec<FirewallSnapshot>,
     pub arp: Option<InstallReceipt>,
@@ -35,6 +39,10 @@ pub struct ShortcutSnapshot {
     pub backup: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) guarded_remove: Option<platform::ShortcutIdentity>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) guarded_create: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) created_identity: Option<platform::ShortcutIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,9 +57,16 @@ pub struct FirewallSnapshot {
     pub existed: bool,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 pub(crate) struct ShortcutChanges<'a> {
     pub create: &'a [ShortcutDefinition],
     pub remove: &'a [platform::OwnedShortcutRemoval],
+    pub rename: &'a [platform::GuardedShortcutRename],
+    pub guarded_create_keys: &'a std::collections::BTreeSet<String>,
+    pub alias_contract: bool,
 }
 impl IntegrationSnapshot {
     pub(crate) fn capture(
@@ -124,7 +139,13 @@ impl IntegrationSnapshot {
         let mut shortcut_snapshots = Vec::new();
         for (index, definition) in shortcuts.create.iter().enumerate() {
             let path = platform::shortcut_path(definition, scope)?;
-            let backup = if path.exists() {
+            let guarded_create = shortcuts
+                .guarded_create_keys
+                .contains(&definition.choice_key());
+            if guarded_create && !executor.mode().is_dry_run() {
+                platform::require_shortcut_absent(definition, scope)?;
+            }
+            let backup = if !guarded_create && path.exists() {
                 let backup = backup_directory.join(format!("shortcut-{index}.lnk"));
                 executor.copy_file(&path, &backup)?;
                 Some(backup)
@@ -136,6 +157,8 @@ impl IntegrationSnapshot {
                 path,
                 backup,
                 guarded_remove: None,
+                guarded_create,
+                created_identity: None,
             });
         }
         for removal in shortcuts.remove {
@@ -158,7 +181,27 @@ impl IntegrationSnapshot {
                 path: removal.path.clone(),
                 backup: Some(backup),
                 guarded_remove: Some(removal.identity.clone()),
+                guarded_create: false,
+                created_identity: None,
             });
+        }
+        for rename in shortcuts.rename {
+            if shortcut_snapshots.iter().any(|row| {
+                row.path
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&rename.old_path.to_string_lossy())
+                    || row
+                        .path
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&rename.new_path.to_string_lossy())
+            }) {
+                return Err(Error::Validation(
+                    "Shortcut rename overlaps another integration".into(),
+                ));
+            }
+            if !executor.mode().is_dry_run() {
+                rename.verify_restore()?;
+            }
         }
         let services = manifest
             .services
@@ -183,6 +226,8 @@ impl IntegrationSnapshot {
             environment,
             associations,
             shortcuts: shortcut_snapshots,
+            guarded_renames: shortcuts.rename.to_vec(),
+            guarded_alias_contract: shortcuts.alias_contract,
             services,
             firewall,
             arp,
@@ -198,6 +243,43 @@ impl IntegrationSnapshot {
         serde_json::from_slice(&bytes).map_err(Error::from)
     }
 
+    pub(crate) fn has_guarded_shortcuts(&self) -> bool {
+        self.guarded_alias_contract
+            || !self.guarded_renames.is_empty()
+            || self.shortcuts.iter().any(|row| row.guarded_create)
+    }
+    pub(crate) fn verify_guarded_shortcut_restore(
+        &self,
+        executor: &dyn InstallerExecutor,
+    ) -> Result<()> {
+        if executor.mode().is_dry_run() {
+            return Ok(());
+        }
+        for rename in &self.guarded_renames {
+            rename.verify_restore()?;
+        }
+        for row in self
+            .shortcuts
+            .iter()
+            .filter(|r| r.guarded_create && r.created_identity.is_some())
+        {
+            if platform::shortcut_path(&row.definition, InstallScope::PerUser)? != row.path {
+                return Err(Error::Integrity(
+                    "Guarded create restore path differs".into(),
+                ));
+            }
+            platform::guarded_shortcut_creation_complete(&row.path, row.created_identity.as_ref())?;
+        }
+        Ok(())
+    }
+    pub(crate) fn apply_guarded_renames(&self, executor: &dyn InstallerExecutor) -> Result<()> {
+        if !executor.mode().is_dry_run() {
+            for rename in &self.guarded_renames {
+                rename.apply()?;
+            }
+        }
+        Ok(())
+    }
     pub fn apply_owned_shortcut_removals(&self, executor: &dyn InstallerExecutor) -> Result<()> {
         for row in &self.shortcuts {
             if let Some(identity) = &row.guarded_remove {
@@ -253,8 +335,30 @@ impl IntegrationSnapshot {
                 }),
             );
         }
+        if !executor.mode().is_dry_run() {
+            for rename in &self.guarded_renames {
+                attempt("restore renamed shortcut", rename.restore());
+            }
+        }
         for shortcut in &self.shortcuts {
-            let result = if let Some(identity) = &shortcut.guarded_remove {
+            let result = if shortcut.guarded_create {
+                if executor.mode().is_dry_run() {
+                    Ok(())
+                } else if platform::shortcut_path(&shortcut.definition, InstallScope::PerUser)
+                    .ok()
+                    .as_ref()
+                    != Some(&shortcut.path)
+                {
+                    Err(Error::Integrity(
+                        "Guarded create rollback path differs".into(),
+                    ))
+                } else {
+                    platform::restore_guarded_shortcut_create(
+                        &shortcut.path,
+                        shortcut.created_identity.as_ref(),
+                    )
+                }
+            } else if let Some(identity) = &shortcut.guarded_remove {
                 match &shortcut.backup {
                     Some(backup) => {
                         platform::shortcut_path(&shortcut.definition, InstallScope::PerUser)

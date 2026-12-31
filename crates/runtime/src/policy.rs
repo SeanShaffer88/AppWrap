@@ -70,6 +70,25 @@ pub(crate) fn load_validated_receipt_bytes(
             receipt.app_id
         )));
     }
+    for (key, identity) in &receipt.guarded_shortcut_identities {
+        let choice = receipt
+            .shortcut_choices
+            .as_ref()
+            .and_then(|choices| choices.get(key))
+            .copied();
+        if !(key.starts_with("desktop:") || key.starts_with("start_menu:"))
+            || choice != Some(identity.is_some())
+            || identity.as_ref().is_some_and(|id| {
+                id.index == 0
+                    || id.sha256.len() != 64
+                    || !id.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err(Error::Validation(
+                "The receipt contains an invalid guarded shortcut ownership record".into(),
+            ));
+        }
+    }
     if let Some(expected) = expected_version {
         if receipt.version != *expected {
             return Err(Error::Validation(format!(
@@ -198,6 +217,7 @@ mod tests {
             rollback_available: false,
             license_accepted: true,
             shortcut_choices: None,
+            guarded_shortcut_identities: Default::default(),
         }
     }
 

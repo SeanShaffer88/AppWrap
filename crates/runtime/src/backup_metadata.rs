@@ -57,7 +57,11 @@ fn write_snapshot(
         executor,
         &path,
         &Metadata {
-            schema_version: 1,
+            schema_version: if snapshot.is_some_and(|s| s.has_guarded_shortcuts()) {
+                2
+            } else {
+                1
+            },
             snapshot,
         },
     )
@@ -80,7 +84,13 @@ pub(crate) fn load(backup: &Path) -> Result<IntegrationSnapshot> {
             // New backups have a sidecar marker before payload copy begins.
             let legacy = backup.join("integration.json");
             reject_linked_path(&legacy)?;
-            return IntegrationSnapshot::load(&legacy);
+            let snapshot = IntegrationSnapshot::load(&legacy)?;
+            if snapshot.has_guarded_shortcuts() {
+                return Err(Error::Validation(
+                    "Guarded shortcut rollback metadata is missing; legacy fallback refused".into(),
+                ));
+            }
+            return Ok(snapshot);
         }
         Err(error) => return Err(error).context(&directory),
     }
@@ -95,7 +105,12 @@ pub(crate) fn load(backup: &Path) -> Result<IntegrationSnapshot> {
         Err(error) => return Err(error).context(&sidecar),
     };
     let metadata: Metadata<IntegrationSnapshot> = serde_json::from_slice(&bytes)?;
-    if metadata.schema_version != 1 {
+    if !matches!(metadata.schema_version, 1 | 2)
+        || metadata
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| (s.has_guarded_shortcuts()) != (metadata.schema_version == 2))
+    {
         return Err(Error::Format("unsupported version backup metadata".into()));
     }
     metadata.snapshot.ok_or_else(incomplete)
@@ -187,12 +202,31 @@ mod tests {
             environment: Default::default(),
             associations: Default::default(),
             shortcuts: Vec::new(),
+            guarded_renames: Vec::new(),
+            guarded_alias_contract: false,
             services: Vec::new(),
             firewall: Vec::new(),
             arp: None,
         }
     }
 
+    #[test]
+    fn guarded_alias_backup_uses_schema_two_even_when_choice_was_off() {
+        let fixture = Fixture::new();
+        let executor = from_mode(ExecutionMode::Live);
+        let backup = fixture.backup();
+        let mut state = snapshot();
+        state.guarded_alias_contract = true;
+        save(executor.as_ref(), &backup, &state).unwrap();
+        let metadata = metadata_dir(&backup).unwrap().join("snapshot.json");
+        let bytes = fs::read(&metadata).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["schema_version"], 2);
+        assert!(load(&backup).unwrap().guarded_alias_contract);
+        value["schema_version"] = serde_json::json!(1);
+        fs::write(&metadata, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(load(&backup).is_err());
+    }
     #[test]
     fn pending_marker_never_treats_a_payload_file_as_legacy_metadata() {
         let fixture = Fixture::new();

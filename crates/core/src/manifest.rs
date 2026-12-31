@@ -160,6 +160,9 @@ pub struct InstallOptions {
     pub min_windows: Option<Version>,
     #[serde(default)]
     pub shortcuts: Vec<ShortcutDefinition>,
+    /// Signed, one-time current-user shortcut rename; never an arbitrary path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcut_renames: Vec<ShortcutRename>,
     #[serde(default = "true_default")]
     pub launch_after_install: bool,
     #[serde(default)]
@@ -191,6 +194,7 @@ impl Default for InstallOptions {
             architectures: Vec::new(),
             min_windows: None,
             shortcuts: Vec::new(),
+            shortcut_renames: Vec::new(),
             launch_after_install: true,
             finish: Vec::new(),
             webview2: None,
@@ -753,7 +757,7 @@ pub struct PluginDefinition {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShortcutDefinition {
     pub name: String,
@@ -779,15 +783,38 @@ pub enum ShortcutLocation {
     Startup,
 }
 
+/// An explicit same-folder alias for a previously signed shortcut definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortcutRename {
+    pub location: ShortcutLocation,
+    pub previous_name: String,
+    pub name: String,
+}
+
+impl ShortcutRename {
+    pub fn previous_key(&self) -> String {
+        format!("{}:{}", self.location.choice_prefix(), self.previous_name)
+    }
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.location.choice_prefix(), self.name)
+    }
+}
+
+impl ShortcutLocation {
+    fn choice_prefix(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::StartMenu => "start_menu",
+            Self::Startup => "startup",
+        }
+    }
+}
+
 impl ShortcutDefinition {
     /// Two shortcuts may share a name but live in different Windows folders.
     pub fn choice_key(&self) -> String {
-        let location = match self.location {
-            ShortcutLocation::Desktop => "desktop",
-            ShortcutLocation::StartMenu => "start_menu",
-            ShortcutLocation::Startup => "startup",
-        };
-        format!("{location}:{}", self.name)
+        format!("{}:{}", self.location.choice_prefix(), self.name)
     }
 }
 
@@ -1078,6 +1105,81 @@ impl PackageManifest {
         for shortcut in &self.install.shortcuts {
             validate_text(&shortcut.name, "shortcut.name", 1, 160)?;
             validate_relative(Path::new(&shortcut.target), "shortcut.target")?;
+        }
+        if !self.install.shortcut_renames.is_empty() {
+            // Narrow first contract: one literal Desktop/Start Menu rename,
+            // signed per-user only. Empty field stays byte-compatible.
+            if self.install.shortcut_renames.len() != 1
+                || self.install.default_scope != InstallScope::PerUser
+                || !self.security.require_payload_signature
+            {
+                return Err(Error::Validation(
+                    "shortcut rename requires one signed current-user alias".into(),
+                ));
+            }
+            let alias = &self.install.shortcut_renames[0];
+            let valid_leaf = |name: &str| {
+                !name.is_empty()
+                    && name.len() <= 120
+                    && !name.ends_with([' ', '.'])
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+                    && !matches!(
+                        name.to_ascii_uppercase().as_str(),
+                        "CON"
+                            | "PRN"
+                            | "AUX"
+                            | "NUL"
+                            | "COM0"
+                            | "COM1"
+                            | "COM2"
+                            | "COM3"
+                            | "COM4"
+                            | "COM5"
+                            | "COM6"
+                            | "COM7"
+                            | "COM8"
+                            | "COM9"
+                            | "LPT0"
+                            | "LPT1"
+                            | "LPT2"
+                            | "LPT3"
+                            | "LPT4"
+                            | "LPT5"
+                            | "LPT6"
+                            | "LPT7"
+                            | "LPT8"
+                            | "LPT9"
+                    )
+            };
+            if alias.location == ShortcutLocation::Startup
+                || !valid_leaf(&alias.name)
+                || !valid_leaf(&alias.previous_name)
+                || alias.name.eq_ignore_ascii_case(&alias.previous_name)
+                || self.install.shortcuts.iter().any(|s| {
+                    s.location == alias.location
+                        && s.name.eq_ignore_ascii_case(&alias.previous_name)
+                })
+            {
+                return Err(Error::Validation("shortcut rename requires distinct literal names in the same Desktop or Start Menu folder".into()));
+            }
+            let matching = self
+                .install
+                .shortcuts
+                .iter()
+                .filter(|s| {
+                    s.location == alias.location && s.name.eq_ignore_ascii_case(&alias.name)
+                })
+                .collect::<Vec<_>>();
+            if matching.len() != 1
+                || matching[0].name != alias.name
+                || matching[0].condition != Condition::Always(true)
+            {
+                return Err(Error::Validation(
+                    "shortcut rename must identify one unconditional incoming shortcut".into(),
+                ));
+            }
         }
         if let Some(binding) = &self.security.hardware_binding {
             let salt = hex::decode(&binding.salt)
@@ -1742,6 +1844,56 @@ component = "core"
         }
     }
 
+    #[test]
+    fn signed_shortcut_alias_is_narrow_and_keeps_empty_manifest_compatible() {
+        let mut m = PackageManifest::parse(SAMPLE, ManifestFormat::Toml).unwrap();
+        assert!(!m.to_json().unwrap().contains("shortcut_renames"));
+        m.install.default_scope = InstallScope::PerUser;
+        m.security.require_payload_signature = true;
+        let desktop: ShortcutDefinition = serde_json::from_value(
+            serde_json::json!({"name":"TrayPad","target":"{app}/App.exe","location":"desktop"}),
+        )
+        .unwrap();
+        let mut menu = desktop.clone();
+        menu.location = ShortcutLocation::StartMenu;
+        m.install.shortcuts = vec![desktop.clone(), menu];
+        let alias = ShortcutRename {
+            location: ShortcutLocation::Desktop,
+            previous_name: "TrayPad Desktop".into(),
+            name: "TrayPad".into(),
+        };
+        m.install.shortcut_renames = vec![alias.clone()];
+        assert!(m.validate().is_ok());
+        let round = PackageManifest::parse(&m.to_json().unwrap(), ManifestFormat::Json).unwrap();
+        assert_eq!(round.install.shortcut_renames, vec![alias.clone()]);
+        assert_eq!(alias.previous_key(), "desktop:TrayPad Desktop");
+        assert_eq!(alias.key(), "desktop:TrayPad");
+        for previous in ["traypad", "..", "a/b", "a\\b", "a:", "a."] {
+            let mut invalid = m.clone();
+            invalid.install.shortcut_renames[0].previous_name = previous.into();
+            assert!(invalid.validate().is_err(), "{previous}");
+        }
+        let mut invalid = m.clone();
+        invalid.install.shortcut_renames.push(alias.clone());
+        assert!(invalid.validate().is_err());
+        let mut invalid = m.clone();
+        invalid.install.shortcut_renames[0].location = ShortcutLocation::Startup;
+        assert!(invalid.validate().is_err());
+        let mut invalid = m.clone();
+        invalid.security.require_payload_signature = false;
+        assert!(invalid.validate().is_err());
+        let mut invalid = m.clone();
+        invalid.install.default_scope = InstallScope::PerMachine;
+        assert!(invalid.validate().is_err());
+        let mut invalid = m.clone();
+        let mut old = desktop.clone();
+        old.name = alias.previous_name.clone();
+        invalid.install.shortcuts.push(old);
+        assert!(invalid.validate().is_err());
+        let mut invalid = m.clone();
+        invalid.install.shortcuts[0].condition = Condition::Always(false);
+        assert!(invalid.validate().is_err());
+    }
     #[test]
     fn rejects_duplicate_destinations() {
         let mut manifest = PackageManifest::parse(SAMPLE, ManifestFormat::Toml).unwrap();

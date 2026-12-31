@@ -673,6 +673,29 @@ pub fn create_shortcut(
     version: &Version,
     arch: Architecture,
 ) -> Result<PathBuf> {
+    create_shortcut_inner(root, shortcut, scope, version, arch, None)
+}
+
+pub(crate) fn create_guarded_shortcut(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    scope: InstallScope,
+    version: &Version,
+    arch: Architecture,
+    before_publish: &mut dyn FnMut(&ShortcutIdentity) -> Result<()>,
+) -> Result<PathBuf> {
+    create_shortcut_inner(root, shortcut, scope, version, arch, Some(before_publish))
+}
+
+fn create_shortcut_inner(
+    root: &Path,
+    shortcut: &ShortcutDefinition,
+    scope: InstallScope,
+    version: &Version,
+    arch: Architecture,
+    mut before_publish: Option<&mut dyn FnMut(&ShortcutIdentity) -> Result<()>>,
+) -> Result<PathBuf> {
+    let guarded = before_publish.is_some();
     // Only the live writer resolves the executable. Before extraction and
     // during preview it is normal for its file to be absent.
     let target = resolve_target(root, &shortcut.target, version, arch)?;
@@ -705,6 +728,11 @@ pub fn create_shortcut(
         .ok_or_else(|| Error::Validation("shortcut folder is unavailable".into()))?;
     fs::create_dir_all(directory).context(directory)?;
     let previous = shortcut_metadata(&path)?;
+    if guarded && previous.is_some() {
+        return Err(Error::Validation(
+            "The new shortcut name is occupied; it was not changed".into(),
+        ));
+    }
 
     // COM writes and verifies a staged link first. No existing shortcut is
     // opened for writing; a collision with a different target fails closed.
@@ -716,6 +744,7 @@ pub fn create_shortcut(
     ));
     fs::create_dir(&staging).context(&staging)?;
     let pending = staging.join("Pending.lnk");
+    let mut guarded_pending_identity = None;
     let result = (|| {
         let request = serde_json::json!({
             "existing": previous.as_ref().map(|_| path.as_path()),
@@ -752,14 +781,30 @@ pub fn create_shortcut(
                 "The shortcut changed while it was being prepared",
             ));
         }
-        fs::rename(&pending, &path).context(&path)?;
+        if let Some(publish) = before_publish.as_mut() {
+            let (_, identity, _) = locked_shortcut(&pending, false)?;
+            guarded_pending_identity = Some(identity.clone());
+            // Durable transaction records the exact staged identity before the
+            // no-replace publish. Failure leaves foreign destination untouched.
+            publish(&identity)?;
+            publish_verified_shortcut(&pending, &path, &identity, false)?;
+        } else {
+            fs::rename(&pending, &path).context(&path)?;
+        }
         if !shortcut_metadata(&path)?.is_some_and(|file| file.len() > 0) {
             return Err(Error::message("The installed shortcut is missing"));
         }
         Ok(path)
     })();
-    let _ = fs::remove_file(&pending);
-    let _ = fs::remove_dir(&staging);
+    if !guarded {
+        let _ = fs::remove_file(&pending);
+    } else if let Some(identity) = guarded_pending_identity {
+        if pending.exists() {
+            let _ = remove_verified_shortcut(&pending, &identity);
+        }
+    }
+    let _ = fs::remove_dir(&staging); // never recursively remove unknown files
+                                      // Guarded failures preserve the exact staging directory for diagnosis.
     result
 }
 
@@ -799,12 +844,7 @@ pub(crate) fn installed_shortcut_choice(
     Ok(true)
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct ShortcutIdentity {
-    volume: u32,
-    index: u64,
-    sha256: String,
-}
+pub type ShortcutIdentity = appwrap_core::journal::ShortcutFileIdentity;
 
 pub struct OwnedShortcutRemoval {
     pub definition: ShortcutDefinition,
@@ -1024,6 +1064,267 @@ pub(crate) fn restore_verified_shortcut(
     restored.sync_all().context(path)?;
     Ok(())
 }
+/// An unchanged, fully verified Shell link moved within one known folder.
+/// The same physical file identity is recorded durably before the move.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GuardedShortcutRename {
+    pub old: ShortcutDefinition,
+    pub new: ShortcutDefinition,
+    pub old_path: PathBuf,
+    pub new_path: PathBuf,
+    pub identity: ShortcutIdentity,
+}
+
+impl GuardedShortcutRename {
+    fn verify_paths(&self) -> Result<()> {
+        if self.old.location != self.new.location
+            || self.old_path.parent() != self.new_path.parent()
+            || shortcut_path(&self.old, InstallScope::PerUser)? != self.old_path
+            || shortcut_path(&self.new, InstallScope::PerUser)? != self.new_path
+            || self.old_path == self.new_path
+        {
+            return Err(Error::Integrity(
+                "Guarded shortcut rename paths differ".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn plan(
+        root: &Path,
+        old: &ShortcutDefinition,
+        new: &ShortcutDefinition,
+        version: &Version,
+    ) -> Result<Self> {
+        let owned = plan_owned_shortcut_removal(root, old, version)?.ok_or_else(|| {
+            Error::Validation(
+                "The former enabled shortcut is absent or not owned; no rename was attempted"
+                    .into(),
+            )
+        })?;
+        let new_path = shortcut_path(new, InstallScope::PerUser)?;
+        if shortcut_metadata(&new_path)?.is_some() {
+            return Err(Error::Validation(
+                "The renamed shortcut destination is occupied; it was not changed".into(),
+            ));
+        }
+        let plan = Self {
+            old: old.clone(),
+            new: new.clone(),
+            old_path: owned.path,
+            new_path,
+            identity: owned.identity,
+        };
+        plan.verify_paths()?;
+        Ok(plan)
+    }
+
+    fn matches(&self, path: &Path) -> Result<bool> {
+        if shortcut_metadata(path)?.is_none() {
+            return Ok(false);
+        }
+        let (_, actual, _) = locked_shortcut(path, false)?;
+        Ok(actual == self.identity)
+    }
+
+    pub(crate) fn apply(&self) -> Result<()> {
+        self.verify_paths()?;
+        if self.matches(&self.old_path)? {
+            return rename_verified_shortcut(&self.old_path, &self.new_path, &self.identity);
+        }
+        // A durable transaction may resume after the exact no-replace rename.
+        if shortcut_metadata(&self.old_path)?.is_none() && self.matches(&self.new_path)? {
+            return Ok(());
+        }
+        Err(Error::Validation(
+            "The verified shortcut changed before rename; no link was overwritten".into(),
+        ))
+    }
+
+    pub(crate) fn verify_restore(&self) -> Result<()> {
+        self.verify_paths()?;
+        if self.matches(&self.old_path)? {
+            return Ok(());
+        }
+        if shortcut_metadata(&self.old_path)?.is_none() && self.matches(&self.new_path)? {
+            return Ok(());
+        }
+        Err(Error::Validation("Shortcut rollback cannot prove the former or renamed link; existing links were preserved".into()))
+    }
+
+    pub(crate) fn verify_signed_command(&self, root: &Path, version: &Version) -> Result<()> {
+        self.verify_restore()?;
+        let (definition, path) = if self.matches(&self.old_path)? {
+            (&self.old, &self.old_path)
+        } else {
+            (&self.new, &self.new_path)
+        };
+        let owned =
+            plan_owned_shortcut_at(root, definition, version, path.clone())?.ok_or_else(|| {
+                Error::Validation("The saved shortcut no longer matches the signed command".into())
+            })?;
+        if owned.identity != self.identity {
+            return Err(Error::Validation(
+                "The saved shortcut identity differs".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore(&self) -> Result<()> {
+        self.verify_restore()?;
+        if self.matches(&self.old_path)? {
+            return Ok(());
+        }
+        rename_verified_shortcut(&self.new_path, &self.old_path, &self.identity)
+    }
+}
+
+fn rename_verified_shortcut(from: &Path, to: &Path, expected: &ShortcutIdentity) -> Result<()> {
+    publish_verified_shortcut(from, to, expected, true)
+}
+
+fn publish_verified_shortcut(
+    from: &Path,
+    to: &Path,
+    expected: &ShortcutIdentity,
+    same_parent: bool,
+) -> Result<()> {
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+    };
+    #[repr(C)]
+    struct RenameBuffer {
+        flags: u32,
+        root: HANDLE,
+        length: u32,
+        name: [u16; 1024],
+    }
+    const _: () = {
+        assert!(offset_of!(RenameBuffer, root) == offset_of!(FILE_RENAME_INFO, RootDirectory));
+        assert!(offset_of!(RenameBuffer, length) == offset_of!(FILE_RENAME_INFO, FileNameLength));
+        assert!(offset_of!(RenameBuffer, name) == offset_of!(FILE_RENAME_INFO, FileName));
+    };
+    let parent = to
+        .parent()
+        .ok_or_else(|| Error::Validation("shortcut folder missing".into()))?;
+    let source_parent = from
+        .parent()
+        .ok_or_else(|| Error::Validation("shortcut source folder missing".into()))?;
+    if (same_parent && source_parent != parent)
+        || (!same_parent
+            && (source_parent.parent() != Some(parent)
+                || from.file_name() != Some(std::ffi::OsStr::new("Pending.lnk"))
+                || !source_parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".appwrap-shortcut-"))))
+    {
+        return Err(Error::Validation(
+            "shortcut publish must remain inside its verified folder".into(),
+        ));
+    }
+    let held_parent = crate::retained_directory::HeldLocation::open_for_publish(parent, true)?;
+    let held_source =
+        crate::retained_directory::HeldLocation::open_for_publish(source_parent, true)?;
+    let (held, actual, _) = locked_shortcut(from, true)?;
+    if &actual != expected || shortcut_metadata(to)?.is_some() {
+        return Err(Error::Validation(
+            "Shortcut source changed or destination is occupied; no link was overwritten".into(),
+        ));
+    }
+    let mut record = RenameBuffer {
+        flags: 0,
+        root: std::ptr::null_mut(),
+        length: 0,
+        name: [0; 1024],
+    };
+    for (i, unit) in to.as_os_str().encode_wide().enumerate() {
+        if i + 1 >= record.name.len() {
+            return Err(Error::Validation(
+                "shortcut destination exceeds supported path length".into(),
+            ));
+        }
+        record.name[i] = unit;
+        record.length += 2;
+    }
+    held_parent.recheck()?;
+    held_source.recheck()?;
+    // No replace flag. Rename the already-held source object, never reopen a
+    // path for deletion. Held ancestors deny replacement through this call.
+    if unsafe {
+        SetFileInformationByHandle(
+            held.as_raw_handle(),
+            FileRenameInfo,
+            std::ptr::from_ref(&record).cast(),
+            (offset_of!(RenameBuffer, name) + record.length as usize + 2)
+                .max(size_of::<FILE_RENAME_INFO>()) as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error()).context(to);
+    }
+    drop(held);
+    held_parent.recheck()?;
+    held_source.recheck()?;
+    let (_, moved, _) = locked_shortcut(to, false)?;
+    if &moved != expected {
+        return Err(Error::Integrity("Renamed shortcut identity changed".into()));
+    }
+    Ok(())
+}
+pub(crate) fn require_shortcut_absent(
+    shortcut: &ShortcutDefinition,
+    scope: InstallScope,
+) -> Result<()> {
+    let path = shortcut_path(shortcut, scope)?;
+    if shortcut_metadata(&path)?.is_some() {
+        return Err(Error::Validation(
+            "The new shortcut name is occupied; it was not changed".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn guarded_shortcut_creation_complete(
+    path: &Path,
+    identity: Option<&ShortcutIdentity>,
+) -> Result<bool> {
+    if shortcut_metadata(path)?.is_none() {
+        return Ok(false);
+    }
+    let Some(expected) = identity else {
+        return Err(Error::Validation(
+            "The guarded shortcut destination is occupied; it was preserved".into(),
+        ));
+    };
+    let (_, actual, _) = locked_shortcut(path, false)?;
+    if &actual != expected {
+        return Err(Error::Validation(
+            "The guarded shortcut destination changed; it was preserved".into(),
+        ));
+    }
+    Ok(true)
+}
+
+pub(crate) fn restore_guarded_shortcut_create(
+    path: &Path,
+    identity: Option<&ShortcutIdentity>,
+) -> Result<()> {
+    // No recorded created identity means publication was never authorized.
+    let Some(identity) = identity else {
+        return Ok(());
+    };
+    if shortcut_metadata(path)?.is_none() {
+        return Ok(());
+    }
+    remove_verified_shortcut(path, identity)
+}
+
 pub(crate) fn shortcut_path(shortcut: &ShortcutDefinition, scope: InstallScope) -> Result<PathBuf> {
     if !valid_shortcut_name(&shortcut.name) {
         return Err(Error::Validation("invalid Windows shortcut name".into()));
@@ -2865,6 +3166,123 @@ mod tests {
         for path in [&link, &backup, &app, &other] {
             fs::remove_file(path).unwrap();
         }
+        fs::remove_dir(&directory).unwrap();
+    }
+    #[test]
+    fn guarded_alias_customized_old_command_is_not_owned() {
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-alias-owner-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let app = directory.join("Fixture.exe");
+        let foreign = directory.join("Foreign.exe");
+        let link = directory.join("Old.lnk");
+        fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+        fs::copy(&app, &foreign).unwrap();
+        let request=hex::encode(serde_json::to_vec(&serde_json::json!({"pending":&link,"target":&foreign,"arguments":"","working_dir":&directory,"icon":&foreign})).unwrap());
+        let outcome = run_powershell_text(
+            include_str!("write-shortcut.ps1"),
+            &[request],
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(outcome.status.success(), "{}", outcome.stderr);
+        let definition: ShortcutDefinition = serde_json::from_value(
+            serde_json::json!({"name":"Old","target":"{app}/Fixture.exe","location":"desktop"}),
+        )
+        .unwrap();
+        let bytes = fs::read(&link).unwrap();
+        let version = Version::parse("1.0.0").unwrap();
+        assert!(
+            plan_owned_shortcut_at(&directory, &definition, &version, link.clone())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(&link).unwrap(), bytes);
+        assert!(!directory.join("New.lnk").exists());
+        for path in [&link, &app, &foreign] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(&directory).unwrap();
+    }
+    #[test]
+    fn guarded_shortcut_rename_never_replaces_foreign_destination_and_roundtrips_identity() {
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-alias-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let old = directory.join("Old.lnk");
+        let new = directory.join("New.lnk");
+        // Inert synthetic bytes are sufficient to exercise held native file
+        // identity and non-replacing rename (not Shell command verification).
+        fs::write(&old, b"old owned").unwrap();
+        let (_, identity, _) = locked_shortcut(&old, false).unwrap();
+        fs::write(&new, b"foreign new").unwrap();
+        assert!(rename_verified_shortcut(&old, &new, &identity).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"old owned");
+        assert_eq!(fs::read(&new).unwrap(), b"foreign new");
+        fs::remove_file(&new).unwrap();
+        rename_verified_shortcut(&old, &new, &identity).unwrap();
+        assert!(!old.exists());
+        assert!(guarded_shortcut_creation_complete(&new, Some(&identity)).unwrap());
+        fs::write(&old, b"foreign old").unwrap();
+        assert!(rename_verified_shortcut(&new, &old, &identity).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"foreign old");
+        fs::remove_file(&old).unwrap();
+        rename_verified_shortcut(&new, &old, &identity).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"old owned");
+        assert!(!new.exists());
+        fs::write(&old, b"customized old").unwrap();
+        assert!(rename_verified_shortcut(&old, &new, &identity).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"customized old");
+        assert!(!new.exists());
+        fs::remove_file(&old).unwrap();
+        fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn guarded_fresh_publish_and_rollback_only_remove_exact_new_file() {
+        let directory = std::env::temp_dir().join(format!(
+            "appwrap-alias-create-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let stage = directory.join(".appwrap-shortcut-fixture");
+        fs::create_dir(&stage).unwrap();
+        let pending = stage.join("Pending.lnk");
+        let dest = directory.join("New.lnk");
+        fs::write(&pending, b"synthetic new").unwrap();
+        let (_, identity, _) = locked_shortcut(&pending, false).unwrap();
+        // No durable identity authorized publication; rollback must not touch a collision.
+        fs::write(&dest, b"foreign").unwrap();
+        restore_guarded_shortcut_create(&dest, None).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"foreign");
+        assert!(publish_verified_shortcut(&pending, &dest, &identity, false).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"foreign");
+        fs::remove_file(&dest).unwrap();
+        publish_verified_shortcut(&pending, &dest, &identity, false).unwrap();
+        assert!(guarded_shortcut_creation_complete(&dest, Some(&identity)).unwrap());
+        restore_guarded_shortcut_create(&dest, Some(&identity)).unwrap();
+        assert!(!dest.exists());
+        fs::write(&dest, b"foreign replacement").unwrap();
+        assert!(restore_guarded_shortcut_create(&dest, Some(&identity)).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"foreign replacement");
+        fs::remove_file(&dest).unwrap();
+        fs::remove_dir(&stage).unwrap();
         fs::remove_dir(&directory).unwrap();
     }
     #[test]

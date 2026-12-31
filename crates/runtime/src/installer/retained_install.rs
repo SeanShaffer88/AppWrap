@@ -66,6 +66,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
     if manifest.install.default_scope != InstallScope::PerUser
         || manifest.install.launch_after_install
         || !manifest.install.shortcuts.is_empty()
+        || !manifest.install.shortcut_renames.is_empty()
         || !manifest.registry.is_empty()
         || !manifest.associations.is_empty()
         || !manifest.environment.is_empty()
@@ -214,6 +215,7 @@ pub(super) fn install(request: &InstallRequest, sink: &dyn EventSink) -> Result<
         rollback_available: false,
         license_accepted: true,
         shortcut_choices: None,
+        guarded_shortcut_identities: Default::default(),
     };
     let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
     if let Some((name, signed)) = inventory.first_key_value().filter(|_| resumable) {

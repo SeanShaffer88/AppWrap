@@ -218,6 +218,7 @@ mod tests {
             rollback_available: false,
             license_accepted: false,
             shortcut_choices: None,
+            guarded_shortcut_identities: Default::default(),
         }
     }
 
