@@ -9,6 +9,8 @@ Full notes and checksums for older releases are in [GitHub Releases](https://git
 ### Added
 - Compare the declared Windows installer and PortableApps project settings from Advanced Options without changing the package type or building anything. The report shows common and separate review requirements, written path relationships and declared installer entries. Changed project settings clear the report. Actual files, installation, upgrades and retained data still need separate checks.
 
+- Add signed same-folder shortcut rename declarations and report them separately in package type comparison. Setup preserves recorded shortcut choices and refuses ambiguous or foreign links. The narrowly scoped TrayPad legacy-history compatibility path remains subject to exact signed predecessor and recovery checks.
+
 ### Changed
 
 ### Deprecated

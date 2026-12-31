@@ -275,6 +275,7 @@ pub enum SetupDeclarationCategory {
     Environment,
     Associations,
     Shortcuts,
+    ShortcutRenames,
     Services,
     FirewallRules,
     Actions,
@@ -371,6 +372,10 @@ pub fn compare_modes(project: &StudioProject) -> Result<ProjectModeComparison> {
         (Category::Environment, manifest.environment.len()),
         (Category::Associations, manifest.associations.len()),
         (Category::Shortcuts, manifest.install.shortcuts.len()),
+        (
+            Category::ShortcutRenames,
+            manifest.install.shortcut_renames.len(),
+        ),
         (Category::Services, manifest.services.len()),
         (Category::FirewallRules, manifest.firewall.len()),
         (Category::Actions, manifest.actions.len()),
@@ -630,6 +635,45 @@ publisher = "Example"
         assert!(!serde_json::to_string(&report)
             .unwrap()
             .contains("sensitive-"));
+    }
+
+    #[test]
+    fn comparison_counts_signed_shortcut_rename_without_changing_manifest_or_authorizing_upgrade() {
+        let authored = format!(
+            "{MANIFEST}\n[install]\ndefault_scope = 'per_user'\n\n[security]\nrequire_payload_signature = true\n\n[[install.shortcuts]]\nname = 'New Fixture'\ntarget = '{{app}}/App.exe'\nlocation = 'desktop'\n\n[[install.shortcut_renames]]\nlocation = 'desktop'\nprevious_name = 'Old Fixture'\nname = 'New Fixture'\n\n[[components]]\nid = 'core'\nname = 'Core'\n\n[[files]]\nsource = 'App.exe'\ndestination = '{{app}}/App.exe'\ncomponent = 'core'\n"
+        );
+        let manifest = PackageManifest::parse(&authored, ManifestFormat::Toml).unwrap();
+        let canonical = serde_json::to_string(&manifest).unwrap();
+        let roundtrip = PackageManifest::parse(&canonical, ManifestFormat::Json).unwrap();
+        assert_eq!(
+            roundtrip.install.shortcut_renames,
+            manifest.install.shortcut_renames
+        );
+        for (format, text) in [("toml", authored), ("json", canonical)] {
+            let mut data = document();
+            data["manifest"] = json!({ "format":format, "text":text });
+            data["studio"] = json!({"portable":{"outputMode":"both"}});
+            let project = snapshot(data);
+            let before = serde_json::to_vec(&project).unwrap();
+            let report = compare_modes(&project).unwrap();
+            assert_eq!(serde_json::to_vec(&project).unwrap(), before);
+            use SetupDeclarationCategory as Category;
+            assert!(report.setup_declarations.contains(&SetupDeclarationCount {
+                category: Category::Shortcuts,
+                count: 1,
+            }));
+            assert!(report.setup_declarations.contains(&SetupDeclarationCount {
+                category: Category::ShortcutRenames,
+                count: 1,
+            }));
+            assert!(report
+                .not_reviewed
+                .contains(&ModeComparisonUnknown::Upgrade));
+            assert!(!report.build_authorized && !report.upgrade_verified);
+            assert!(!serde_json::to_string(&report)
+                .unwrap()
+                .contains("Old Fixture"));
+        }
     }
 
     #[test]

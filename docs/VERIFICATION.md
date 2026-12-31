@@ -1,5 +1,9 @@
 # Verification status
 
+## Unreleased successor: AppWrap 1.17.4
+
+This source integrates the separately reviewed shortcut alias/recovery changes with the held 1.17.4 Studio comparison and source-review fixes. Earlier stage run 52756214241 belongs to its predecessor, not this source; actual native attempt was refused before product execution. New exact source checks, hosted stage, ordinary Windows 11 qualification and the independent TrayPad migration gates are required. Keep existing published releases and predecessor artifacts unchanged.
+
 ## Unreleased candidate: AppWrap 1.17.2
 
 The candidate updates the locked curve25519-dalek dependency to 4.1.4 for RUSTSEC-2026-0620 and aligns the workspace and Studio patch version. Exact candidate CI, staging and native Windows 11 x64 qualification remain required before publication. Evidence for the dependency-only predecessor is not qualification of the versioned candidate or its installers.

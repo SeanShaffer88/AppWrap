@@ -779,6 +779,7 @@
   const declarationLabels = {
     files: 'Files', prerequisites: 'Prerequisites', registry: 'Registry entries',
     environment: 'Environment variables', associations: 'File associations', shortcuts: 'Shortcuts',
+    shortcut_renames: 'Shortcut renames (Setup upgrade only)',
     services: 'Services', firewall_rules: 'Firewall rules', actions: 'Custom actions', plugins: 'Plugins',
     finish_actions: 'Finish actions', install_finish_actions: 'Installer finish actions', retained_directories: 'Retained folders',
   };

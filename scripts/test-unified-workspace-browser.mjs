@@ -85,7 +85,7 @@ try {
                 pafOnlyRequirements:['portable_source','portable_output','pinned_installer_toolchain'],
                 bothOnlyRequirements:['shared_source_for_both','distinct_outputs_and_receipts'],
                 sourceSpelling:'different_trimmed_spelling',outputSpelling:'different_trimmed_spelling',
-                setupDeclarations:[{category:'files',count:6},{category:'registry',count:0}],
+                setupDeclarations:[{category:'files',count:6},{category:'registry',count:0},{category:'shortcut_renames',count:1}],
                 buildAuthorized:false,upgradeVerified:false,relocationVerified:false};
               if (globalThis.delayComparison) return new Promise(resolve=>{globalThis.completeComparison=()=>resolve(result);});
               return result;
@@ -351,6 +351,7 @@ try {
       await report.waitFor();
       assert.match(await status.textContent(),/Package type unchanged/);
       assert.match(await report.textContent(),/Files: 6/);
+      assert.match(await report.textContent(),/Shortcut renames \(Setup upgrade only\): 1/);
       assert.match(await report.textContent(),/Not checked: actual files/);
       assert.equal(await page.evaluate(()=>JSON.stringify(AppWrapProject.captureProject())),before);
       assert.equal(await page.locator('#output-mode-both').getAttribute('aria-pressed'),'true');
